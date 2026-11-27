@@ -108,6 +108,7 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/notifications/read-all/route.ts": "own notifications",
   "src/app/api/notifications/route.ts": "own notifications",
   "src/app/api/notifications/unread-count/route.ts": "own notifications",
+  "src/app/api/pending/route.ts": "multi-project — accessibleProjectUuids filtering in pending-actions.service",
   "src/app/api/project-visits/pin/route.ts": "multi-project — service-layer filtering (listings task)",
   "src/app/api/project-visits/route.ts": "multi-project — service-layer filtering (listings task)",
   "src/app/api/project-visits/visit/route.ts": "multi-project — service-layer filtering (listings task)",
