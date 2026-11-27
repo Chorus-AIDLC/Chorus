@@ -2581,7 +2581,7 @@
       },
       "noCriteria": "No acceptance criteria",
       "acPassed": "{passed}/{total} acceptance criteria passed",
-      "requiredUnmet": "{count, plural, one {# required criterion} other {# required criteria}} not yet passed — verification will be refused",
+      "requiredUnmet": "{count, plural, one {# required criterion} other {# required criteria}} not yet passed",
       "requiredMet": "All required criteria passed",
       "loading": "Loading scope…",
       "loadFailed": "Could not load the scope details."

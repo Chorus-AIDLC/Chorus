@@ -2581,7 +2581,7 @@
       },
       "noCriteria": "受け入れ基準はありません",
       "acPassed": "受け入れ基準 {passed}/{total} 合格",
-      "requiredUnmet": "必須基準 {count} 件が未合格のため、検収は拒否されます",
+      "requiredUnmet": "必須基準 {count} 件が未合格です",
       "requiredMet": "必須基準はすべて合格しています",
       "loading": "範囲を読み込み中…",
       "loadFailed": "範囲の詳細を読み込めませんでした。"

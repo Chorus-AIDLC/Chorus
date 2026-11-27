@@ -2581,7 +2581,7 @@
       },
       "noCriteria": "没有验收标准",
       "acPassed": "验收标准通过 {passed}/{total}",
-      "requiredUnmet": "{count} 条必需验收标准尚未通过，验收将被拒绝",
+      "requiredUnmet": "{count} 条必需验收标准尚未通过",
       "requiredMet": "所有必需验收标准均已通过",
       "loading": "正在加载范围…",
       "loadFailed": "无法加载范围详情。"

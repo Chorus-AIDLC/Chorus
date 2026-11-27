@@ -228,11 +228,11 @@ describe("PendingList (en)", () => {
     actions.verifyTaskFromPending.mockResolvedValue({ success: false, code: "stale" });
     renderList([taskItem]);
     fireEvent.click(screen.getByTestId("pending-action-verify_task"));
-    const dialog = await screen.findByTestId("pending-action-dialog");
+    const dialog = await screen.findByTestId("verify-task-dialog");
     await within(dialog).findByTestId("acceptance-scope");
     expect(within(dialog).getByText("2/4 acceptance criteria passed")).toBeTruthy();
     expect(within(dialog).getByText(/2 required criteria not yet passed/)).toBeTruthy();
-    fireEvent.click(within(dialog).getByTestId("pending-dialog-confirm"));
+    fireEvent.click(within(dialog).getByTestId("verify-task-confirm"));
     await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(en.pending.stale));
     expect(actions.verifyTaskFromPending).toHaveBeenCalledWith("t1", taskItem.version);
   });
@@ -242,8 +242,8 @@ describe("PendingList (en)", () => {
     actions.verifyTaskFromPending.mockResolvedValue({ success: false, error: "Not all required acceptance criteria are passed" });
     renderList([taskItem]);
     fireEvent.click(screen.getByTestId("pending-action-verify_task"));
-    const dialog = await screen.findByTestId("pending-action-dialog");
-    fireEvent.click(within(dialog).getByTestId("pending-dialog-confirm"));
+    const dialog = await screen.findByTestId("verify-task-dialog");
+    fireEvent.click(within(dialog).getByTestId("verify-task-confirm"));
     expect(await within(dialog).findByRole("alert")).toHaveProperty("textContent", "Not all required acceptance criteria are passed");
   });
 

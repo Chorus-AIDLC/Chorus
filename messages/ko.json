@@ -2581,7 +2581,7 @@
       },
       "noCriteria": "인수 기준 없음",
       "acPassed": "인수 기준 {passed}/{total} 통과",
-      "requiredUnmet": "필수 기준 {count}개가 아직 통과되지 않아 검수가 거부됩니다",
+      "requiredUnmet": "필수 기준 {count}개가 아직 통과되지 않았습니다",
       "requiredMet": "모든 필수 기준이 통과되었습니다",
       "loading": "범위 불러오는 중…",
       "loadFailed": "범위 세부 정보를 불러올 수 없습니다."

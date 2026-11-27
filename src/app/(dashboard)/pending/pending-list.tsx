@@ -28,6 +28,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { ApprovalScope, AcceptanceScope } from "@/components/approval-scope";
+import { VerifyTaskDialog } from "@/components/verify-task-dialog";
 import type { ApprovalScopeData, AcceptanceScopeData } from "@/lib/approval-scope";
 import { elapsedBucket } from "@/lib/pending-time";
 import { authFetch } from "@/lib/auth-client";
@@ -73,6 +74,8 @@ const REASON_DEFAULTS: Record<string, Record<string, string | number>> = {
 };
 
 type DialogKind = "approve_proposal" | "reject_proposal" | "verify_task" | "reopen_task";
+// verify_task uses the shared VerifyTaskDialog; the rest use PendingActionDialog.
+type NoteDialogKind = Exclude<DialogKind, "verify_task">;
 const DIALOG_KINDS = new Set<PendingActionKind>(["approve_proposal", "reject_proposal", "verify_task", "reopen_task"]);
 
 export function filterPendingItems(items: PendingItem[], projectUuid: string | null, tab: PendingTab): PendingItem[] {
@@ -199,10 +202,27 @@ export function PendingList({ initialItems, initialProjectUuid = null }: Pending
         </div>
       )}
 
-      {dialog && (
+      {dialog?.kind === "verify_task" && (
+        <VerifyTaskDialog
+          open
+          onOpenChange={(open) => !open && setDialog(null)}
+          taskUuid={dialog.item.entity.uuid}
+          taskTitle={dialog.item.entity.title}
+          onConfirm={() => verifyTaskFromPending(dialog.item.entity.uuid, dialog.item.version)}
+          onSuccess={() => {
+            toast.success(t("pending.toast.verify_task"));
+            onDone();
+          }}
+          onStale={() => {
+            toast.warning(t("pending.stale"));
+            onDone();
+          }}
+        />
+      )}
+      {dialog && dialog.kind !== "verify_task" && (
         <PendingActionDialog
           item={dialog.item}
-          kind={dialog.kind}
+          kind={dialog.kind as NoteDialogKind}
           onOpenChange={(open) => !open && setDialog(null)}
           onDone={onDone}
           onStale={onDone}
@@ -355,10 +375,9 @@ function ActionButton({ action, onClick }: { action: DialogKind; onClick: () => 
 
 // ===== Confirm dialog =====
 
-const DIALOG_COPY: Record<DialogKind, { title: string; description: string }> = {
+const DIALOG_COPY: Record<NoteDialogKind, { title: string; description: string }> = {
   approve_proposal: { title: "pending.dialog.approveTitle", description: "pending.dialog.approveDescription" },
   reject_proposal: { title: "pending.dialog.rejectTitle", description: "pending.dialog.rejectDescription" },
-  verify_task: { title: "pending.dialog.verifyTitle", description: "pending.dialog.verifyDescription" },
   reopen_task: { title: "pending.dialog.reopenTitle", description: "pending.dialog.reopenDescription" },
 };
 
@@ -370,7 +389,7 @@ export function PendingActionDialog({
   onStale,
 }: {
   item: PendingItem;
-  kind: DialogKind;
+  kind: NoteDialogKind;
   onOpenChange: (open: boolean) => void;
   onDone: () => void;
   onStale: () => void;
@@ -384,7 +403,6 @@ export function PendingActionDialog({
   const [scopeError, setScopeError] = useState(false);
   const isProposal = kind === "approve_proposal" || kind === "reject_proposal";
   const noteRequired = kind === "reject_proposal";
-  const hasNote = kind !== "verify_task";
 
   useEffect(() => {
     let cancelled = false;
@@ -416,9 +434,6 @@ export function PendingActionDialog({
           break;
         case "reject_proposal":
           result = await rejectProposalFromPending(item.entity.uuid, item.version, trimmed);
-          break;
-        case "verify_task":
-          result = await verifyTaskFromPending(item.entity.uuid, item.version);
           break;
         case "reopen_task":
           result = await reopenTaskFromPending(item.entity.uuid, item.version, trimmed);
@@ -463,23 +478,21 @@ export function PendingActionDialog({
           <AcceptanceScope scope={acceptanceScope} />
         ) : null}
 
-        {hasNote && (
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="pending-note" className="text-xs text-muted-foreground">
-              {noteRequired ? t("pending.dialog.reasonLabel") : t("pending.dialog.noteLabel")}
-            </Label>
-            <Textarea
-              id="pending-note"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder={noteRequired ? t("pending.dialog.reasonPlaceholder") : t("pending.dialog.notePlaceholder")}
-              className="min-h-[80px] border-border"
-            />
-          </div>
-        )}
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="pending-note" className="text-xs text-muted-foreground">
+            {noteRequired ? t("pending.dialog.reasonLabel") : t("pending.dialog.noteLabel")}
+          </Label>
+          <Textarea
+            id="pending-note"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder={noteRequired ? t("pending.dialog.reasonPlaceholder") : t("pending.dialog.notePlaceholder")}
+            className="min-h-[80px] border-border"
+          />
+        </div>
 
         {error && (
-          <p role="alert" className="text-xs text-[#D32F2F] dark:text-[#F08078]">
+          <p role="alert" className="text-xs text-destructive">
             {error}
           </p>
         )}
@@ -491,7 +504,8 @@ export function PendingActionDialog({
           <Button
             onClick={run}
             disabled={isPending || (noteRequired && !note.trim())}
-            className={ACTION_STYLE[kind].variant === "default" ? ACTION_STYLE[kind].className : kind === "reject_proposal" ? "bg-[#D32F2F] hover:bg-[#B71C1C] text-white" : ""}
+            variant={kind === "reject_proposal" ? "destructive" : "default"}
+            className={ACTION_STYLE[kind].variant === "default" ? ACTION_STYLE[kind].className : ""}
             data-testid="pending-dialog-confirm"
           >
             {isPending ? t("pending.dialog.processing") : t(ACTION_LABEL[kind])}
