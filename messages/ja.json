@@ -1171,6 +1171,7 @@
     "notificationPreferences": "通知設定",
     "loadMore": "さらに読み込む",
     "viewDetail": "表示",
+    "noLongerPending": "保留中ではなくなりました",
     "types": {
       "proposal_approved": "提案が承認されました",
       "proposal_rejected": "提案が却下されました",
@@ -1188,7 +1189,8 @@
       "elaboration_answered": "要件詳細化に回答がありました",
       "mentioned": "あなたがメンションされました",
       "agent_checkin": "エージェントが正常に接続しました",
-      "report_created": "新しいレポート"
+      "report_created": "新しいレポート",
+      "pending_digest": "毎日の保留中ダイジェスト"
     },
     "preferences": {
       "title": "通知設定",
@@ -1210,7 +1212,9 @@
       "elaborationRequested": "要件詳細化の依頼",
       "elaborationAnswered": "要件詳細化への回答",
       "mentionEvents": "メンションイベント",
-      "mentioned": "コメントや内容でのメンション"
+      "mentioned": "コメントや内容でのメンション",
+      "digestEvents": "デイリーダイジェスト",
+      "pendingDigest": "あなたを待っている項目の毎日のダイジェスト"
     }
   },
   "elaboration": {

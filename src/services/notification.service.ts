@@ -116,6 +116,11 @@ export interface NotificationResponse {
   // proposal/document-addressed wakes (no idea/task key). Derived at read time from existing
   // session + connection state — no schema column, no write.
   wakerSession: WakerSessionAnchor | null;
+  // Derived, NON-persisted staleness flag (add-pending-actions-view D8). Present ONLY on
+  // `list` results for wait-type actions (see WAIT_ACTION_SOURCES): true while the source
+  // resource is still in its waiting status, false once it has moved on (or was deleted).
+  // Absent for every other action. Read state is never touched by this computation.
+  stillPending?: boolean;
 }
 
 export interface NotificationPreferenceFields {
@@ -131,6 +136,7 @@ export interface NotificationPreferenceFields {
   elaborationRequested?: boolean;
   elaborationAnswered?: boolean;
   mentioned?: boolean;
+  pendingDigest?: boolean;
 }
 
 export interface NotificationPreferenceResponse {
@@ -149,6 +155,7 @@ export interface NotificationPreferenceResponse {
   elaborationRequested: boolean;
   elaborationAnswered: boolean;
   mentioned: boolean;
+  pendingDigest: boolean;
 }
 
 // ===== Internal Helper Functions =====
@@ -707,6 +714,80 @@ export async function createBatchWithTurns(
   }));
 }
 
+// ===== Staleness (add-pending-actions-view D8) =====
+
+/**
+ * Notification actions that announce a wait on the recipient, keyed to the entity type
+ * whose current status decides whether the wait is still open. These are the action
+ * names the listener actually writes (`resolveNotificationType` in
+ * notification-listener.ts); `proposal_submitted` is kept for legacy / future rows.
+ */
+export const WAIT_ACTION_SOURCES: Record<string, "proposal" | "task" | "idea"> = {
+  proposal_submitted: "proposal",
+  task_submitted_for_verify: "task",
+  elaboration_requested: "idea",
+};
+
+/**
+ * Batch-resolve `stillPending` for the wait-type notifications in `notifications`.
+ * At most three queries (one per source type), each scoped by companyUuid:
+ *   proposal_submitted        → Proposal.status = pending
+ *   task_submitted_for_verify → Task.status = to_verify
+ *   elaboration_requested     → the Idea's latest ElaborationRound is pending_answers
+ * A deleted source resolves to false. Returns notificationUuid → stillPending.
+ */
+export async function resolveStillPending(
+  companyUuid: string,
+  notifications: Array<Pick<RawNotification, "uuid" | "action" | "entityType" | "entityUuid">>,
+): Promise<Map<string, boolean>> {
+  const wanted = { proposal: new Set<string>(), task: new Set<string>(), idea: new Set<string>() };
+  const waits: Array<{ uuid: string; source: keyof typeof wanted; entityUuid: string }> = [];
+  for (const n of notifications) {
+    const source = WAIT_ACTION_SOURCES[n.action];
+    if (!source || n.entityType !== source) continue;
+    wanted[source].add(n.entityUuid);
+    waits.push({ uuid: n.uuid, source, entityUuid: n.entityUuid });
+  }
+  const result = new Map<string, boolean>();
+  if (waits.length === 0) return result;
+
+  const [proposals, tasks, rounds] = await Promise.all([
+    wanted.proposal.size
+      ? prisma.proposal.findMany({
+          where: { companyUuid, uuid: { in: [...wanted.proposal] }, status: "pending" },
+          select: { uuid: true },
+        })
+      : Promise.resolve([] as Array<{ uuid: string }>),
+    wanted.task.size
+      ? prisma.task.findMany({
+          where: { companyUuid, uuid: { in: [...wanted.task] }, status: "to_verify" },
+          select: { uuid: true },
+        })
+      : Promise.resolve([] as Array<{ uuid: string }>),
+    wanted.idea.size
+      ? prisma.elaborationRound.findMany({
+          where: { companyUuid, ideaUuid: { in: [...wanted.idea] } },
+          select: { ideaUuid: true, roundNumber: true, status: true },
+        })
+      : Promise.resolve([] as Array<{ ideaUuid: string; roundNumber: number; status: string }>),
+  ]);
+
+  const latestRound = new Map<string, { roundNumber: number; status: string }>();
+  for (const round of rounds) {
+    const current = latestRound.get(round.ideaUuid);
+    if (!current || round.roundNumber > current.roundNumber) latestRound.set(round.ideaUuid, round);
+  }
+  const open = {
+    proposal: new Set(proposals.map((p) => p.uuid)),
+    task: new Set(tasks.map((t) => t.uuid)),
+    idea: new Set(
+      [...latestRound.entries()].filter(([, r]) => r.status === "pending_answers").map(([uuid]) => uuid),
+    ),
+  };
+  for (const wait of waits) result.set(wait.uuid, open[wait.source].has(wait.entityUuid));
+  return result;
+}
+
 /**
  * List notifications for a recipient with pagination and filters
  */
@@ -738,8 +819,15 @@ export async function list(
     countUnread(accessWhere),
   ]);
 
+  const [formatted, stillPending] = await Promise.all([
+    formatNotifications(rawNotifications),
+    resolveStillPending(companyUuid, rawNotifications),
+  ]);
+
   return {
-    notifications: await formatNotifications(rawNotifications),
+    notifications: formatted.map((n) =>
+      stillPending.has(n.uuid) ? { ...n, stillPending: stillPending.get(n.uuid) } : n,
+    ),
     total,
     unreadCount,
   };
@@ -920,6 +1008,7 @@ export async function getPreferences(
     elaborationRequested: pref.elaborationRequested,
     elaborationAnswered: pref.elaborationAnswered,
     mentioned: pref.mentioned,
+    pendingDigest: pref.pendingDigest,
   };
 }
 
@@ -959,5 +1048,6 @@ export async function updatePreferences(
     elaborationRequested: pref.elaborationRequested,
     elaborationAnswered: pref.elaborationAnswered,
     mentioned: pref.mentioned,
+    pendingDigest: pref.pendingDigest,
   };
 }

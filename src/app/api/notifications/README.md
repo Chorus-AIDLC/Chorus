@@ -86,6 +86,7 @@ Per-user/agent toggle for each notification type. All default to `true`.
 | proposalRejected | boolean | true |
 | ideaClaimed | boolean | true |
 | commentAdded | boolean | true |
+| pendingDigest | boolean | true (users only: daily `pending_digest`) |
 
 ## Notification Types (Actions)
 
@@ -101,6 +102,7 @@ Per-user/agent toggle for each notification type. All default to `true`.
 | proposal_rejected | Admin rejects proposal | Proposal creator |
 | idea_claimed | Agent claims an idea | Idea creator |
 | comment_added | Comment on idea/proposal/task/document | Entity assignee (excluding comment author) |
+| pending_digest | Daily digest job (`src/services/pending-digest.service.ts`, hourly tick after `PENDING_DIGEST_HOUR`, default 9, server-local time; one instance via a Postgres advisory lock) | Users only, with `pendingDigest` on and at least one open Pending item. One per (user, project, day). `entityType: "project"`. Links to `/pending?project=<uuid>`. Never wakes an agent |
 
 ## REST API Endpoints
 
@@ -151,6 +153,8 @@ List notifications for the authenticated user/agent.
   }
 }
 ```
+
+**Derived `stillPending`:** wait-type notifications (`proposal_submitted`, `task_submitted_for_verify`, `elaboration_requested`) carry `stillPending: boolean`. The value is true while the source is still waiting (Proposal `pending`, Task `to_verify`, latest ElaborationRound `pending_answers`) and false once the wait is resolved or the source is deleted. The flag is computed by batched status checks at list time, never stored, and never changes read state. Other actions omit the field.
 
 ### PATCH /api/notifications/:uuid/read
 

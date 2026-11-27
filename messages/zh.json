@@ -1171,6 +1171,7 @@
     "notificationPreferences": "通知偏好",
     "loadMore": "加载更多",
     "viewDetail": "查看",
+    "noLongerPending": "已不再待处理",
     "types": {
       "proposal_approved": "提案已通过",
       "proposal_rejected": "提案已拒绝",
@@ -1188,7 +1189,8 @@
       "elaboration_answered": "需求澄清已回答",
       "mentioned": "你被提及了",
       "agent_checkin": "Agent 已成功连接",
-      "report_created": "新报告"
+      "report_created": "新报告",
+      "pending_digest": "每日待处理摘要"
     },
     "preferences": {
       "title": "通知偏好",
@@ -1210,7 +1212,9 @@
       "elaborationRequested": "需求澄清请求",
       "elaborationAnswered": "需求澄清回答",
       "mentionEvents": "提及事件",
-      "mentioned": "在评论或内容中被提及"
+      "mentioned": "在评论或内容中被提及",
+      "digestEvents": "每日摘要",
+      "pendingDigest": "每日推送等待你处理的事项摘要"
     }
   },
   "elaboration": {

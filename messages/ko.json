@@ -1171,6 +1171,7 @@
     "notificationPreferences": "알림 설정",
     "loadMore": "더 보기",
     "viewDetail": "보기",
+    "noLongerPending": "더 이상 대기 중 아님",
     "types": {
       "proposal_approved": "제안이 승인됨",
       "proposal_rejected": "제안이 거부됨",
@@ -1188,7 +1189,8 @@
       "elaboration_answered": "구체화에 답변함",
       "mentioned": "회원님이 멘션되었습니다",
       "agent_checkin": "에이전트가 성공적으로 연결됨",
-      "report_created": "새 리포트"
+      "report_created": "새 리포트",
+      "pending_digest": "일일 대기 항목 요약"
     },
     "preferences": {
       "title": "알림 설정",
@@ -1210,7 +1212,9 @@
       "elaborationRequested": "구체화 요청됨",
       "elaborationAnswered": "구체화 답변됨",
       "mentionEvents": "멘션 이벤트",
-      "mentioned": "댓글이나 콘텐츠에서 멘션됨"
+      "mentioned": "댓글이나 콘텐츠에서 멘션됨",
+      "digestEvents": "일일 요약",
+      "pendingDigest": "나를 기다리는 항목의 일일 요약"
     }
   },
   "elaboration": {
