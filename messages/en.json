@@ -1172,6 +1172,7 @@
     "notificationPreferences": "Notification Preferences",
     "loadMore": "Load more",
     "viewDetail": "View",
+    "noLongerPending": "No longer pending",
     "types": {
       "proposal_approved": "Proposal approved",
       "proposal_rejected": "Proposal rejected",
@@ -1189,7 +1190,8 @@
       "elaboration_answered": "Elaboration answered",
       "mentioned": "You were mentioned",
       "agent_checkin": "Agent connected successfully",
-      "report_created": "New report"
+      "report_created": "New report",
+      "pending_digest": "Daily pending digest"
     },
     "preferences": {
       "title": "Notification Preferences",
@@ -1211,7 +1213,9 @@
       "elaborationRequested": "Elaboration requested",
       "elaborationAnswered": "Elaboration answered",
       "mentionEvents": "Mention Events",
-      "mentioned": "Mentioned in comment or content"
+      "mentioned": "Mentioned in comment or content",
+      "digestEvents": "Daily Digest",
+      "pendingDigest": "Daily digest of items waiting on you"
     }
   },
   "elaboration": {
