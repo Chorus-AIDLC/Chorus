@@ -19,6 +19,7 @@ import {
   LogOut,
   Menu,
   Network,
+  Inbox,
 } from "lucide-react";
 import { authFetch, logout as authLogout, clearUserManager } from "@/lib/auth-client";
 import { PixelCanvasWidget } from "@/components/pixel-canvas-widget";
@@ -33,6 +34,8 @@ import { SidebarPreferences } from "@/components/sidebar-preferences";
 import { WorkspaceUsersNavigation } from "@/components/workspace-users-navigation";
 import { AgentConnectionsModal } from "@/components/agent-presence";
 import { NotificationProvider } from "@/contexts/notification-context";
+import { PendingCountProvider } from "@/contexts/pending-count-context";
+import { PendingNavBadge } from "@/components/pending-nav-badge";
 import { DashboardEventProvider } from "@/contexts/dashboard-event-context";
 import {
   ProjectQuickAccessProvider,
@@ -155,6 +158,7 @@ export default function DashboardLayout({
   // Global pages: /projects, /settings
   const isGlobalPage =
     pathname === "/projects" ||
+    pathname === "/pending" ||
     pathname === "/settings" || pathname.startsWith("/settings/") ||
     pathname.startsWith("/project-groups");
   const isProjectContext = currentProjectUuid && !isGlobalPage;
@@ -304,7 +308,8 @@ export default function DashboardLayout({
   // Settings is NOT here — it moved to the resident footer (below), so it shows
   // on every dashboard page (project + global), not just the global-nav branch.
   const globalNavItems = [
-    { href: "/projects", label: t("nav.projects"), icon: FolderKanban },
+    { href: "/projects", label: t("nav.projects"), icon: FolderKanban, badge: false },
+    { href: "/pending", label: t("nav.pending"), icon: Inbox, badge: true },
   ];
 
   const isNavActive = (href: string) => {
@@ -480,6 +485,7 @@ export default function DashboardLayout({
                           <Icon className={`${navIconSize} ${isActive ? "text-primary" : ""}`} />
                           {item.label}
                         </span>
+                        {item.badge && <PendingNavBadge />}
                       </Button>
                     </Link>
                   );
@@ -574,6 +580,7 @@ export default function DashboardLayout({
   return (
     <DashboardEventProvider>
     <NotificationProvider>
+    <PendingCountProvider>
     {/* AuthProvider exposes the current user via useAuth() to the whole shell.
         It is mounted here (not the root layout) because only the authenticated
         dashboard tree needs it: the comment mention badge's owner gate reads
@@ -675,6 +682,7 @@ export default function DashboardLayout({
     </ProjectQuickAccessProvider>
     </AuthProvider>
     <Toaster position={isMobile ? "top-center" : "top-right"} closeButton={!isMobile} />
+    </PendingCountProvider>
     </NotificationProvider>
     </DashboardEventProvider>
   );

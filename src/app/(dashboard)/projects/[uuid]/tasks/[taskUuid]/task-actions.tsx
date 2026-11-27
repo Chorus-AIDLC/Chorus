@@ -6,6 +6,17 @@ import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { AssignModal } from "@/components/assign-modal";
 import { UserPlus, CheckCircle, Loader2 } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { AcceptanceScope } from "@/components/approval-scope";
+import type { AcceptanceScopeData } from "@/lib/approval-scope";
+import { getTaskAcceptanceScopeAction } from "@/app/(dashboard)/pending/actions";
 import { claimTaskAction, claimTaskToAgentAction, claimTaskToUserAction, verifyTaskAction, getDeveloperAgentsAction } from "./actions";
 
 interface Agent {
@@ -26,15 +37,34 @@ interface TaskActionsProps {
   projectUuid: string;
   status: string;
   currentUserUuid?: string;
+  /** AC status for the verify confirm dialog (D7); loaded on open when omitted. */
+  acceptanceScope?: AcceptanceScopeData | null;
 }
 
-export function TaskActions({ taskUuid, status, currentUserUuid }: TaskActionsProps) {
+export function TaskActions({ taskUuid, status, currentUserUuid, acceptanceScope }: TaskActionsProps) {
   const t = useTranslations();
   const router = useRouter();
   const [showAssignModal, setShowAssignModal] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [users, setUsers] = useState<CompanyUser[]>([]);
   const [isPending, startTransition] = useTransition();
+  const [verifyDialogOpen, setVerifyDialogOpen] = useState(false);
+  const [loadedScope, setLoadedScope] = useState<AcceptanceScopeData | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const scope = acceptanceScope ?? loadedScope;
+
+  useEffect(() => {
+    if (!verifyDialogOpen || acceptanceScope) return;
+    let cancelled = false;
+    getTaskAcceptanceScopeAction(taskUuid)
+      .then((r) => {
+        if (!cancelled && r.success) setLoadedScope(r.data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [verifyDialogOpen, acceptanceScope, taskUuid]);
 
   useEffect(() => {
     // Load Developer agents and users when modal opens
@@ -60,9 +90,13 @@ export function TaskActions({ taskUuid, status, currentUserUuid }: TaskActionsPr
 
   const handleVerify = () => {
     startTransition(async () => {
+      setVerifyError(null);
       const result = await verifyTaskAction(taskUuid);
       if (result.success) {
+        setVerifyDialogOpen(false);
         router.refresh();
+      } else {
+        setVerifyError(result.error || t("pending.actionFailed"));
       }
     });
   };
@@ -93,7 +127,7 @@ export function TaskActions({ taskUuid, status, currentUserUuid }: TaskActionsPr
       )}
       {status === "to_verify" && (
         <Button
-          onClick={handleVerify}
+          onClick={() => setVerifyDialogOpen(true)}
           disabled={isPending}
           className="bg-green-600 hover:bg-green-700 text-white"
         >
@@ -105,6 +139,38 @@ export function TaskActions({ taskUuid, status, currentUserUuid }: TaskActionsPr
           {isPending ? t("common.processing") : t("common.verify")}
         </Button>
       )}
+      <Dialog open={verifyDialogOpen} onOpenChange={setVerifyDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("pending.dialog.verifyTitle")}</DialogTitle>
+            <DialogDescription>{t("pending.dialog.verifyDescriptionGeneric")}</DialogDescription>
+          </DialogHeader>
+          {scope ? (
+            <AcceptanceScope scope={scope} />
+          ) : (
+            <p className="text-xs text-muted-foreground">{t("pending.scope.loading")}</p>
+          )}
+          {verifyError && (
+            <p role="alert" className="text-xs text-[#D32F2F] dark:text-[#F08078]">{verifyError}</p>
+          )}
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setVerifyDialogOpen(false)}
+              className="border-border text-muted-foreground"
+            >
+              {t("pending.dialog.cancel")}
+            </Button>
+            <Button
+              onClick={handleVerify}
+              disabled={isPending}
+              className="bg-green-600 hover:bg-green-700 text-white"
+            >
+              {isPending ? t("pending.dialog.processing") : t("pending.actions.verify")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Button
         variant="outline"
         className="border-border text-muted-foreground"

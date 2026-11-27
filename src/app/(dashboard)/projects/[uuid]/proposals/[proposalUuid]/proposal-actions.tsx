@@ -21,6 +21,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { ApprovalScope } from "@/components/approval-scope";
+import type { ApprovalScopeData } from "@/lib/approval-scope";
 import { approveProposalAction, rejectProposalAction, closeProposalAction, revokeProposalAction, submitProposalAction, deleteProposalAction } from "./actions";
 
 interface MaterializedEntities {
@@ -33,9 +35,11 @@ interface ProposalActionsProps {
   projectUuid: string;
   status: string;
   materializedEntities?: MaterializedEntities | null;
+  /** What approval will materialize (D7) — shown in the approve dialog. */
+  approvalScope?: ApprovalScopeData | null;
 }
 
-export function ProposalActions({ proposalUuid, projectUuid, status, materializedEntities }: ProposalActionsProps) {
+export function ProposalActions({ proposalUuid, projectUuid, status, materializedEntities, approvalScope }: ProposalActionsProps) {
   const t = useTranslations();
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -210,6 +214,7 @@ export function ProposalActions({ proposalUuid, projectUuid, status, materialize
             <DialogTitle>{t("proposals.approveProposal")}</DialogTitle>
             <DialogDescription>{t("proposals.approveProposalDesc")}</DialogDescription>
           </DialogHeader>
+          {approvalScope && <ApprovalScope scope={approvalScope} />}
           <Textarea
             value={approveNote}
             onChange={(e) => setApproveNote(e.target.value)}

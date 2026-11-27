@@ -230,7 +230,8 @@
     "logout": "Sign out",
     "newProject": "New Project",
     "backToProjects": "Projects",
-    "openMenu": "Open menu"
+    "openMenu": "Open menu",
+    "pending": "Pending"
   },
   "priority": {
     "low": "Low",
@@ -2463,6 +2464,139 @@
       "operationFailed": "The operation could not be completed. Check your connection, refresh the user list and try again.",
       "loadFailed": "Could not load users. Check your connection and retry.",
       "accessFailed": "Could not check user management access. Check your connection and retry."
+    }
+  },
+  "pending": {
+    "title": "Pending",
+    "subtitle": "Everything currently waiting on you, across projects. Items disappear as soon as they are handled.",
+    "tabs": {
+      "all": "All",
+      "approvals": "Approvals",
+      "elaboration": "Elaboration",
+      "execution": "Execution"
+    },
+    "filter": {
+      "project": "Filter by project",
+      "allProjects": "All projects",
+      "unknownProject": "Other project"
+    },
+    "empty": {
+      "title": "Nothing is waiting on you",
+      "description": "Approvals, verifications, elaboration questions and agent exceptions will show up here.",
+      "filtered": "No pending items match the current filter."
+    },
+    "type": {
+      "proposal_pending": "Proposal approval",
+      "task_to_verify": "Task verification",
+      "elaboration_pending": "Elaboration",
+      "exec_interrupted": "Run interrupted",
+      "exec_failed_turn": "Wake failed",
+      "agent_offline": "Agent offline"
+    },
+    "waiting": {
+      "justNow": "Waiting < 1 min",
+      "minutes": "Waiting {count} min",
+      "hours": "Waiting {count}h",
+      "days": "Waiting {count}d"
+    },
+    "reason": {
+      "proposalPending": "Proposal submitted and waiting for your approval",
+      "taskToVerify": "{acTotal, plural, =0 {Submitted for verification} other {Submitted for verification · {acPassed}/{acTotal} criteria passed}}",
+      "elaborationPending": "Round {roundNumber} elaboration questions are waiting for your answers",
+      "execInterrupted": "{agentName}'s run was interrupted ({interruptedReason, select, user {stopped by a user} crash {the agent crashed} other {unknown cause}})",
+      "execFailedTurn": "Waking {agentName} failed{errorCode, select, none {} other { ({errorCode})}}",
+      "agentOffline": "{agentName} is offline with {stalledItems, plural, one {# assigned item} other {# assigned items}} unfinished"
+    },
+    "evidence": {
+      "drafts": "Drafts",
+      "sourceIdea": "Source idea",
+      "acceptanceCriteria": "Acceptance criteria",
+      "proposal": "Proposal",
+      "elaboration": "Elaboration",
+      "execution": "Execution",
+      "session": "Session",
+      "agent": "Agent"
+    },
+    "actor": "From {name}",
+    "unknownActor": "Unknown",
+    "untitled": "Untitled",
+    "evidenceLabel": "Evidence:",
+    "impact": {
+      "tasks": "{count, plural, one {# task} other {# tasks}}",
+      "documents": "{count, plural, one {# document} other {# documents}}",
+      "unblockedTasks": "Unblocks {count, plural, one {# task} other {# tasks}}",
+      "stalledItems": "{count, plural, one {# stalled item} other {# stalled items}}",
+      "ideaCanProceed": "Idea can proceed"
+    },
+    "actions": {
+      "approve": "Approve",
+      "reject": "Reject",
+      "verify": "Verify",
+      "reopen": "Reopen",
+      "answerElaboration": "Answer questions",
+      "openSession": "Open session",
+      "open": "Open"
+    },
+    "dialog": {
+      "approveTitle": "Approve proposal",
+      "approveDescription": "Approve \"{title}\"? Its drafts will become real documents and tasks.",
+      "rejectTitle": "Reject proposal",
+      "rejectDescription": "Reject \"{title}\" and send it back to draft.",
+      "verifyTitle": "Verify task",
+      "verifyDescription": "Mark \"{title}\" as done. Required acceptance criteria must all be passed.",
+      "verifyDescriptionGeneric": "Mark this task as done. Required acceptance criteria must all be passed.",
+      "reopenTitle": "Reopen task",
+      "reopenDescription": "Send \"{title}\" back to in progress.",
+      "reasonLabel": "Reason (required)",
+      "noteLabel": "Note (optional)",
+      "reasonPlaceholder": "Explain what needs to change…",
+      "notePlaceholder": "Add a note…",
+      "cancel": "Cancel",
+      "processing": "Processing…"
+    },
+    "toast": {
+      "approve_proposal": "Proposal approved",
+      "reject_proposal": "Proposal rejected",
+      "verify_task": "Task verified",
+      "reopen_task": "Task reopened",
+      "noteFailed": "The task was reopened, but the note could not be posted."
+    },
+    "stale": "This item changed since you opened it. The list has been refreshed — please review it again.",
+    "actionFailed": "The action failed. Please try again.",
+    "scope": {
+      "documents": "{count, plural, one {# document draft} other {# document drafts}}",
+      "tasks": "{count, plural, one {# task draft} other {# task drafts}}",
+      "noDocuments": "No document drafts",
+      "noTasks": "No task drafts",
+      "acCount": "{count, plural, one {# criterion} other {# criteria}}",
+      "updated": {
+        "justNow": "Last updated just now",
+        "minutes": "Last updated {count} min ago",
+        "hours": "Last updated {count}h ago",
+        "days": "Last updated {count}d ago"
+      },
+      "noCriteria": "No acceptance criteria",
+      "acPassed": "{passed}/{total} acceptance criteria passed",
+      "requiredUnmet": "{count, plural, one {# required criterion} other {# required criteria}} not yet passed — verification will be refused",
+      "requiredMet": "All required criteria passed",
+      "loading": "Loading scope…",
+      "loadFailed": "Could not load the scope details."
+    },
+    "docType": {
+      "prd": "PRD",
+      "spec": "Spec",
+      "design": "Design",
+      "tech_design": "Tech Design",
+      "adr": "ADR",
+      "guide": "Guide",
+      "note": "Note",
+      "report": "Report",
+      "other": "Other"
+    },
+    "priority": {
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High"
     }
   }
 }

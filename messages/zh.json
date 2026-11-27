@@ -230,7 +230,8 @@
     "logout": "退出登录",
     "newProject": "新建项目",
     "backToProjects": "项目",
-    "openMenu": "打开菜单"
+    "openMenu": "打开菜单",
+    "pending": "待处理"
   },
   "priority": {
     "low": "低",
@@ -2463,6 +2464,139 @@
       "operationFailed": "操作未能完成。请检查网络、刷新用户列表后重试。",
       "loadFailed": "无法加载用户。请检查网络后重试。",
       "accessFailed": "无法检查用户管理权限。请检查网络后重试。"
+    }
+  },
+  "pending": {
+    "title": "待处理",
+    "subtitle": "跨项目汇总当前正在等待你处理的事项。处理完成后会自动消失。",
+    "tabs": {
+      "all": "全部",
+      "approvals": "审批",
+      "elaboration": "需求澄清",
+      "execution": "执行异常"
+    },
+    "filter": {
+      "project": "按项目筛选",
+      "allProjects": "全部项目",
+      "unknownProject": "其他项目"
+    },
+    "empty": {
+      "title": "暂无等待你处理的事项",
+      "description": "审批、验收、需求澄清问题和 Agent 执行异常都会显示在这里。",
+      "filtered": "没有符合当前筛选条件的待处理事项。"
+    },
+    "type": {
+      "proposal_pending": "提案审批",
+      "task_to_verify": "任务验收",
+      "elaboration_pending": "需求澄清",
+      "exec_interrupted": "运行中断",
+      "exec_failed_turn": "唤醒失败",
+      "agent_offline": "Agent 离线"
+    },
+    "waiting": {
+      "justNow": "已等待不到 1 分钟",
+      "minutes": "已等待 {count} 分钟",
+      "hours": "已等待 {count} 小时",
+      "days": "已等待 {count} 天"
+    },
+    "reason": {
+      "proposalPending": "提案已提交，等待你审批",
+      "taskToVerify": "{acTotal, plural, =0 {已提交验收} other {已提交验收 · 验收标准通过 {acPassed}/{acTotal}}}",
+      "elaborationPending": "第 {roundNumber} 轮需求澄清问题等待你回答",
+      "execInterrupted": "{agentName} 的运行已中断（{interruptedReason, select, user {被用户停止} crash {Agent 崩溃} other {原因未知}}）",
+      "execFailedTurn": "唤醒 {agentName} 失败{errorCode, select, none {} other {（{errorCode}）}}",
+      "agentOffline": "{agentName} 已离线，仍有 {stalledItems} 项已分配的工作未完成"
+    },
+    "evidence": {
+      "drafts": "草稿",
+      "sourceIdea": "来源想法",
+      "acceptanceCriteria": "验收标准",
+      "proposal": "提案",
+      "elaboration": "需求澄清",
+      "execution": "执行",
+      "session": "会话",
+      "agent": "Agent"
+    },
+    "actor": "来自 {name}",
+    "unknownActor": "未知",
+    "untitled": "未命名",
+    "evidenceLabel": "依据：",
+    "impact": {
+      "tasks": "{count} 个任务",
+      "documents": "{count} 个文档",
+      "unblockedTasks": "解锁 {count} 个任务",
+      "stalledItems": "{count} 项工作停滞",
+      "ideaCanProceed": "想法可继续推进"
+    },
+    "actions": {
+      "approve": "批准",
+      "reject": "驳回",
+      "verify": "验收通过",
+      "reopen": "重新打开",
+      "answerElaboration": "回答问题",
+      "openSession": "打开会话",
+      "open": "打开"
+    },
+    "dialog": {
+      "approveTitle": "批准提案",
+      "approveDescription": "确定批准「{title}」？其草稿将生成正式的文档和任务。",
+      "rejectTitle": "驳回提案",
+      "rejectDescription": "驳回「{title}」并退回草稿状态。",
+      "verifyTitle": "验收任务",
+      "verifyDescription": "将「{title}」标记为完成。所有必需的验收标准都必须已通过。",
+      "verifyDescriptionGeneric": "将此任务标记为完成。所有必需的验收标准都必须已通过。",
+      "reopenTitle": "重新打开任务",
+      "reopenDescription": "将「{title}」退回进行中状态。",
+      "reasonLabel": "原因（必填）",
+      "noteLabel": "备注（可选）",
+      "reasonPlaceholder": "说明需要修改的地方…",
+      "notePlaceholder": "添加备注…",
+      "cancel": "取消",
+      "processing": "处理中…"
+    },
+    "toast": {
+      "approve_proposal": "提案已批准",
+      "reject_proposal": "提案已驳回",
+      "verify_task": "任务已验收",
+      "reopen_task": "任务已重新打开",
+      "noteFailed": "任务已重新打开，但备注发布失败。"
+    },
+    "stale": "该事项在你打开后已发生变化，列表已刷新，请重新确认。",
+    "actionFailed": "操作失败，请重试。",
+    "scope": {
+      "documents": "{count} 个文档草稿",
+      "tasks": "{count} 个任务草稿",
+      "noDocuments": "没有文档草稿",
+      "noTasks": "没有任务草稿",
+      "acCount": "{count} 条验收标准",
+      "updated": {
+        "justNow": "刚刚更新",
+        "minutes": "{count} 分钟前更新",
+        "hours": "{count} 小时前更新",
+        "days": "{count} 天前更新"
+      },
+      "noCriteria": "没有验收标准",
+      "acPassed": "验收标准通过 {passed}/{total}",
+      "requiredUnmet": "{count} 条必需验收标准尚未通过，验收将被拒绝",
+      "requiredMet": "所有必需验收标准均已通过",
+      "loading": "正在加载范围…",
+      "loadFailed": "无法加载范围详情。"
+    },
+    "docType": {
+      "prd": "PRD",
+      "spec": "规格",
+      "design": "设计",
+      "tech_design": "技术设计",
+      "adr": "ADR",
+      "guide": "指南",
+      "note": "笔记",
+      "report": "报告",
+      "other": "其他"
+    },
+    "priority": {
+      "low": "低",
+      "medium": "中",
+      "high": "高"
     }
   }
 }
