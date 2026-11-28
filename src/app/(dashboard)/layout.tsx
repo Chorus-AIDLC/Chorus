@@ -36,6 +36,7 @@ import { AgentConnectionsModal } from "@/components/agent-presence";
 import { NotificationProvider } from "@/contexts/notification-context";
 import { PendingCountProvider } from "@/contexts/pending-count-context";
 import { PendingNavBadge } from "@/components/pending-nav-badge";
+import { PendingHeaderButton } from "@/components/pending-header-button";
 import { DashboardEventProvider } from "@/contexts/dashboard-event-context";
 import {
   ProjectQuickAccessProvider,
@@ -377,6 +378,22 @@ export default function DashboardLayout({
                 </Button>
               </Link>
 
+              {/* Pending — always reachable, including inside a project (the
+                  global nav branch below is not rendered in project context). */}
+              <Link href="/pending" data-testid="project-nav-pending">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={`relative w-full justify-start gap-2.5 text-muted-foreground hover:text-foreground ${navTextSize} ${navItemPy}`}
+                >
+                  <span className="relative flex items-center gap-2.5">
+                    <Inbox className={navIconSize} />
+                    {t("nav.pending")}
+                  </span>
+                  <PendingNavBadge />
+                </Button>
+              </Link>
+
               {/* Current Project Selector */}
               {currentProject && (
                 <div className="relative mt-2">
@@ -640,6 +657,7 @@ export default function DashboardLayout({
               currentGroupUuid={currentGroupUuid || undefined}
               currentGroupName={currentGroupName || undefined}
             />
+            <PendingHeaderButton />
             <NotificationBell />
           </div>
         </div>
