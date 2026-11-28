@@ -99,6 +99,14 @@ export function PendingList({ initialItems, initialProjectUuid = null }: Pending
   const { generation, refresh: refreshCount } = usePendingCount();
   const [items, setItems] = useState<PendingItem[]>(initialItems);
   const [projectUuid, setProjectUuid] = useState<string | null>(initialProjectUuid);
+  // A same-route navigation (e.g. clicking a digest notification while already on
+  // /pending) re-renders with a new ?project= but keeps this client component
+  // mounted, so adopt the new initial project when the prop changes.
+  const [seenInitialProject, setSeenInitialProject] = useState(initialProjectUuid);
+  if (initialProjectUuid !== seenInitialProject) {
+    setSeenInitialProject(initialProjectUuid);
+    setProjectUuid(initialProjectUuid);
+  }
   const [tab, setTab] = useState<PendingTab>("all");
   const [dialog, setDialog] = useState<{ item: PendingItem; kind: DialogKind } | null>(null);
   const [now, setNow] = useState(() => Date.now());

@@ -188,6 +188,17 @@ describe("PendingList (en)", () => {
     expect(screen.getByText("No pending items match the current filter.")).toBeTruthy();
   });
 
+  it("adopts a new initial project on same-route navigation (digest click while on /pending)", () => {
+    const { rerender } = renderList(all, { project: null });
+    expect(screen.getAllByTestId("pending-item")).toHaveLength(5);
+    rerender(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <PendingList initialItems={all} initialProjectUuid="pb" />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getAllByTestId("pending-item")).toHaveLength(1);
+  });
+
   it("opens the approve dialog with the approval scope and submits the seen version", async () => {
     actions.getProposalScopeAction.mockResolvedValue({
       success: true,
