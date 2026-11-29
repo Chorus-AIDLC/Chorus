@@ -2,7 +2,8 @@
 //
 // Task detail panel — "Mark as verified" opens the shared VerifyTaskDialog with
 // the AcceptanceScope (add-pending-actions-view D7) instead of verifying in one
-// click; the status change only runs on confirm.
+// click. Confirm goes through the AC-gated verifyTaskAction (the same server
+// path as the Pending inline verify), never the ungated updateTaskStatusAction.
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -12,6 +13,7 @@ import en from "../../../../../../../messages/en.json";
 
 const mocks = vi.hoisted(() => ({
   updateStatus: vi.fn(),
+  verify: vi.fn(),
   loadScope: vi.fn(),
   refresh: vi.fn(),
 }));
@@ -20,6 +22,7 @@ vi.mock("@/hooks/use-progress-router", () => ({ useRouter: () => ({ refresh: moc
 vi.mock("@/contexts/realtime-context", () => ({ useRealtimeEntityEvent: () => {}, useRealtimeEntityTypeEvent: () => {} }));
 vi.mock("../[taskUuid]/actions", () => ({
   updateTaskStatusAction: mocks.updateStatus,
+  verifyTaskAction: mocks.verify,
   createTaskAction: vi.fn(),
   updateTaskFieldsAction: vi.fn(),
   deleteTaskAction: vi.fn(),
@@ -86,24 +89,44 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("TaskDetailPanel — verify confirm dialog", () => {
-  it("opens the dialog with the AC scope and only verifies on confirm", async () => {
+  it("opens the dialog with the AC scope and only verifies (via the gated action) on confirm", async () => {
     const user = userEvent.setup();
-    mocks.updateStatus.mockResolvedValue({ success: true });
-    renderPanel(toVerifyTask);
+    mocks.verify.mockResolvedValue({ success: true });
+    renderPanel({ ...toVerifyTask, acceptanceCriteriaItems: [criterion("a", true, "passed"), criterion("c", false, "pending")] });
 
     await user.click(screen.getByTestId("task-mark-verified"));
     const dialog = await screen.findByTestId("verify-task-dialog");
-    expect(mocks.updateStatus).not.toHaveBeenCalled();
+    expect(mocks.verify).not.toHaveBeenCalled();
     expect(within(dialog).getByTestId("acceptance-scope")).toBeTruthy();
-    expect(within(dialog).getByText("1/3 acceptance criteria passed")).toBeTruthy();
-    expect(within(dialog).getByText("1 required criterion not yet passed")).toBeTruthy();
+    expect(within(dialog).getByText("1/2 acceptance criteria passed")).toBeTruthy();
     // Scope is computed from the task's own criteria; nothing is fetched.
     expect(mocks.loadScope).not.toHaveBeenCalled();
 
     await user.click(within(dialog).getByTestId("verify-task-confirm"));
-    await waitFor(() => expect(mocks.updateStatus).toHaveBeenCalledWith("task-1", "done"));
+    await waitFor(() => expect(mocks.verify).toHaveBeenCalledWith("task-1"));
+    expect(mocks.updateStatus).not.toHaveBeenCalled();
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(mocks.refresh).toHaveBeenCalled();
+  });
+
+  it("surfaces the AC-gate refusal for an unmet required criterion and keeps the task open", async () => {
+    const user = userEvent.setup();
+    const gateError = "Not all required acceptance criteria are passed. Required: 2, Passed: 1, Failed: 0, Pending: 1";
+    mocks.verify.mockResolvedValue({ success: false, error: gateError });
+    renderPanel(toVerifyTask);
+
+    await user.click(screen.getByTestId("task-mark-verified"));
+    const dialog = await screen.findByTestId("verify-task-dialog");
+    expect(within(dialog).getByText("1/3 acceptance criteria passed")).toBeTruthy();
+    expect(within(dialog).getByText("1 required criterion not yet passed")).toBeTruthy();
+
+    await user.click(within(dialog).getByTestId("verify-task-confirm"));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(gateError);
+    expect(mocks.verify).toHaveBeenCalledWith("task-1");
+    // The ungated status path is never used to finish a task from the panel.
+    expect(mocks.updateStatus).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
   });
 
   it("cancel closes without verifying", async () => {
@@ -113,17 +136,17 @@ describe("TaskDetailPanel — verify confirm dialog", () => {
     const dialog = await screen.findByTestId("verify-task-dialog");
     await user.click(within(dialog).getByRole("button", { name: en.pending.dialog.cancel }));
     await waitFor(() => expect(screen.queryByTestId("verify-task-dialog")).toBeNull());
-    expect(mocks.updateStatus).not.toHaveBeenCalled();
+    expect(mocks.verify).not.toHaveBeenCalled();
   });
 
   it("keeps the dialog open and shows the server error on failure", async () => {
     const user = userEvent.setup();
-    mocks.updateStatus.mockResolvedValue({ success: false, error: "Failed to update task status" });
+    mocks.verify.mockResolvedValue({ success: false, error: "Failed to verify task" });
     renderPanel(toVerifyTask);
     await user.click(screen.getByTestId("task-mark-verified"));
     const dialog = await screen.findByTestId("verify-task-dialog");
     await user.click(within(dialog).getByTestId("verify-task-confirm"));
-    expect((await within(dialog).findByRole("alert")).textContent).toBe("Failed to update task status");
+    expect((await within(dialog).findByRole("alert")).textContent).toBe("Failed to verify task");
     expect(onClose).not.toHaveBeenCalled();
   });
 });

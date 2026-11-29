@@ -34,7 +34,7 @@ import { UserIdentityAvatar as UserAvatar } from "@/components/user-identity-ava
 import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { AssigneeInstanceLine } from "@/components/agent-presence";
 import { isAssignedToActor, isAgentAssignee } from "@/lib/assignee-identity";
-import { updateTaskStatusAction, createTaskAction, updateTaskFieldsAction, deleteTaskAction, getTaskIdeaOptionsAction } from "./[taskUuid]/actions";
+import { updateTaskStatusAction, verifyTaskAction, createTaskAction, updateTaskFieldsAction, deleteTaskAction, getTaskIdeaOptionsAction } from "./[taskUuid]/actions";
 import { markCriteriaAction, selfCheckCriteriaAction, resetCriterionAction } from "./[taskUuid]/criteria-actions";
 import { UnifiedComments } from "@/components/unified-comments";
 import { ReferencesSection } from "@/components/references-section";
@@ -1464,7 +1464,9 @@ export function TaskDetailPanel({
                     taskUuid={task.uuid}
                     taskTitle={task.title}
                     scope={task.acceptanceCriteriaItems ? toAcceptanceScope(task.acceptanceCriteriaItems) : null}
-                    onConfirm={() => updateTaskStatusAction(task.uuid, "done")}
+                    // Same AC-gated server path as the Pending inline verify and the
+                    // task page; a refused gate surfaces in the dialog.
+                    onConfirm={() => verifyTaskAction(task.uuid)}
                     onSuccess={() => {
                       onClose();
                       router.refresh();

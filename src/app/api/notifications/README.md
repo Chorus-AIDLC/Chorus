@@ -97,7 +97,7 @@ Per-user/agent toggle for each notification type. All default to `true`.
 | task_verified | Admin verifies task (to_verify → done) | Assignee |
 | task_reopened | Admin reopens a done/closed task | Assignee |
 | task_submitted_for_verify | Developer submits task for verification | Project admins |
-| proposal_submitted | PM submits proposal for review | Project admins |
+| proposal_submitted | PM submits proposal for review | Proposal handlers (users only): source Idea creator / user assigner, or input Document creator |
 | proposal_approved | Admin approves proposal | Proposal creator |
 | proposal_rejected | Admin rejects proposal | Proposal creator |
 | idea_claimed | Agent claims an idea | Idea creator |

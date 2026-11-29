@@ -73,6 +73,22 @@ describe("PendingCountProvider + PendingNavBadge", () => {
     expect(screen.getByTestId("generation").textContent).toBe("1");
   });
 
+  it("refreshes the badge and bumps the list generation on a proposal_submitted notification", async () => {
+    respond(0);
+    render(<PendingCountProvider><PendingNavBadge /><Generation /></PendingCountProvider>);
+    await flush();
+    expect(screen.queryByTestId("pending-nav-badge")).toBeNull();
+    const fetchesBefore = mockAuthFetch.mock.calls.length;
+
+    // The SSE payload the notification service emits for the new proposal_submitted row.
+    respond(1);
+    act(() => subscriber?.({ type: "new_notification", action: "proposal_submitted", entityType: "proposal", entityUuid: "prop-1", unreadCount: 1 }));
+    await flush();
+    expect(mockAuthFetch.mock.calls.length).toBeGreaterThan(fetchesBefore);
+    expect(screen.getByTestId("pending-nav-badge").textContent).toBe("1");
+    expect(screen.getByTestId("generation").textContent).toBe("1");
+  });
+
   it("returns a zero fallback outside the provider", () => {
     render(<PendingNavBadge />);
     expect(screen.queryByTestId("pending-nav-badge")).toBeNull();

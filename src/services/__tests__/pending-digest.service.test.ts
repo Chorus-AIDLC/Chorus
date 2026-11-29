@@ -15,6 +15,11 @@ vi.mock("@/services/pending-actions.service", async (importOriginal) => ({
   buildPendingItems: mockBuildPendingItems,
 }));
 
+const mockAccessible = vi.hoisted(() => vi.fn());
+vi.mock("@/services/project-access.service", () => ({
+  accessibleProjectUuids: mockAccessible,
+}));
+
 const mockCreateBatch = vi.hoisted(() => vi.fn());
 vi.mock("@/services/notification.service", () => ({
   createBatch: mockCreateBatch,
@@ -86,10 +91,12 @@ beforeEach(() => {
     for (const p of params) store.push({ ...p, createdAt: TEN_AM });
     return params.map((p, i) => ({ uuid: `n-${store.length}-${i}`, ...p }));
   });
-  mockBuildPendingItems.mockImplementation(async (auth: { actorUuid: string }) =>
-    auth.actorUuid === ALICE
+  mockAccessible.mockResolvedValue([P1, P2]);
+  mockBuildPendingItems.mockImplementation(async (auth: { actorUuid: string }, opts?: { projectUuids?: string[] }) =>
+    (auth.actorUuid === ALICE
       ? [item("proposal_pending", P1), item("task_to_verify", P1), item("task_to_verify", P2)]
-      : [],
+      : []
+    ).filter((i) => !opts?.projectUuids || opts.projectUuids.includes(i.projectUuid)),
   );
 });
 
@@ -122,7 +129,10 @@ describe("runPendingDigest", () => {
     }
     const p1 = params.find((p: { projectUuid: string }) => p.projectUuid === P1);
     expect(p1.message).toBe('2 items waiting on you in "Name project-1": 1 proposal awaiting approval, 1 task to verify');
-    expect(mockBuildPendingItems).toHaveBeenCalledWith({ type: "user", companyUuid: COMPANY, actorUuid: ALICE });
+    expect(mockBuildPendingItems).toHaveBeenCalledWith(
+      { type: "user", companyUuid: COMPANY, actorUuid: ALICE },
+      { projectUuids: [P1, P2] },
+    );
     // Only active, non-deleted users are considered.
     expect(mockPrisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { status: "active", deletedAt: null },
@@ -148,6 +158,57 @@ describe("runPendingDigest", () => {
     const result = await runPendingDigest({ now: TEN_AM, hour: 9, lock: passLock });
     expect(result.created).toBe(1);
     expect(mockCreateBatch.mock.calls[0][0].map((p: { projectUuid: string }) => p.projectUuid)).toEqual([P2]);
+    // The already-digested project is excluded before the list is built.
+    expect(mockBuildPendingItems).toHaveBeenCalledWith(expect.objectContaining({ actorUuid: ALICE }), { projectUuids: [P2] });
+  });
+
+  it("looks up today's digests before building and skips the build when every project was digested", async () => {
+    for (const projectUuid of [P1, P2]) {
+      store.push({ companyUuid: COMPANY, recipientUuid: ALICE, projectUuid, action: PENDING_DIGEST_ACTION, createdAt: TEN_AM });
+    }
+    const result = await runPendingDigest({ now: new Date(2026, 10, 28, 11, 0, 0), hour: 9, lock: passLock });
+    expect(result.created).toBe(0);
+    expect(result.skippedAlreadySent).toBe(2);
+    expect(mockBuildPendingItems).not.toHaveBeenCalledWith(expect.objectContaining({ actorUuid: ALICE }), expect.anything());
+    // Dedup query is keyed by user + accessible projects + local day.
+    expect(mockPrisma.notification.findMany).toHaveBeenCalledWith({
+      where: {
+        companyUuid: COMPANY, recipientType: "user", recipientUuid: ALICE, action: PENDING_DIGEST_ACTION,
+        projectUuid: { in: [P1, P2] }, createdAt: { gte: new Date(2026, 10, 28, 0, 0, 0, 0) },
+      },
+      select: { projectUuid: true },
+    });
+    const aliceLookup = mockPrisma.notification.findMany.mock.invocationCallOrder[0];
+    expect(aliceLookup).toBeLessThan(mockBuildPendingItems.mock.invocationCallOrder[0]);
+    expect(mockCreateBatch).not.toHaveBeenCalled();
+  });
+
+  it("still sends project B later the same day after project A's digest went out", async () => {
+    // 10:00 — only project A has items for Alice.
+    mockBuildPendingItems.mockImplementation(async (auth: { actorUuid: string }, opts?: { projectUuids?: string[] }) =>
+      (auth.actorUuid === ALICE ? [item("task_to_verify", P1)] : [])
+        .filter((i) => !opts?.projectUuids || opts.projectUuids.includes(i.projectUuid)));
+    const first = await runPendingDigest({ now: TEN_AM, hour: 9, lock: passLock });
+    expect(first.created).toBe(1);
+
+    // 14:00 — project B now has an item too; A must not repeat, B must be sent.
+    mockBuildPendingItems.mockClear();
+    mockBuildPendingItems.mockImplementation(async (auth: { actorUuid: string }, opts?: { projectUuids?: string[] }) =>
+      (auth.actorUuid === ALICE ? [item("task_to_verify", P1), item("proposal_pending", P2)] : [])
+        .filter((i) => !opts?.projectUuids || opts.projectUuids.includes(i.projectUuid)));
+    const later = await runPendingDigest({ now: new Date(2026, 10, 28, 14, 0, 0), hour: 9, lock: passLock });
+    expect(later.created).toBe(1);
+    expect(mockBuildPendingItems).toHaveBeenCalledWith(expect.objectContaining({ actorUuid: ALICE }), { projectUuids: [P2] });
+    expect(mockCreateBatch.mock.calls[1][0].map((p: { projectUuid: string }) => p.projectUuid)).toEqual([P2]);
+    expect(store.filter((n) => n.recipientUuid === ALICE).map((n) => n.projectUuid).sort()).toEqual([P1, P2]);
+  });
+
+  it("skips users with no accessible projects without building", async () => {
+    mockAccessible.mockResolvedValue([]);
+    const result = await runPendingDigest({ now: TEN_AM, hour: 9, lock: passLock });
+    expect(result.skippedNoItems).toBe(2);
+    expect(mockBuildPendingItems).not.toHaveBeenCalled();
+    expect(mockPrisma.notification.findMany).not.toHaveBeenCalled();
   });
 
   it("sends again on the next day", async () => {

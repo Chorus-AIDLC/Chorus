@@ -68,8 +68,11 @@ const MODELS = vi.hoisted(() => [
 ]);
 
 const mockPrisma = vi.hoisted(() => {
-  const p: Record<string, { findMany: ReturnType<typeof vi.fn> }> = {};
-  for (const m of MODELS) p[m] = { findMany: vi.fn(tableFind(m)) };
+  const p: Record<string, { findMany: ReturnType<typeof vi.fn>; findFirst: ReturnType<typeof vi.fn> }> = {};
+  for (const m of MODELS) {
+    const findMany = tableFind(m);
+    p[m] = { findMany: vi.fn(findMany), findFirst: vi.fn(async (args: { where?: Record<string, unknown> }) => (await findMany(args))[0] ?? null) };
+  }
   return p;
 });
 vi.mock("@/lib/prisma", () => ({ prisma: mockPrisma }));
@@ -101,6 +104,7 @@ vi.mock("@/services/idea.service", () => ({
 }));
 
 import {
+  resolveProposalHandlerUserUuids,
   buildPendingItems,
   getPendingActions,
   parsePendingTypes,
@@ -473,7 +477,7 @@ describe("exec_interrupted", () => {
   it("resolves proposal / idea entities and falls back to the direct idea for documents", async () => {
     setDb({
       idea: [idea("idea-1"), idea("idea-2")],
-      proposal: [proposal("prop-x", { status: "approved" })],
+      proposal: [proposal("prop-x", { status: "draft" })],
       document: [{ uuid: "doc-x", companyUuid: C, projectUuid: P1, title: "Doc", createdByUuid: U }],
       daemonExecution: [
         exec("ex-p", { entityType: "proposal", entityUuid: "prop-x", directIdeaUuid: null, interruptedReason: null }),
@@ -491,6 +495,52 @@ describe("exec_interrupted", () => {
     expect(byKey["exec_interrupted:ex-p"].impact).toEqual({ stalledItems: 1 });
     expect(byKey["exec_interrupted:ex-i"].entity.uuid).toBe("idea-2");
     expect(byKey["exec_interrupted:ex-d"].entity).toMatchObject({ type: "idea", uuid: "idea-1" });
+  });
+
+  it("disappears once the target task / proposal / idea is terminal", async () => {
+    setDb({
+      idea: [idea("idea-closed", { status: "closed" }), idea("idea-done"), idea("idea-1")],
+      task: [task("T-done", { status: "done" }), task("T-closed", { status: "closed" })],
+      proposal: ["approved", "rejected", "closed", "revised"].map((s) => proposal(`prop-${s}`, { status: s })),
+      daemonExecution: [
+        exec("ex-t-done", { entityUuid: "T-done" }),
+        exec("ex-t-closed", { entityUuid: "T-closed" }),
+        ...["approved", "rejected", "closed", "revised"].map((s) =>
+          exec(`ex-p-${s}`, { entityType: "proposal", entityUuid: `prop-${s}` })),
+        exec("ex-i-closed", { entityType: "idea", entityUuid: "idea-closed" }),
+        exec("ex-i-done", { entityType: "idea", entityUuid: "idea-done" }),
+      ],
+    });
+    mockLoadContexts.mockResolvedValue(new Map([["idea-done", { done: true }]]));
+    expect(await buildPendingItems(auth, { now: NOW })).toEqual([]);
+    // The closed idea short-circuits; only the open target idea needs a derived-status context.
+    const contextIdeas = (mockLoadContexts.mock.calls[0][2] as Array<{ uuid: string }>).map((i) => i.uuid);
+    expect(contextIdeas).toContain("idea-done");
+    expect(contextIdeas).not.toContain("idea-closed");
+  });
+
+  it("stays while the target is unfinished (elaborated idea, open task, draft/pending proposal, document)", async () => {
+    setDb({
+      idea: [idea("idea-1"), idea("idea-2", { status: "elaborated" })],
+      task: [task("T-open", { status: "in_progress" }), task("T-verify", { status: "to_verify", createdByUuid: OTHER })],
+      proposal: [proposal("prop-draft", { status: "draft" }), proposal("prop-pending", { status: "pending", inputUuids: [] })],
+      document: [{ uuid: "doc-x", companyUuid: C, projectUuid: P1, title: "Doc", createdByUuid: U }],
+      daemonExecution: [
+        exec("ex-t-open", { entityUuid: "T-open" }),
+        exec("ex-t-verify", { entityUuid: "T-verify" }),
+        exec("ex-p-draft", { entityType: "proposal", entityUuid: "prop-draft" }),
+        exec("ex-p-pending", { entityType: "proposal", entityUuid: "prop-pending" }),
+        exec("ex-i-elaborated", { entityType: "idea", entityUuid: "idea-2" }),
+        exec("ex-d", { entityType: "document", entityUuid: "doc-x", directIdeaUuid: "idea-1" }),
+      ],
+    });
+    // Even with idea-1 delivered, a document execution has no lifecycle and stays.
+    mockLoadContexts.mockResolvedValue(new Map([["idea-1", { done: true }]]));
+    const keys = (await buildPendingItems(auth, { now: NOW, types: ["exec_interrupted"] })).map((i) => i.key).sort();
+    expect(keys).toEqual([
+      "exec_interrupted:ex-d", "exec_interrupted:ex-i-elaborated", "exec_interrupted:ex-p-draft",
+      "exec_interrupted:ex-p-pending", "exec_interrupted:ex-t-open", "exec_interrupted:ex-t-verify",
+    ]);
   });
 
   it("vanishes once the execution resumes", async () => {
@@ -563,6 +613,25 @@ describe("exec_failed_turn", () => {
       daemonSessionTurn: [turn("turn-1", "s1", 1, { code: "crash" }), turn("turn-2", "s1", 2, null)],
     });
     expect(await buildPendingItems(auth, { now: NOW })).toEqual([]);
+  });
+
+  it("disappears once the session's idea is closed or delivered, stays while merely elaborated", async () => {
+    setDb({
+      idea: [idea("idea-closed", { status: "closed" }), idea("idea-done"), idea("idea-open", { status: "elaborated" })],
+      daemonSession: [
+        session("s-closed", { directIdeaUuid: "idea-closed" }),
+        session("s-done", { directIdeaUuid: "idea-done" }),
+        session("s-open", { directIdeaUuid: "idea-open" }),
+      ],
+      daemonSessionTurn: [
+        turn("turn-c", "s-closed", 1, { code: "x" }),
+        turn("turn-d", "s-done", 1, { code: "x" }),
+        turn("turn-o", "s-open", 1, { code: "x" }),
+      ],
+    });
+    mockLoadContexts.mockResolvedValue(new Map([["idea-done", { done: true }]]));
+    const keys = (await buildPendingItems(auth, { now: NOW })).map((i) => i.key);
+    expect(keys).toEqual(["exec_failed_turn:turn-o"]);
   });
 
   it("skips ad-hoc sessions with no idea (no project to scope by)", async () => {
@@ -758,6 +827,45 @@ describe("scoping, filtering and ordering", () => {
     expect(totalCalls()).toBeLessThanOrEqual(20);
     // One access lookup per distinct project with mutating actions.
     expect(mockGetProjectAccess).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("resolveProposalHandlerUserUuids (proposal_submitted audience)", () => {
+  it("returns the same users who see the proposal_pending item", async () => {
+    setDb({
+      idea: [idea("idea-1", { createdByUuid: AGENT, assignedByType: "user", assignedByUuid: OTHER }), idea("idea-2")],
+      proposal: [proposal("prop-1", { inputUuids: ["idea-1", "idea-2"] })],
+    });
+    expect((await resolveProposalHandlerUserUuids(C, "prop-1")).sort()).toEqual([OTHER, U].sort());
+  });
+
+  it("uses user document creators for document-input proposals", async () => {
+    setDb({
+      document: [
+        { uuid: "doc-u", companyUuid: C, projectUuid: P1, title: "D", createdByUuid: U },
+        { uuid: "doc-a", companyUuid: C, projectUuid: P1, title: "D", createdByUuid: AGENT },
+      ],
+      proposal: [proposal("prop-d", { inputType: "document", inputUuids: ["doc-u", "doc-a"] })],
+    });
+    expect(await resolveProposalHandlerUserUuids(C, "prop-d")).toEqual([U]);
+  });
+
+  it("drops a user-typed assigner that has no user row, and returns [] for missing/empty/unknown inputs", async () => {
+    setDb({
+      idea: [idea("idea-1", { createdByUuid: AGENT, assignedByType: "user", assignedByUuid: "ghost" })],
+      proposal: [
+        proposal("prop-1"),
+        proposal("prop-empty", { inputUuids: [] }),
+        proposal("prop-other", { inputType: "manual", inputUuids: ["x"] }),
+        proposal("prop-gone", { inputUuids: ["idea-missing"] }),
+      ],
+    });
+    expect(await resolveProposalHandlerUserUuids(C, "prop-1")).toEqual([]);
+    expect(await resolveProposalHandlerUserUuids(C, "prop-missing")).toEqual([]);
+    expect(await resolveProposalHandlerUserUuids(C, "prop-empty")).toEqual([]);
+    expect(await resolveProposalHandlerUserUuids(C, "prop-other")).toEqual([]);
+    expect(await resolveProposalHandlerUserUuids(C, "prop-gone")).toEqual([]);
+    expect(mockPrisma.proposal.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { companyUuid: C, uuid: "prop-1" } }));
   });
 });
 

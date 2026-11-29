@@ -7,8 +7,11 @@
 //   proposal_pending    Proposal.status = pending
 //   task_to_verify      Task.status = to_verify
 //   elaboration_pending latest ElaborationRound of an Idea is pending_answers
-//   exec_interrupted    DaemonExecution.status = interrupted
-//   exec_failed_turn    latest DaemonSessionTurn of a session carries wakeError
+//   exec_interrupted    DaemonExecution.status = interrupted, target not terminal
+//   exec_failed_turn    latest DaemonSessionTurn of a session carries wakeError,
+//                       session idea not terminal
+//                       (terminal: task done/closed; proposal past draft/pending;
+//                       idea closed or derivedStatus done; documents never)
 //   agent_offline       agent has connection history, none effectively online,
 //                       and unfinished assigned work (agent OR agent_instance)
 //
@@ -144,6 +147,8 @@ export interface BuildPendingOptions {
 
 const UNFINISHED_TASK_STATUSES = ["assigned", "in_progress"];
 const RESOLVED_TASK_STATUSES = new Set(["done", "closed"]);
+/** A Proposal still being worked on; anything else (approved/rejected/closed/revised) is terminal. */
+const OPEN_PROPOSAL_STATUSES = new Set(["draft", "pending"]);
 
 const projectHref = (projectUuid: string) => `/projects/${projectUuid}`;
 const proposalHref = (projectUuid: string, uuid: string) => `${projectHref(projectUuid)}/proposals/${uuid}`;
@@ -195,6 +200,88 @@ interface IdeaRow {
   createdByUuid: string;
   assignedByType: string | null;
   assignedByUuid: string | null;
+  status: string;
+  elaborationStatus: string | null;
+}
+
+// ===== Handler resolution (D2) — shared with the proposal_submitted notification =====
+
+interface HandlerLookups {
+  ideaByUuid: Map<string, Pick<IdeaRow, "createdByUuid" | "assignedByType" | "assignedByUuid">>;
+  docCreatorByUuid: Map<string, string>;
+  isUserUuid: (uuid: string | null | undefined) => boolean;
+}
+
+/** An Idea's requesters: its creator when that uuid is a User, plus a user assigner. */
+function ideaRequesterUuids(ideaUuid: string, lookups: HandlerLookups): string[] {
+  const idea = lookups.ideaByUuid.get(ideaUuid);
+  if (!idea) return [];
+  const out: string[] = [];
+  if (lookups.isUserUuid(idea.createdByUuid)) out.push(idea.createdByUuid);
+  if (idea.assignedByType === "user" && idea.assignedByUuid) out.push(idea.assignedByUuid);
+  return out;
+}
+
+/** A Proposal's handlers: its input Ideas' requesters, or its input Documents' user creators. */
+function proposalRequesterUuids(p: { inputType: string; inputUuids: unknown }, lookups: HandlerLookups): Set<string> {
+  const out = new Set<string>();
+  for (const input of stringArray(p.inputUuids)) {
+    if (p.inputType === "idea") for (const u of ideaRequesterUuids(input, lookups)) out.add(u);
+    else if (p.inputType === "document") {
+      const creator = lookups.docCreatorByUuid.get(input);
+      if (creator && lookups.isUserUuid(creator)) out.add(creator);
+    }
+  }
+  return out;
+}
+
+/**
+ * The USER handlers of one Proposal — exactly the audience that sees its
+ * `proposal_pending` item (never agents, never a broader project audience).
+ * Used by the notification listener for `proposal_submitted`. Three small
+ * batched queries at most, all scoped by companyUuid.
+ */
+export async function resolveProposalHandlerUserUuids(companyUuid: string, proposalUuid: string): Promise<string[]> {
+  const proposal = await prisma.proposal.findFirst({
+    where: { companyUuid, uuid: proposalUuid },
+    select: { inputType: true, inputUuids: true },
+  });
+  if (!proposal) return [];
+  const inputs = stringArray(proposal.inputUuids);
+  if (inputs.length === 0 || (proposal.inputType !== "idea" && proposal.inputType !== "document")) return [];
+  const [ideas, documents] = await Promise.all([
+    proposal.inputType === "idea"
+      ? prisma.idea.findMany({
+          where: { companyUuid, uuid: { in: inputs } },
+          select: { uuid: true, createdByUuid: true, assignedByType: true, assignedByUuid: true },
+        })
+      : Promise.resolve([]),
+    proposal.inputType === "document"
+      ? prisma.document.findMany({
+          where: { companyUuid, uuid: { in: inputs } },
+          select: { uuid: true, createdByUuid: true },
+        })
+      : Promise.resolve([]),
+  ]);
+  const candidates = new Set<string>();
+  for (const i of ideas) {
+    candidates.add(i.createdByUuid);
+    if (i.assignedByType === "user" && i.assignedByUuid) candidates.add(i.assignedByUuid);
+  }
+  for (const d of documents) candidates.add(d.createdByUuid);
+  if (candidates.size === 0) return [];
+  const users = await prisma.user.findMany({
+    where: { companyUuid, uuid: { in: [...candidates] } },
+    select: { uuid: true },
+  });
+  const userSet = new Set(users.map((u) => u.uuid));
+  const handlers = proposalRequesterUuids(proposal, {
+    ideaByUuid: new Map(ideas.map((i) => [i.uuid, i])),
+    docCreatorByUuid: new Map(documents.map((d) => [d.uuid, d.createdByUuid])),
+    isUserUuid: (uuid) => !!uuid && userSet.has(uuid),
+  });
+  // Assigner uuids come from assignedByType="user"; still require a real user row.
+  return [...handlers].filter((u) => userSet.has(u));
 }
 
 // ===== Main entry =====
@@ -382,7 +469,10 @@ export async function buildPendingItems(
     ideaUuids.size > 0
       ? prisma.idea.findMany({
           where: { companyUuid, uuid: { in: [...ideaUuids] } },
-          select: { uuid: true, projectUuid: true, title: true, createdByUuid: true, assignedByType: true, assignedByUuid: true },
+          select: {
+            uuid: true, projectUuid: true, title: true, createdByUuid: true, assignedByType: true, assignedByUuid: true,
+            status: true, elaborationStatus: true,
+          },
         })
       : Promise.resolve([] as IdeaRow[]),
     docUuids.length > 0
@@ -394,13 +484,13 @@ export async function buildPendingItems(
     execTaskUuids.size > 0
       ? prisma.task.findMany({
           where: { companyUuid, uuid: { in: [...execTaskUuids] } },
-          select: { uuid: true, projectUuid: true, title: true },
+          select: { uuid: true, projectUuid: true, title: true, status: true },
         })
       : Promise.resolve([]),
     execProposalUuids.size > 0
       ? prisma.proposal.findMany({
           where: { companyUuid, uuid: { in: [...execProposalUuids] } },
-          select: { uuid: true, projectUuid: true, title: true },
+          select: { uuid: true, projectUuid: true, title: true, status: true },
         })
       : Promise.resolve([]),
     dependencyRoots.length > 0
@@ -453,7 +543,6 @@ export async function buildPendingItems(
   ]);
 
   const ideaByUuid = new Map(ideas.map((i) => [i.uuid, i]));
-  const docByUuid = new Map(documents.map((d) => [d.uuid, d]));
   const instanceAgentOf = new Map(assigneeInstances.map((i) => [i.uuid, i.agentUuid]));
 
   // Dependents not yet finished, per root.
@@ -486,8 +575,18 @@ export async function buildPendingItems(
   for (const { latest } of latestPendingRounds) noteActor(latest.createdByType, latest.createdByUuid);
   for (const a of ownedAgents) actorAgentUuids.delete(a.uuid); // names already known
 
-  // Stalled ideas need derived status ≠ done.
-  const stalledIdeaContextsInput = stalledIdeas.map((i) => ({ uuid: i.uuid, projectUuid: i.projectUuid }));
+  // Stalled ideas need derived status ≠ done; so do the ideas execution items
+  // ran on (an exec item on a delivered Idea is no longer actionable). One
+  // batched context load covers both.
+  const execTargetIdeaUuids = new Set<string>();
+  for (const e of executions) if (e.entityType === "idea") execTargetIdeaUuids.add(e.entityUuid);
+  for (const { session } of failedTurns) if (session.directIdeaUuid) execTargetIdeaUuids.add(session.directIdeaUuid);
+  const contextInputByUuid = new Map<string, { uuid: string; projectUuid: string }>();
+  for (const i of stalledIdeas) contextInputByUuid.set(i.uuid, { uuid: i.uuid, projectUuid: i.projectUuid });
+  for (const i of ideas) {
+    if (execTargetIdeaUuids.has(i.uuid) && i.status !== "closed") contextInputByUuid.set(i.uuid, { uuid: i.uuid, projectUuid: i.projectUuid });
+  }
+  const stalledIdeaContextsInput = [...contextInputByUuid.values()];
 
   // ---- Phase 4: identity + dependency closure + idea contexts ----
   const [users, actorAgents, dependentDeps, ideaContexts] = await Promise.all([
@@ -530,25 +629,13 @@ export async function buildPendingItems(
   };
 
   // D2 requesters.
-  const ideaRequesters = (ideaUuid: string): string[] => {
-    const idea = ideaByUuid.get(ideaUuid);
-    if (!idea) return [];
-    const out: string[] = [];
-    if (isUserUuid(idea.createdByUuid)) out.push(idea.createdByUuid);
-    if (idea.assignedByType === "user" && idea.assignedByUuid) out.push(idea.assignedByUuid);
-    return out;
+  const handlerLookups: HandlerLookups = {
+    ideaByUuid,
+    docCreatorByUuid: new Map(documents.map((d) => [d.uuid, d.createdByUuid])),
+    isUserUuid,
   };
-  const proposalRequesters = (p: { inputType: string; inputUuids: unknown }): Set<string> => {
-    const out = new Set<string>();
-    for (const input of stringArray(p.inputUuids)) {
-      if (p.inputType === "idea") for (const u of ideaRequesters(input)) out.add(u);
-      else if (p.inputType === "document") {
-        const doc = docByUuid.get(input);
-        if (doc && isUserUuid(doc.createdByUuid)) out.add(doc.createdByUuid);
-      }
-    }
-    return out;
-  };
+  const ideaRequesters = (ideaUuid: string) => ideaRequesterUuids(ideaUuid, handlerLookups);
+  const proposalRequesters = (p: { inputType: string; inputUuids: unknown }) => proposalRequesterUuids(p, handlerLookups);
 
   // waitingSince for proposals/tasks (activities are createdAt desc → first hit wins).
   const submittedAt = new Map<string, Date>();
@@ -680,7 +767,34 @@ export async function buildPendingItems(
   for (const p of execProposals) execEntity.set(`proposal:${p.uuid}`, { type: "proposal", uuid: p.uuid, projectUuid: p.projectUuid, title: p.title, href: proposalHref(p.projectUuid, p.uuid) });
   for (const i of ideas) execEntity.set(`idea:${i.uuid}`, { type: "idea", uuid: i.uuid, projectUuid: i.projectUuid, title: i.title, href: ideaHref(i.projectUuid, i.uuid) });
 
+  // Reconcile with the target's business lifecycle: an interrupted execution or
+  // failed turn stops being actionable once its target is finished. Task →
+  // done/closed; Proposal → past draft/pending; Idea → closed or derivedStatus
+  // done (status=elaborated alone is NOT terminal — delivery is still ahead).
+  // Documents have no lifecycle, so their items stay until resumed.
+  const execTaskStatus = new Map(execTasks.map((t) => [t.uuid, t.status]));
+  const execProposalStatus = new Map(execProposals.map((p) => [p.uuid, p.status]));
+  const ideaIsTerminal = (uuid: string): boolean => {
+    const i = ideaByUuid.get(uuid);
+    if (!i) return false;
+    if (i.status === "closed") return true;
+    return computeIdeaDerivedStatus(i, ideaContexts.get(uuid)).derivedStatus === "done";
+  };
+  const execTargetIsTerminal = (entityType: string, entityUuid: string): boolean => {
+    if (entityType === "task") {
+      const status = execTaskStatus.get(entityUuid);
+      return !!status && RESOLVED_TASK_STATUSES.has(status);
+    }
+    if (entityType === "proposal") {
+      const status = execProposalStatus.get(entityUuid);
+      return !!status && !OPEN_PROPOSAL_STATUSES.has(status);
+    }
+    if (entityType === "idea") return ideaIsTerminal(entityUuid);
+    return false;
+  };
+
   for (const e of executions) {
+    if (execTargetIsTerminal(e.entityType, e.entityUuid)) continue;
     const entity = execEntity.get(`${e.entityType}:${e.entityUuid}`)
       ?? (e.directIdeaUuid ? execEntity.get(`idea:${e.directIdeaUuid}`) : undefined);
     if (!entity || !projectSet.has(entity.projectUuid)) continue;
@@ -710,6 +824,7 @@ export async function buildPendingItems(
     // Ad-hoc sessions have no idea → no project to scope access by; skipped.
     const idea = session.directIdeaUuid ? ideaByUuid.get(session.directIdeaUuid) : undefined;
     if (!idea || !projectSet.has(idea.projectUuid)) continue;
+    if (ideaIsTerminal(idea.uuid)) continue;
     const href = ideaHref(idea.projectUuid, idea.uuid);
     const at = turn.endedAt ?? turn.createdAt;
     const wakeError = turn.wakeError as { code?: unknown } | null;

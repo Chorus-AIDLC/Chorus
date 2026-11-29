@@ -720,7 +720,7 @@ export async function createBatchWithTurns(
  * Notification actions that announce a wait on the recipient, keyed to the entity type
  * whose current status decides whether the wait is still open. These are the action
  * names the listener actually writes (`resolveNotificationType` in
- * notification-listener.ts); `proposal_submitted` is kept for legacy / future rows.
+ * notification-listener.ts); `proposal_submitted` goes to the Proposal's user handlers.
  */
 export const WAIT_ACTION_SOURCES: Record<string, "proposal" | "task" | "idea"> = {
   proposal_submitted: "proposal",

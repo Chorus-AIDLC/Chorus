@@ -6,7 +6,10 @@
 // (buildPendingItems) receives ONE `pending_digest` notification per project
 // that has items. Idempotency is per (recipient, project, day): a digest that
 // already exists since local midnight is never repeated, so the hourly tick
-// and restarts are safe. Multi-instance safety comes from a Postgres advisory
+// and restarts are safe. Already-digested projects are excluded BEFORE the
+// pending list is built (and the build is skipped when none remain), so the
+// hourly ticks after the first pass cost one lookup per user, while a project
+// whose items appear later in the day still gets its own digest. Multi-instance safety comes from a Postgres advisory
 // lock, so exactly one instance produces digests per run.
 //
 // Recipients are users only. A user-recipient `pending_digest` notification is
@@ -19,6 +22,7 @@ import logger from "@/lib/logger";
 import type { AuthContext } from "@/types/auth";
 import * as notificationService from "@/services/notification.service";
 import type { NotificationCreateParams } from "@/services/notification.service";
+import { accessibleProjectUuids } from "@/services/project-access.service";
 import {
   buildPendingItems,
   PENDING_ITEM_TYPES,
@@ -201,7 +205,31 @@ async function digestForUser(
   result: PendingDigestResult,
 ): Promise<number> {
   const auth: AuthContext = { type: "user", companyUuid, actorUuid: userUuid };
-  const items = await buildPendingItems(auth);
+  const accessible = await accessibleProjectUuids(auth);
+  if (accessible.length === 0) {
+    result.skippedNoItems += 1;
+    return 0;
+  }
+
+  // Dedup is per (user, project, day): look up today's digests first and only
+  // build the pending list for projects that have not been digested yet.
+  const existing = await prisma.notification.findMany({
+    where: {
+      companyUuid,
+      recipientType: "user",
+      recipientUuid: userUuid,
+      action: PENDING_DIGEST_ACTION,
+      projectUuid: { in: accessible },
+      createdAt: { gte: since },
+    },
+    select: { projectUuid: true },
+  });
+  const alreadySent = new Set(existing.map((n) => n.projectUuid));
+  const remaining = accessible.filter((p) => !alreadySent.has(p));
+  result.skippedAlreadySent += accessible.length - remaining.length;
+  if (remaining.length === 0) return 0;
+
+  const items = await buildPendingItems(auth, { projectUuids: remaining });
   if (items.length === 0) {
     result.skippedNoItems += 1;
     return 0;
@@ -214,25 +242,8 @@ async function digestForUser(
     else byProject.set(item.projectUuid, [item]);
   }
 
-  const existing = await prisma.notification.findMany({
-    where: {
-      companyUuid,
-      recipientType: "user",
-      recipientUuid: userUuid,
-      action: PENDING_DIGEST_ACTION,
-      projectUuid: { in: [...byProject.keys()] },
-      createdAt: { gte: since },
-    },
-    select: { projectUuid: true },
-  });
-  const alreadySent = new Set(existing.map((n) => n.projectUuid));
-
   const notifications: NotificationCreateParams[] = [];
   for (const [projectUuid, projectItems] of byProject) {
-    if (alreadySent.has(projectUuid)) {
-      result.skippedAlreadySent += 1;
-      continue;
-    }
     const projectName = projectItems[0].projectName;
     notifications.push({
       companyUuid,

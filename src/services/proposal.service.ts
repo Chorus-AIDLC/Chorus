@@ -5,7 +5,7 @@
 
 import { randomUUID } from "crypto";
 import { prisma } from "@/lib/prisma";
-import { isIdeaTeamProductDelegate, projectHasTeams, type IdeaTeamActor } from "./idea-team.service";
+import { isIdeaTeamProductDelegate, type IdeaTeamActor } from "./idea-team.service";
 import { createActivity } from "./activity.service";
 import { Prisma } from "@/generated/prisma/client";
 import { formatCreatedBy, formatReview, resolveAssigneeAgentUuid, batchResolveActorIdentities, type ActorIdentityMap } from "@/lib/uuid-resolver";
@@ -1264,9 +1264,11 @@ export async function submitProposal(
 
   eventBus.emitChange({ companyUuid: updated.companyUuid, projectUuid: updated.projectUuid, entityType: "proposal", entityUuid: updated.uuid, action: "updated" });
 
-  // Lifecycle event that hands a Team-managed Idea back to its orchestrator. Only
-  // emitted in projects with a bound Team, so projects without Teams are unchanged.
-  if (actorContext && await projectHasTeams(companyUuid, updated.projectUuid)) {
+  // Lifecycle event: drives the `proposal_submitted` notification to the
+  // Proposal's user handlers (which also refreshes their Pending badge) and, in
+  // projects with a bound Team, the Idea Team handoff to the orchestrator
+  // (notifyIdeaTeamHandoff checks for a Team itself).
+  if (actorContext) {
     await createActivity({ companyUuid, projectUuid: updated.projectUuid, targetType: "proposal", targetUuid: updated.uuid,
       actorType: actorContext.actorType, actorUuid: actorContext.actorUuid, action: "submitted" });
   }
