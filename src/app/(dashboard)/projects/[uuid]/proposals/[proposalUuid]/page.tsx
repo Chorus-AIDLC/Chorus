@@ -26,6 +26,7 @@ import { getIdea } from "@/services/idea.service";
 import { filterRowsByProjectAccess } from "@/services/project-access.service";
 import { requireProjectPageAccess, requireEntityInProject } from "../../access-guard";
 import { ProposalActions } from "./proposal-actions";
+import { toApprovalScope } from "@/lib/approval-scope";
 import { ProposalEditor } from "./proposal-editor";
 import { SourceIdeasCard } from "./source-ideas-card";
 import { ProposalValidationChecklist } from "./proposal-validation-checklist";
@@ -201,6 +202,7 @@ export default async function ProposalDetailPage({ params }: PageProps) {
               projectUuid={projectUuid}
               status={proposal.status}
               materializedEntities={materializedEntities}
+              approvalScope={toApprovalScope(documentDrafts, taskDrafts, proposal.updatedAt)}
             />
           )}
         </div>

@@ -230,7 +230,8 @@
     "logout": "サインアウト",
     "newProject": "新規プロジェクト",
     "backToProjects": "プロジェクト",
-    "openMenu": "メニューを開く"
+    "openMenu": "メニューを開く",
+    "pending": "保留中"
   },
   "priority": {
     "low": "低",
@@ -1171,6 +1172,7 @@
     "notificationPreferences": "通知設定",
     "loadMore": "さらに読み込む",
     "viewDetail": "表示",
+    "noLongerPending": "保留中ではなくなりました",
     "types": {
       "proposal_approved": "提案が承認されました",
       "proposal_rejected": "提案が却下されました",
@@ -1188,7 +1190,8 @@
       "elaboration_answered": "要件詳細化に回答がありました",
       "mentioned": "あなたがメンションされました",
       "agent_checkin": "エージェントが正常に接続しました",
-      "report_created": "新しいレポート"
+      "report_created": "新しいレポート",
+      "pending_digest": "毎日の保留中ダイジェスト"
     },
     "preferences": {
       "title": "通知設定",
@@ -1210,7 +1213,9 @@
       "elaborationRequested": "要件詳細化の依頼",
       "elaborationAnswered": "要件詳細化への回答",
       "mentionEvents": "メンションイベント",
-      "mentioned": "コメントや内容でのメンション"
+      "mentioned": "コメントや内容でのメンション",
+      "digestEvents": "デイリーダイジェスト",
+      "pendingDigest": "あなたを待っている項目の毎日のダイジェスト"
     }
   },
   "elaboration": {
@@ -2463,6 +2468,139 @@
       "operationFailed": "操作を完了できませんでした。接続を確認し、ユーザー一覧を更新して、もう一度お試しください。",
       "loadFailed": "ユーザーを読み込めませんでした。接続を確認して、もう一度お試しください。",
       "accessFailed": "ユーザー管理のアクセス権を確認できませんでした。接続を確認して、もう一度お試しください。"
+    }
+  },
+  "pending": {
+    "title": "保留中",
+    "subtitle": "プロジェクトをまたいで、現在あなたの対応を待っている項目です。対応が完了すると自動的に消えます。",
+    "tabs": {
+      "all": "すべて",
+      "approvals": "承認",
+      "elaboration": "要件整理",
+      "execution": "実行異常"
+    },
+    "filter": {
+      "project": "プロジェクトで絞り込み",
+      "allProjects": "すべてのプロジェクト",
+      "unknownProject": "その他のプロジェクト"
+    },
+    "empty": {
+      "title": "あなたを待っている項目はありません",
+      "description": "承認、検収、要件整理の質問、エージェントの実行異常がここに表示されます。",
+      "filtered": "現在のフィルターに一致する保留中の項目はありません。"
+    },
+    "type": {
+      "proposal_pending": "提案の承認",
+      "task_to_verify": "タスクの検収",
+      "elaboration_pending": "要件整理",
+      "exec_interrupted": "実行中断",
+      "exec_failed_turn": "起動失敗",
+      "agent_offline": "エージェントオフライン"
+    },
+    "waiting": {
+      "justNow": "待機 1 分未満",
+      "minutes": "{count} 分待機中",
+      "hours": "{count} 時間待機中",
+      "days": "{count} 日待機中"
+    },
+    "reason": {
+      "proposalPending": "提案が提出され、あなたの承認を待っています",
+      "taskToVerify": "{acTotal, plural, =0 {検収に提出済み} other {検収に提出済み · 受け入れ基準 {acPassed}/{acTotal} 合格}}",
+      "elaborationPending": "第 {roundNumber} ラウンドの要件整理の質問があなたの回答を待っています",
+      "execInterrupted": "{agentName} の実行が中断されました（{interruptedReason, select, user {ユーザーが停止} crash {エージェントがクラッシュ} other {原因不明}}）",
+      "execFailedTurn": "{agentName} の起動に失敗しました{errorCode, select, none {} other {（{errorCode}）}}",
+      "agentOffline": "{agentName} はオフラインで、割り当て済みの未完了作業が {stalledItems} 件あります"
+    },
+    "evidence": {
+      "drafts": "下書き",
+      "sourceIdea": "元のアイデア",
+      "acceptanceCriteria": "受け入れ基準",
+      "proposal": "提案",
+      "elaboration": "要件整理",
+      "execution": "実行",
+      "session": "セッション",
+      "agent": "エージェント"
+    },
+    "actor": "{name} から",
+    "unknownActor": "不明",
+    "untitled": "無題",
+    "evidenceLabel": "根拠：",
+    "impact": {
+      "tasks": "タスク {count} 件",
+      "documents": "ドキュメント {count} 件",
+      "unblockedTasks": "{count} 件のタスクのブロックを解除",
+      "stalledItems": "停滞中 {count} 件",
+      "ideaCanProceed": "アイデアを進められます"
+    },
+    "actions": {
+      "approve": "承認",
+      "reject": "却下",
+      "verify": "検収",
+      "reopen": "再オープン",
+      "answerElaboration": "質問に回答",
+      "openSession": "セッションを開く",
+      "open": "開く"
+    },
+    "dialog": {
+      "approveTitle": "提案を承認",
+      "approveDescription": "「{title}」を承認しますか？下書きが正式なドキュメントとタスクになります。",
+      "rejectTitle": "提案を却下",
+      "rejectDescription": "「{title}」を却下して下書きに戻します。",
+      "verifyTitle": "タスクを検収",
+      "verifyDescription": "「{title}」を完了にします。必須の受け入れ基準はすべて合格している必要があります。",
+      "verifyDescriptionGeneric": "このタスクを完了にします。必須の受け入れ基準はすべて合格している必要があります。",
+      "reopenTitle": "タスクを再オープン",
+      "reopenDescription": "「{title}」を進行中に戻します。",
+      "reasonLabel": "理由（必須）",
+      "noteLabel": "メモ（任意）",
+      "reasonPlaceholder": "変更が必要な点を説明してください…",
+      "notePlaceholder": "メモを追加…",
+      "cancel": "キャンセル",
+      "processing": "処理中…"
+    },
+    "toast": {
+      "approve_proposal": "提案を承認しました",
+      "reject_proposal": "提案を却下しました",
+      "verify_task": "タスクを検収しました",
+      "reopen_task": "タスクを再オープンしました",
+      "noteFailed": "タスクは再オープンされましたが、メモを投稿できませんでした。"
+    },
+    "stale": "この項目は開いた後に変更されました。一覧を更新しましたので、もう一度確認してください。",
+    "actionFailed": "操作に失敗しました。もう一度お試しください。",
+    "scope": {
+      "documents": "ドキュメント下書き {count} 件",
+      "tasks": "タスク下書き {count} 件",
+      "noDocuments": "ドキュメント下書きはありません",
+      "noTasks": "タスク下書きはありません",
+      "acCount": "基準 {count} 件",
+      "updated": {
+        "justNow": "たった今更新",
+        "minutes": "{count} 分前に更新",
+        "hours": "{count} 時間前に更新",
+        "days": "{count} 日前に更新"
+      },
+      "noCriteria": "受け入れ基準はありません",
+      "acPassed": "受け入れ基準 {passed}/{total} 合格",
+      "requiredUnmet": "必須基準 {count} 件が未合格です",
+      "requiredMet": "必須基準はすべて合格しています",
+      "loading": "範囲を読み込み中…",
+      "loadFailed": "範囲の詳細を読み込めませんでした。"
+    },
+    "docType": {
+      "prd": "PRD",
+      "spec": "仕様",
+      "design": "設計",
+      "tech_design": "技術設計",
+      "adr": "ADR",
+      "guide": "ガイド",
+      "note": "メモ",
+      "report": "レポート",
+      "other": "その他"
+    },
+    "priority": {
+      "low": "低",
+      "medium": "中",
+      "high": "高"
     }
   }
 }

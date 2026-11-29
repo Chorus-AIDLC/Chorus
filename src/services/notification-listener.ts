@@ -10,6 +10,7 @@ import { resolveAssigneeAgentUuid } from "@/lib/uuid-resolver";
 import { filterRecipientsByProjectAccess } from "./project-access.service";
 import logger from "@/lib/logger";
 import { getIdeaTeamOrchestrators } from "./idea-team.service";
+import { resolveProposalHandlerUserUuids } from "./pending-actions.service";
 
 const nlLogger = logger.child({ module: "notification-listener" });
 
@@ -25,6 +26,9 @@ function resolveNotificationType(action: string, targetType: string): string | n
     "task:verified": "task_verified",
     "task:reopened": "task_reopened",
     "idea:assigned": "idea_claimed",
+    // Proposal entered review (draft → pending). Recipients are the Proposal's
+    // USER handlers only (same audience as its Pending item); never agents.
+    "proposal:submitted": "proposal_submitted",
     "proposal:approved": "proposal_approved",
     "proposal:rejected_to_draft": "proposal_rejected",
     // comment_added is the same regardless of target type
@@ -285,6 +289,14 @@ async function resolveRecipients(
       });
       const recipient = await resolveAssigneeRecipient(companyUuid, task?.assigneeType ?? null, task?.assigneeUuid ?? null);
       return recipient ? [recipient] : [];
+    }
+
+    case "proposal_submitted": {
+      // Exactly the users who see this Proposal's Pending item (source Idea
+      // creator / user assigner, or the input Document's user creator). Users
+      // only, so this notification can never become an agent wake.
+      const handlers = await resolveProposalHandlerUserUuids(companyUuid, targetUuid);
+      return handlers.map((uuid) => ({ type: "user", uuid }));
     }
 
     case "proposal_approved":

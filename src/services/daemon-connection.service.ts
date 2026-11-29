@@ -229,7 +229,7 @@ interface DaemonConnectionRow {
  * `now` is injected (defaulting to `Date.now()`) so callers that already
  * captured a timestamp can pass it for internal consistency.
  */
-function isEffectivelyOnline(status: string, lastSeenAt: Date, now: number = Date.now()): boolean {
+export function isEffectivelyOnline(status: string, lastSeenAt: Date, now: number = Date.now()): boolean {
   return status === "online" && now - lastSeenAt.getTime() <= STALE_THRESHOLD_MS;
 }
 

@@ -34,7 +34,7 @@ import { UserIdentityAvatar as UserAvatar } from "@/components/user-identity-ava
 import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { AssigneeInstanceLine } from "@/components/agent-presence";
 import { isAssignedToActor, isAgentAssignee } from "@/lib/assignee-identity";
-import { updateTaskStatusAction, createTaskAction, updateTaskFieldsAction, deleteTaskAction, getTaskIdeaOptionsAction } from "./[taskUuid]/actions";
+import { updateTaskStatusAction, verifyTaskAction, createTaskAction, updateTaskFieldsAction, deleteTaskAction, getTaskIdeaOptionsAction } from "./[taskUuid]/actions";
 import { markCriteriaAction, selfCheckCriteriaAction, resetCriterionAction } from "./[taskUuid]/criteria-actions";
 import { UnifiedComments } from "@/components/unified-comments";
 import { ReferencesSection } from "@/components/references-section";
@@ -54,6 +54,8 @@ import {
   type AcceptanceCriteriaItemDraft,
 } from "@/components/acceptance-criteria-editor";
 import { AssignTaskModal } from "./assign-task-modal";
+import { VerifyTaskDialog } from "@/components/verify-task-dialog";
+import { toAcceptanceScope } from "@/lib/approval-scope";
 import {
   getTaskDependenciesAction,
   addTaskDependencyAction,
@@ -424,6 +426,8 @@ export function TaskDetailPanel({
       setEditError(null);
     }
   }, [task?.ideaUuid, task?.uuid, task?.title, task?.description, task?.priority, task?.storyPoints, task?.acceptanceCriteriaItems]);
+
+  const [verifyDialogOpen, setVerifyDialogOpen] = useState(false);
 
   const handleStatusChange = async (newStatus: string) => {
     if (!task) return;
@@ -1445,12 +1449,29 @@ export function TaskDetailPanel({
                 {canMarkDone && (
                   <Button
                     className="flex-1 bg-[#22C55E] hover:bg-[#16A34A] text-white"
-                    onClick={() => handleStatusChange("done")}
+                    onClick={() => setVerifyDialogOpen(true)}
                     disabled={isLoading}
+                    data-testid="task-mark-verified"
                   >
                     <CheckCircle className="mr-2 h-4 w-4" />
                     {t("tasks.markAsVerified")}
                   </Button>
+                )}
+                {canMarkDone && (
+                  <VerifyTaskDialog
+                    open={verifyDialogOpen}
+                    onOpenChange={setVerifyDialogOpen}
+                    taskUuid={task.uuid}
+                    taskTitle={task.title}
+                    scope={task.acceptanceCriteriaItems ? toAcceptanceScope(task.acceptanceCriteriaItems) : null}
+                    // Same AC-gated server path as the Pending inline verify and the
+                    // task page; a refused gate surfaces in the dialog.
+                    onConfirm={() => verifyTaskAction(task.uuid)}
+                    onSuccess={() => {
+                      onClose();
+                      router.refresh();
+                    }}
+                  />
                 )}
                 {(task.status === "done" || task.status === "closed") && (
                   <div className="text-sm text-[#9A9A9A] text-center w-full">
