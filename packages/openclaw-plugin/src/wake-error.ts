@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 /** Wire contract shared with the CLI and daemon turn-advance endpoint. */
 export interface WakeError {
   kind: "startup" | "execution" | "protocol";
-  source: "claude" | "codex" | "pi" | "kiro" | "dsh" | "openclaw";
+  source: "claude" | "codex" | "pi" | "kiro" | "dsh" | "openclaw" | "agy";
   message: string;
   details: string | null;
   exitCode: number | null;

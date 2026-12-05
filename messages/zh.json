@@ -1491,6 +1491,7 @@
         "codex": "Codex",
         "trae": "TRAE CLI",
         "kiro": "Kiro",
+        "agy": "Antigravity CLI",
         "pi": "Pi",
         "dsh": "DeepSeek Harness",
         "opencode": "OpenCode",
@@ -1529,6 +1530,17 @@
         "step1Tip": "提示：将这些添加到 ~/.bashrc 或 ~/.zshrc，Kiro CLI 会在启动时读取这两个变量。",
         "step2Title": "第 2 步：运行 chorus agents add",
         "step2Tip": "chorus agents add 会把 Chorus 的 skills、agents、steering 以及 chorus MCP 服务器全局安装到 ~/.kiro，使 Chorus 在任意目录下均可用。它会从环境变量（第 1 步）读取 CHORUS_URL 和 CHORUS_API_KEY。若想安装到其他目录，运行前先设置 KIRO_DIR。 上面第一条命令会全局安装最新版本的 Chorus CLI。"
+      },
+      "agy": {
+        "step1Title": "第 1 步：安装 Antigravity CLI",
+        "step1Tip": "该脚本会把 agy 安装到 ~/.local/bin。Chorus 已在 agy 1.5.25 上测试；请确保 agy 在 PATH 中。",
+        "step2Title": "第 2 步：配置模型",
+        "step2Desc": "Chorus 使用 agy 之前，agy 需要先能正常调用模型。若要通过 bedrock-access-gateway 使用 Claude 模型，请在 ~/.gemini/config/config.json 中添加 gateway 配置和模型列表 — 参见",
+        "step2Link": "Antigravity CLI 接入指南（CONNECT_AGY.md）",
+        "step3Title": "第 3 步：运行 chorus agents add",
+        "step3Tip": "chorus agents add --agents agy 会通过 agy plugin install 安装 Chorus 插件（skills、只读 reviewer、会话 hooks），再通过 agy mcp add 全局注册 Chorus MCP 服务器。agy 不会展开 MCP 配置中的环境变量，因此 key 保存在 ~/.gemini/config/mcp_config.json 中，安装程序会将其权限设为 0600。你的模型配置（config.json）不会被修改。",
+        "step4Title": "第 4 步（可选）：让守护进程唤醒 agy",
+        "step4Tip": "每次唤醒都以 stream-json 输入输出无头运行 agy，并对同一个 idea 续用同一个会话。Chorus MCP 注册是全局的，因此一台机器只能对应一个 agy 的 Chorus 身份。"
       },
       "hermes": {
         "step1Title": "第 1 步：安装 Hermes Agent",
@@ -1885,6 +1897,7 @@
     "clientPi": "Pi",
     "clientTrae": "TRAE CLI",
     "clientHermes": "Hermes",
+    "clientAgy": "Antigravity CLI",
     "clientUnknown": "未知客户端",
     "uptimeMonoDays": "{days}天 {time}",
     "mobileBack": "返回连接列表",

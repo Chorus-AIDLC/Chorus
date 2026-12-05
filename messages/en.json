@@ -1491,6 +1491,7 @@
         "codex": "Codex",
         "trae": "TRAE CLI",
         "kiro": "Kiro",
+        "agy": "Antigravity CLI",
         "pi": "Pi",
         "dsh": "DeepSeek Harness",
         "opencode": "OpenCode",
@@ -1529,6 +1530,17 @@
         "step1Tip": "Tip: Add these to ~/.bashrc or ~/.zshrc so Kiro CLI can read them on startup.",
         "step2Title": "Step 2: Run chorus agents add",
         "step2Tip": "chorus agents add installs the Chorus skills, agents, steering, and the chorus MCP server into ~/.kiro globally, so Chorus is available in every directory. It reads CHORUS_URL and CHORUS_API_KEY from your environment (Step 1). To install into a different directory, set KIRO_DIR before running. The first command installs the latest Chorus CLI globally."
+      },
+      "agy": {
+        "step1Title": "Step 1: Install the Antigravity CLI",
+        "step1Tip": "Installs agy into ~/.local/bin. Chorus is tested against agy 1.5.25; make sure agy is on your PATH.",
+        "step2Title": "Step 2: Configure a model",
+        "step2Desc": "agy needs a working model before Chorus can use it. To run Claude models through a bedrock-access-gateway, add a gateway block and model list to ~/.gemini/config/config.json — see",
+        "step2Link": "the Antigravity CLI setup guide (CONNECT_AGY.md)",
+        "step3Title": "Step 3: Run chorus agents add",
+        "step3Tip": "chorus agents add --agents agy installs the Chorus plugin (skills, read-only reviewers, session hooks) with agy plugin install, then registers the Chorus MCP server globally with agy mcp add. agy does not expand environment variables in MCP configs, so the key is stored in ~/.gemini/config/mcp_config.json, which the installer sets to mode 0600. Your model config (config.json) is never modified.",
+        "step4Title": "Step 4 (optional): Let the daemon wake agy",
+        "step4Tip": "Each wake runs agy headless with stream-json input and output and resumes the same conversation per idea. The Chorus MCP registration is global, so one machine serves one agy Chorus identity."
       },
       "hermes": {
         "step1Title": "Step 1: Install Hermes Agent",
@@ -1885,6 +1897,7 @@
     "clientPi": "Pi",
     "clientTrae": "TRAE CLI",
     "clientHermes": "Hermes",
+    "clientAgy": "Antigravity CLI",
     "clientUnknown": "Unknown client",
     "uptimeMonoDays": "{days}d {time}",
     "mobileBack": "Connections",

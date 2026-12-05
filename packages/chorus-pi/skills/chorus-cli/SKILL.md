@@ -41,13 +41,13 @@ Agent configuration lives in `~/.chorus/daemon.json`; `chorus agents` is the CRU
   the parent shell, and the key is never printed). Agent selection: single agent by default; else `--name`, else `CHORUS_AGENT_PROFILE`; ambiguous/none →
   error. Backend defaults to the agent's stored `agentType`, overridable with `--type`.
   Everything after `--` is passed to the agent **verbatim** (never inspected). Type → binary:
-  `claude-code`/`claude`→`claude`, `codex`→`codex`, `kiro`→`kiro-cli`, `pi`→`pi`,
+  `claude-code`/`claude`→`claude`, `codex`→`codex`, `kiro`→`kiro-cli`, `pi`→`pi`, `agy`→`agy`,
   `opencode`→`opencode`, `openclaw`→`openclaw`, `dsh`→`dsh-jsonrpc-agent`. Agents added as
   opencode/openclaw/dsh are stored as `offline` → pass `--type` explicitly to launch them.
 
   **Session sync (default on).** Each run is registered as a Chorus daemon conversation for
   that agent: the user/assistant text (no tool calls or thinking) appears live in Chorus
-  (Kiro uploads on exit). While the terminal run is active the conversation shows
+  (Kiro and agy upload on exit). While the terminal run is active the conversation shows
   "Running in terminal", and messages sent from Chorus are **queued**, never injected into
   the TUI. When the run exits (or dies — the server lease expires within ~60 s), the local
   `chorus daemon` serving the **same machine + directory** resumes the SAME backend
@@ -57,7 +57,7 @@ Agent configuration lives in `~/.chorus/daemon.json`; `chorus agents` is the CRU
   - `--no-sync` registers nothing (zero Chorus session calls) — the plain foreground launch.
   - Claude Code / Pi get a derived session id injected; passing your own session flag
     after `--` (e.g. `--session-id`, `--resume`, `--continue`) keeps the run visible but not
-    continuable. Codex / TRAE / Kiro ids are discovered after launch. opencode / openclaw /
+    continuable. Codex / TRAE / Kiro / agy ids are discovered after launch. opencode / openclaw /
     dsh are visible only (not continuable).
   - Sync never blocks the agent: problems print at most one warning line; details go to
     `~/.chorus/logs/cli-session-sync.log` (the API key is never logged).

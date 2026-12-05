@@ -39,7 +39,7 @@ chorus agents run --name work --type codex -- resume # override the backend, the
   `chorus agents add`, so they are not re-handled here.
 - **Which binary.** The backend defaults to the agent's stored `agentType`;
   `--type <type>` overrides it. Types map to binaries: `claude-code`/`claude` →
-  `claude`, `codex` → `codex`, `trae` → `traecli`, `kiro` → `kiro-cli`, `pi` → `pi`, `opencode` →
+  `claude`, `codex` → `codex`, `trae` → `traecli`, `kiro` → `kiro-cli`, `pi` → `pi`, `agy` → `agy`, `opencode` →
   `opencode`, `openclaw` → `openclaw`, `dsh` → `dsh`. Agents stored as
   `offline` have no concrete backend, so pass `--type` explicitly for them.
 - **Passthrough.** Everything after the first `--` is handed to the agent
@@ -164,6 +164,7 @@ forms and known short aliases/attached forms. Examples:
 | Claude | `-p/--print`, output/input format, session/resume/continue (`-r`, `-c`), MCP config, permissions/allowed tools, settings, system prompt, worktree (`-w`), remote/background modes |
 | Codex | App Server transport (`--listen`, code-mode host), JSON/output (`-o`, `--experimental-json`), sandbox (`-s`, `--yolo`), approvals (`-a`, `--not-so-yolo`), cwd (`-C`), profile (`-p`), remote/session controls; `-c`/`--config` keys rooted at `listen`, `code_mode_host*`, `mcp_servers`, `sandbox*`, `approval_policy`, `approvals_reviewer`, `cwd`, `permissions`, `developer_instructions`, `model_instructions_file`, `experimental_instructions_file`, `base_instructions` |
 | Kiro | non-interactive/engine/UI mode, agent, trust (`-a`), resume (`-r`), session operations/output (`-l`, `-d`, `-f`) |
+| agy | `-p/--print`, prompt/stream transport (`--input-format`, `--output-format`, `-i`), conversation/resume/continue (`-r`, `-c`), `--dangerously-skip-permissions`, sandbox/mode/settings, remote and project modes |
 | Pi | `-p/--print`, mode, session/resume/continue (`-r`, `-c`), session directory, system prompt, export, model inspection (`--list-models`, with or without a search filter) |
 | dsh | SDK profile, patch overlays, config dumps, session/cwd/protocol/prompt controls |
 | OpenCode/OpenClaw | Known foreground session, prompt/message, agent and connection controls |
@@ -214,6 +215,7 @@ Codex `-c`/`--config` keys apply across scopes:
 | `claude-code` / `claude` | `--model`, `--effort` |
 | `codex` | `--model` / `-m` / config key `model`; config key `model_reasoning_effort` |
 | `kiro` | `--model`, `--effort` |
+| `agy` | `--model`, `--effort` |
 | `pi` | `--model`, `--thinking`, `--provider` |
 | `opencode` | `--model` / `-m` |
 | `openclaw` | `--model`, `--thinking` (agent subcommand options) |
@@ -269,7 +271,7 @@ the actual retained configured tokens, regardless of where they were inserted.
 
 This registry recognizes spelling, not CLI-version compatibility. Checked against
 local help: Claude Code **2.1.267**, Codex **0.153.4** (including `exec resume`),
-Kiro **2.12.1**, Pi **0.85.1**, dsh **0.1.2-rc.1**, and OpenCode `--help`.
+Kiro **2.12.1**, agy **1.5.25**, Pi **0.85.1**, dsh **0.1.2-rc.1**, and OpenCode `--help`.
 Pi 0.85.1's `dist/cli/args.js` accepts **separated** `--model`/`--thinking`/
 `--provider` forms; use those, not equals syntax, with that version. Its
 `dist/main.js` exits on `--list-models` before reading the wake prompt, even with
@@ -500,6 +502,7 @@ Repeated wakes of the same agent/anchor derive the same key across restarts:
 | Codex / TRAE | Derived UUID as the key in their separate thread and usage maps; the stored native thread ID is reported for takeover |
 | Kiro | Fresh headless session by default; map entries cannot establish native ownership. Independently verified native handles may resume under the agent-scoped key |
 | Pi | Derived UUID passed to `--session-id` |
+| agy | Derived UUID as the key in `~/.chorus/agy-sessions.json`; the agy-generated `conversation_id` captured from the woken child's stream is resumed with `--conversation <id>` |
 | dsh | A fresh SDK-native session per wake; no old session is resumed |
 
 Unbound programmatic spawner callers without an agent UUID keep their existing
@@ -559,7 +562,8 @@ are deleted, rewritten, or silently assigned to whichever agent wakes first.
 
 `--agent <type>` selects which local agent backend the daemon wakes. The
 backends are `claude-code` (the default), `codex`, `trae` (TRAE CLI, see
-[CONNECT_TRAE.md](CONNECT_TRAE.md)), `kiro`, and `pi`. (A `dsh`
+[CONNECT_TRAE.md](CONNECT_TRAE.md)), `kiro`, `pi`, and `agy` (Google Antigravity CLI, see
+[CONNECT_AGY.md](CONNECT_AGY.md)). (A `dsh`
 DeepSeek Harness backend exists in the codebase but is temporarily offline — not
 offered; see [CONNECT_DSH.md](CONNECT_DSH.md).) An unknown value is a hard error
 (no silent fallback).
@@ -576,6 +580,7 @@ chorus daemon --agent claude-code   # explicit (same as default)
 chorus daemon --agent codex         # wake a local Codex CLI
 chorus daemon --agent trae          # wake a local TRAE CLI (traecli)
 chorus daemon --agent kiro          # wake a local Kiro CLI
+chorus daemon --agent agy           # wake a local Antigravity CLI (agy)
 ```
 
 To make a backend the persistent default without re-passing the flag or
@@ -616,7 +621,7 @@ agent **overrides** it for that agent only. Per-agent fields:
 |-------|---------|
 | `apiKey` | *(required)* the agent's `cho_` key — determines its identity |
 | `url` | Chorus server (may differ per agent — different server/company) |
-| `agentType` | `claude-code` \| `codex` \| `trae` \| `kiro` \| `pi` \| `dsh` \| `offline` (backends may be mixed; `offline` is never woken) |
+| `agentType` | `claude-code` \| `codex` \| `trae` \| `kiro` \| `pi` \| `agy` \| `dsh` \| `offline` (backends may be mixed; `offline` is never woken) |
 | `cwds` | working directories this agent serves (one connection each) |
 | `permissionMode` | `yolo` \| `chorus` |
 | `maxConcurrency` | this agent's own wake-concurrency cap (default `4`) |
@@ -670,6 +675,12 @@ How each agent's Chorus key reaches its woken subprocess differs by backend:
   `TRAE_HOME`** (set it in the agent's `env`, and run `chorus agents add --agents trae`
   once with that `TRAE_HOME` exported); otherwise every agent sharing the home wakes
   as the identity stored in its `.env`.
+- **agy (Antigravity CLI)** — **one global identity per machine.** agy does not
+  expand env vars in MCP configs, so `chorus agents add --agents agy` registers the
+  key literally in `~/.gemini/config/mcp_config.json` (0600) via `agy mcp add`. Every
+  woken agy process uses that key for MCP calls; the daemon-exported
+  `CHORUS_API_KEY` reaches only the plugin hooks. Run at most one agy daemon agent
+  per machine (or per `HOME`).
 
 ### Claude Code daemon: stream-json transport
 
@@ -844,6 +855,36 @@ versions are unverified. Differences from Codex:
 
 Setup, including the per-agent `TRAE_HOME` requirement, is in
 [CONNECT_TRAE.md](CONNECT_TRAE.md).
+
+### Antigravity CLI (agy) daemon
+
+`chorus daemon --agent agy` (or `"agentType": "agy"` on an `agents[]` entry) wakes
+Google Antigravity CLI headlessly. The **tested version is agy 1.5.25**. Each wake runs
+one turn:
+
+```bash
+agy --input-format stream-json --output-format stream-json [--conversation <id>] [--dangerously-skip-permissions]
+```
+
+- Binary `agy` (override with `CHORUS_AGY_PATH`), cwd = the wake cwd. The prompt is
+  written to stdin as one `{"event":"user","message":{"content":…}}` line and stdin is
+  closed; `-p` is never used (it takes its value as the prompt).
+- The `conversation_id` from the NDJSON stream (`init` → `step_update` → `result`) is
+  stored in `~/.chorus/agy-sessions.json` and resumed with `--conversation <id>` —
+  never `-c`/`--continue`, which would pick the cwd's most recent conversation. An id
+  agy no longer knows starts a fresh conversation.
+- Permission posture: `yolo` passes `--dangerously-skip-permissions`; `chorus` passes no
+  skip flag and exports `CHORUS_PERMISSION_MODE=chorus`, so the plugin's `PreToolUse`
+  hook auto-approves Chorus MCP calls, `read_file` and `send_message` and denies the
+  rest. Actions that still need approval are auto-denied headless and logged from
+  `result.denied_actions`.
+- Wake errors, daemon connections and per-turn token usage report `agy` as their source
+  and client type (shown as **Antigravity CLI** in the UI).
+- agy has no `SessionEnd` hook; sessions close on `Stop` or by server-side inactivity,
+  and post-tool reminders arrive on the next model call (`PreInvocation`).
+
+Setup (including the bedrock-access-gateway model config) is in
+[CONNECT_AGY.md](CONNECT_AGY.md).
 
 ---
 
@@ -1069,7 +1110,7 @@ unattended posture.
 | Restrict the woken agent | `--chorus-only` / `CHORUS_CHORUS_ONLY=1` |
 | Force full autonomy | `--yolo` / `CHORUS_YOLO=1` (also the default) |
 | Verbose per-wake logs | `--verbose` / `CHORUS_VERBOSE=1` |
-| Choose agent backend | `--agent claude-code|codex|trae|kiro|pi` / `CHORUS_AGENT` |
+| Choose agent backend | `--agent claude-code|codex|trae|kiro|pi|agy` / `CHORUS_AGENT` |
 | Point at a `claude` binary | `CHORUS_CLAUDE_PATH=/path/to/claude` |
 | Save credentials | `chorus login` (or interactive on first `chorus daemon`) |
 | Call MCP tools directly | `chorus mcp call|whoami|list` — see [MCP_CLIENT.md](./MCP_CLIENT.md) (reuses these same credentials + `--agent`) |
