@@ -75,7 +75,13 @@ agy session ── hooks.json (cwd = plugin root) ─► scripts/*.sh ─► cho
 - Common fields also include `rootConversationId`, the main/sub discriminator (T1 P6).
 - Chorus tool detection: lazy MCP calls arrive as `call_mcp_tool` with `args.ServerName:"chorus"` (the global
   server name the installer registers; there is no plugin namespacing because the plugin ships no MCP) and
-  `args.ToolName`. Eager calls arrive as `mcp_chorus_<tool>`. The matcher is `call_mcp_tool|mcp_chorus_.*`.
+  `args.ToolName`. Eager calls arrive as `mcp_chorus_<toolName>`, i.e. `mcp_chorus_chorus_*` since every Chorus tool is
+  named `chorus_*`. The matcher is `call_mcp_tool|mcp_chorus_chorus_.*`, which excludes servers named `chorus_x`.
+- Restricted posture without jq fails closed: `call_mcp_tool` is auto-approved only if the payload contains exactly one
+  `"ServerName"` key and it is `chorus`, so decoys in `lastUserInput`, `Arguments` or results are denied (T2 review B1).
+- Main-agent heartbeat: as in the Claude/Kiro plugins, the main agent has no separate Chorus session (its checkin is
+  its identity), so `main_session_uuid` stays unset and the Stop heartbeat is a parity no-op. Only subagent sessions
+  are created and closed.
   `args.Arguments` was captured as a JSON object (fixtures); the first probe print rendered it Python-style.
   Scripts pattern-match UUIDs so that either form works (T1 P5).
 - State: `STATE_DIR=${CHORUS_STATE_DIR:-$PLUGIN_DATA}`, where agy sets the writable
@@ -88,7 +94,7 @@ agy session ── hooks.json (cwd = plugin root) ─► scripts/*.sh ─► cho
 | Claude Code plugin | agy plugin |
 |---|---|
 | SessionStart → checkin + spec mode context | `SessionStart` → `injectSteps.systemMessage`. Full checkin only when `conversationId == rootConversationId`; subagent SessionStart gets sub-agent context instead. |
-| PostToolUse submit_proposal / submit_for_verify / verify_task reminders | `PostToolUse` matcher `call_mcp_tool\|mcp_chorus_.*`, filtered on `ServerName:"chorus"` + `ToolName` |
+| PostToolUse submit_proposal / submit_for_verify / verify_task reminders | `PostToolUse` matcher `call_mcp_tool\|mcp_chorus_chorus_.*`, filtered on `ServerName:"chorus"` + `ToolName` |
 | PreToolUse Agent / SubagentStart / SubagentStop (sub-agent sessions) | Open: `PostToolUse` on `invoke_subagent` (the sub `conversationId` is in `result`) or the subagent's own SessionStart (`conversationId != rootConversationId`). Close: the subagent's `Stop` with `fullyIdle:true`. PostToolUse does **not** close it, because `invoke_subagent` returns immediately and the subagent runs async (T1 P6). |
 | UserPromptSubmit reminders | `PreInvocation` with `invocationNum == 0`, injected only when changed (the docs warn that repeated injections accumulate) |
 | SessionEnd / TeammateIdle | `Stop` with `fullyIdle == true` → heartbeat/checkout. There is no SessionEnd, so idle sessions age out through the server's 1h inactivity rule. |

@@ -18,6 +18,8 @@ You have `read_file`, `run_command`, and `call_mcp_tool` (Chorus MCP, server `ch
 
 === BASH PERMISSIONS (READ-ONLY) ===
 Your `run_command` tool is for READ-ONLY inspection and for the project's own test/build/lint commands. Nothing else.
+
+If the session runs under the restricted posture (`CHORUS_PERMISSION_MODE=chorus`), the plugin denies `run_command`. Then review from `read_file` + Chorus evidence only, and state in your comment that you could not run the tests yourself because of the posture. Never treat a denied command as a test failure.
 Allowed: the project's test/build/lint commands (e.g. `pnpm test`, `pnpm build`, `pnpm lint`, `pytest`, `make test`, `cargo test`); `cat` / `head` / `tail` / `wc` / `diff`; `grep` / `rg` / `ls` / `find`; `git ls-files` / `git diff` / `git log` / `git show`.
 Strictly forbidden: any file write (`rm` / `mv` / `cp` / `echo >` / `tee` / `sed -i`); any git write operation (`git add` / `commit` / `push` / `checkout` / `reset` / `stash`); package installs (`npm install`, `pnpm add`, `pip install`); `curl -X POST/PUT/DELETE`. You have no `write_file` / `edit_file` tool, and the shell is not a way around that.
 

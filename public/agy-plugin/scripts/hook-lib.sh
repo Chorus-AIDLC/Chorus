@@ -65,7 +65,7 @@ json_bool() {
   fi
 }
 
-# tool_name — toolCall.name ("call_mcp_tool", "invoke_subagent", "mcp_chorus_<tool>", ...)
+# tool_name — toolCall.name ("call_mcp_tool", "invoke_subagent", "mcp_chorus_chorus_<rest>", ...)
 tool_name() {
   local v=""
   [ -n "$EVENT" ] || return 0
@@ -93,6 +93,24 @@ tool_arg() {
 # tool_args_text — toolCall.args.Arguments as text. agy may deliver it as a JSON
 # object (observed in the T1 fixtures) or as a Python-repr string such as
 # "{'taskUuid': 'abc'}" (design.md P5); never parse it as JSON — use arg_uuid.
+# tool_server_is_chorus — exit 0 only when toolCall.args.ServerName is
+# unambiguously "chorus". Used by the restricted permission posture, so it must
+# fail CLOSED: with jq it reads the exact args field; without jq it requires
+# that the payload contains exactly one "ServerName" key in total (user text,
+# Arguments or results could otherwise smuggle a decoy "ServerName":"chorus").
+tool_server_is_chorus() {
+  local n v
+  [ -n "$EVENT" ] || return 1
+  if [ "$HAVE_JQ" -eq 1 ]; then
+    v=$(printf '%s' "$EVENT" | jq -r '.toolCall.args.ServerName // empty' 2>/dev/null) || return 1
+    [ "$v" = "chorus" ]
+    return
+  fi
+  n=$(printf '%s' "$EVENT" | grep -o '"ServerName"' 2>/dev/null | wc -l | tr -d ' ')
+  [ "$n" = "1" ] || return 1
+  printf '%s' "$EVENT" | grep -q '"ServerName"[[:space:]]*:[[:space:]]*"chorus"'
+}
+
 tool_args_text() {
   if [ "$HAVE_JQ" -eq 1 ] && [ -n "$EVENT" ]; then
     printf '%s' "$EVENT" | jq -r '.toolCall.args.Arguments // .toolCall.args // empty | if type == "string" then . else tojson end' 2>/dev/null || true

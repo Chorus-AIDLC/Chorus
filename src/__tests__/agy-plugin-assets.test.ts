@@ -57,7 +57,7 @@ describe("agy plugin asset tree", () => {
       expect(existsSync(file), command).toBe(true);
       expect(statSync(file).mode & 0o111, `${command} must be executable`).not.toBe(0);
     }
-    expect(hooks.PostToolUse[0].matcher).toContain("call_mcp_tool|mcp_chorus_.*");
+    expect(hooks.PostToolUse[0].matcher).toContain("call_mcp_tool|mcp_chorus_chorus_.*");
     expect(hooks.PreToolUse[0].matcher).toBe("*");
   });
 

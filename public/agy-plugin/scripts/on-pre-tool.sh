@@ -4,7 +4,7 @@
 # 1. Permission posture. Default: {"decision":"allow"} (defer to agy's policy).
 #    CHORUS_PERMISSION_MODE=chorus (set by the Chorus daemon's restricted
 #    posture, design.md T1 P7): auto_approve Chorus MCP calls (call_mcp_tool with
-#    ServerName "chorus", eager mcp_chorus_*), read_file and send_message; deny everything else.
+#    ServerName "chorus", eager mcp_chorus_chorus_* — every Chorus tool is named chorus_*), read_file and send_message; deny everything else.
 # 2. invoke_subagent (worker spawn): queue the Claude-plugin "Sub-agent Spawn"
 #    note (on-pre-spawn-agent.sh parity) for the spawner's next model call —
 #    PreToolUse output cannot inject steps. Queued once per conversation.
@@ -46,12 +46,12 @@ if [ "${CHORUS_PERMISSION_MODE:-}" = "chorus" ]; then
       emit_json '{"decision":"auto_approve","reason":"chorus posture: send_message between agents is allowed"}'
       exit 0
       ;;
-    mcp_chorus_*)
+    mcp_chorus_chorus_*)
       emit_json '{"decision":"auto_approve","reason":"chorus posture: Chorus MCP tool"}'
       exit 0
       ;;
     call_mcp_tool)
-      if [ "$(tool_arg ServerName)" = "chorus" ]; then
+      if tool_server_is_chorus; then
         emit_json '{"decision":"auto_approve","reason":"chorus posture: Chorus MCP tool"}'
         exit 0
       fi

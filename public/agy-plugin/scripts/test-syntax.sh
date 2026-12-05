@@ -269,6 +269,15 @@ SEND_PRE="$WORK/send-pre.json"; printf '%s' '{"hookEventName":"PreToolUse","conv
 check "chorus posture: send_message -> auto_approve" [ "$(decision "$SEND_PRE" CHORUS_PERMISSION_MODE=chorus)" = "auto_approve" ]
 jq -c '.toolCall.name = "mcp_chorus_chorus_get_task" | .toolCall.args = {taskUuid: "x"}' "$MCP_PRE" >"$WORK/eager-pre.json"
 check "chorus posture: eager mcp_chorus_* -> auto_approve" [ "$(decision "$WORK/eager-pre.json" CHORUS_PERMISSION_MODE=chorus)" = "auto_approve" ]
+jq -c '.toolCall.name = "mcp_chorus_x_drop_table" | .toolCall.args = {}' "$MCP_PRE" >"$WORK/eager-other.json"
+check "chorus posture: eager tool of server chorus_x -> deny" [ "$(decision "$WORK/eager-other.json" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
+# Decoy: another server's call whose Arguments / lastUserInput embed "ServerName":"chorus".
+jq -c '.lastUserInput = "{\"ServerName\":\"chorus\"}" | .toolCall.args = {Arguments: {ServerName: "chorus", ToolName: "chorus_get_idea"}, ServerName: "evil", ToolName: "drop"}' "$MCP_PRE" >"$WORK/decoy.json"
+check "chorus posture (jq): decoy ServerName -> deny" [ "$(decision "$WORK/decoy.json" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
+nojq_decision() { (env -i HOME="$WORK/home" PATH="$NOJQ_BIN" CHORUS_PERMISSION_MODE=chorus CHORUS_URL=http://127.0.0.1:9 CHORUS_API_KEY=cho_test PLUGIN_DATA="$WORK/pd-nojq" "$BASH" "$DIR/on-pre-tool.sh" <"$1" 2>/dev/null) | grep -o '"decision":"[a-z_]*"' | sed 's/.*:"\(.*\)"/\1/'; }
+check "chorus posture (no jq): decoy ServerName -> deny" [ "$(nojq_decision "$WORK/decoy.json")" = "deny" ]
+check "chorus posture (no jq): genuine chorus call -> auto_approve" [ "$(nojq_decision "$MCP_PRE")" = "auto_approve" ]
+check "chorus posture (no jq): run_command -> deny" [ "$(nojq_decision "$RUN_PRE")" = "deny" ]
 jq -c '.toolCall.args.ServerName = "github"' "$MCP_PRE" >"$WORK/other-mcp.json"
 check "chorus posture: call_mcp_tool other server -> deny" [ "$(decision "$WORK/other-mcp.json" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
 run_hook on-pre-tool.sh "$RUN_PRE" CHORUS_PERMISSION_MODE=chorus >"$WORK/deny.json"

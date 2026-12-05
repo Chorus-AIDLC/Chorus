@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# on-post-tool.sh — agy `PostToolUse` hook (matcher "call_mcp_tool|mcp_chorus_.*|invoke_subagent").
+# on-post-tool.sh — agy `PostToolUse` hook (matcher "call_mcp_tool|mcp_chorus_chorus_.*|invoke_subagent").
 #
 # Chorus MCP calls arrive lazily as call_mcp_tool {ServerName:"chorus", ToolName,
-# Arguments} or eagerly as mcp_chorus_<tool>. Arguments may be a JSON object or a
+# Arguments} or eagerly as mcp_chorus_<toolName> (= mcp_chorus_chorus_*). Arguments may be a JSON object or a
 # Python-repr string, so UUIDs are pattern-matched (arg_uuid), never JSON-parsed.
 #   chorus_pm_submit_proposal -> proposal-reviewer reminder
 #   chorus_submit_for_verify  -> task-reviewer reminder
