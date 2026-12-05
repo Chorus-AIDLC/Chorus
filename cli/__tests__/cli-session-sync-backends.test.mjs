@@ -543,7 +543,7 @@ describe("kiro ownership + adapter", () => {
 // ─── Registry ────────────────────────────────────────────────────────────────
 
 describe("adapter registry (all resumable backends)", () => {
-  it.each([["pi", "pi"], ["codex", "codex"], ["trae", "trae"], ["kiro", "kiro"], ["claude-code", "claude-code"], ["dsh", "dsh"]])("%s → %s", (type, id) => {
+  it.each([["pi", "pi"], ["codex", "codex"], ["trae", "trae"], ["kiro", "kiro"], ["claude-code", "claude-code"], ["agy", "agy"], ["dsh", "dsh"]])("%s → %s", (type, id) => {
     expect(getSessionSyncAdapter(type).id).toBe(id);
   });
   it("transcript modes per verified behavior", () => {

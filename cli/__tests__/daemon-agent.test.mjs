@@ -63,6 +63,9 @@ describe("resolveAgentType — known backends", () => {
     expect(KNOWN_AGENTS).toContain("kiro");
     expect(KNOWN_AGENTS).toContain("dsh");
     expect(KNOWN_AGENTS).toContain("pi");
+    expect(KNOWN_AGENTS).toContain("agy");
+    expect(resolveAgentType({ agent: "agy" }, {})).toEqual({ ok: true, agent: "agy" });
+    expect(resolveAgentType({}, { CHORUS_AGENT: "agy" })).toEqual({ ok: true, agent: "agy" });
     expect(DEFAULT_AGENT).toBe("claude-code");
   });
 
@@ -174,6 +177,10 @@ describe("backendClientType — agentType → self-reported clientType", () => {
   it("maps dsh → dsh", () => {
     expect(backendClientType("dsh")).toBe("dsh");
   });
+  it("maps agy → agy", () => {
+    expect(backendClientType("agy")).toBe("agy");
+  });
+
   it("maps pi → pi", () => {
     expect(backendClientType("pi")).toBe("pi");
   });
@@ -204,6 +211,10 @@ describe("backendCli — agentType → executable descriptor", () => {
   it("maps dsh → dsh / CHORUS_DSH_PATH", () => {
     expect(backendCli("dsh")).toEqual({ name: "dsh", envVar: "CHORUS_DSH_PATH" });
   });
+  it("maps agy → agy / CHORUS_AGY_PATH", () => {
+    expect(backendCli("agy")).toEqual({ name: "agy", envVar: "CHORUS_AGY_PATH" });
+  });
+
   it("maps pi → pi / CHORUS_PI_PATH", () => {
     expect(backendCli("pi")).toEqual({ name: "pi", envVar: "CHORUS_PI_PATH" });
   });
