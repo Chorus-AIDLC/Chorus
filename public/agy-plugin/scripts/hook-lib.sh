@@ -97,7 +97,11 @@ tool_arg() {
 # unambiguously "chorus". Used by the restricted permission posture, so it must
 # fail CLOSED: with jq it reads the exact args field; without jq it requires
 # that the payload contains exactly one "ServerName" key in total (user text,
-# Arguments or results could otherwise smuggle a decoy "ServerName":"chorus").
+# Arguments or results could otherwise smuggle a decoy "ServerName":"chorus"),
+# AND that it sits at the toolCall.args level: agy serialises args keys
+# alphabetically (Arguments, ServerName, ToolName), so the genuine one is
+# directly followed by the "ToolName" key. A lone "ServerName":"chorus" nested
+# inside Arguments (followed by "}" instead) is therefore denied too.
 tool_server_is_chorus() {
   local n v
   [ -n "$EVENT" ] || return 1
@@ -108,7 +112,7 @@ tool_server_is_chorus() {
   fi
   n=$(printf '%s' "$EVENT" | grep -o '"ServerName"' 2>/dev/null | wc -l | tr -d ' ')
   [ "$n" = "1" ] || return 1
-  printf '%s' "$EVENT" | grep -q '"ServerName"[[:space:]]*:[[:space:]]*"chorus"'
+  printf '%s' "$EVENT" | grep -q '"ServerName"[[:space:]]*:[[:space:]]*"chorus"[[:space:]]*,[[:space:]]*"ToolName"[[:space:]]*:'
 }
 
 tool_args_text() {

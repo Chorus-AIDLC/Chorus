@@ -276,6 +276,11 @@ jq -c '.lastUserInput = "{\"ServerName\":\"chorus\"}" | .toolCall.args = {Argume
 check "chorus posture (jq): decoy ServerName -> deny" [ "$(decision "$WORK/decoy.json" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
 nojq_decision() { (env -i HOME="$WORK/home" PATH="$NOJQ_BIN" CHORUS_PERMISSION_MODE=chorus CHORUS_URL=http://127.0.0.1:9 CHORUS_API_KEY=cho_test PLUGIN_DATA="$WORK/pd-nojq" "$BASH" "$DIR/on-pre-tool.sh" <"$1" 2>/dev/null) | grep -o '"decision":"[a-z_]*"' | sed 's/.*:"\(.*\)"/\1/'; }
 check "chorus posture (no jq): decoy ServerName -> deny" [ "$(nojq_decision "$WORK/decoy.json")" = "deny" ]
+# ServerName only inside Arguments (no args-level ServerName) — the single
+# match is not followed by "ToolName", so the no-jq path must deny it too.
+jq -c '.toolCall.args = {Arguments: {ideaUuid: "00000000-0000-0000-0000-000000000000", ServerName: "chorus"}, ToolName: "chorus_get_idea"}' "$MCP_PRE" >"$WORK/nested-only.json"
+check "chorus posture (no jq): ServerName only inside Arguments -> deny" [ "$(nojq_decision "$WORK/nested-only.json")" = "deny" ]
+check "chorus posture (jq): ServerName only inside Arguments -> deny" [ "$(decision "$WORK/nested-only.json" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
 check "chorus posture (no jq): genuine chorus call -> auto_approve" [ "$(nojq_decision "$MCP_PRE")" = "auto_approve" ]
 check "chorus posture (no jq): run_command -> deny" [ "$(nojq_decision "$RUN_PRE")" = "deny" ]
 jq -c '.toolCall.args.ServerName = "github"' "$MCP_PRE" >"$WORK/other-mcp.json"

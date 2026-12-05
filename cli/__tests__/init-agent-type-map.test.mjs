@@ -25,6 +25,11 @@ describe("agentTypeForSelection", () => {
     expect(agentTypeForSelection("pi")).toBe("pi");
   });
 
+  it("maps agy to the wakeable agy backend", () => {
+    expect(agentTypeForSelection("agy")).toBe("agy");
+    expect(isWakeableAgentType(agentTypeForSelection("agy"))).toBe(true);
+  });
+
   it("classifies non-wakeable backends (opencode/openclaw/dsh) as offline", () => {
     expect(agentTypeForSelection("opencode")).toBe("offline");
     expect(agentTypeForSelection("openclaw")).toBe("offline");
