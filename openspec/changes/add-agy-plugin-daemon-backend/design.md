@@ -70,13 +70,14 @@ agy session ── hooks.json (cwd = plugin root) ─► scripts/*.sh ─► cho
   `Stop` adds `terminationReason` and `fullyIdle`.
 - Output: JSON on stdout. Context goes out as `{"injectSteps":[{"systemMessage":{"systemMessage":"<text>"}}]}`,
   and a no-op is `{}`. PreToolUse returns `{"decision":"allow"}` by default. Under `CHORUS_PERMISSION_MODE=chorus`
-  it returns `auto_approve` for Chorus MCP and `read_file`, and `deny` otherwise (T1 P7). A hook must never fail
+  it returns `auto_approve` for Chorus MCP, `read_file` and `send_message` (subagents report back with it), and `deny` otherwise (T1 P7). A hook must never fail
   the turn: always exit 0 with valid JSON, and log diagnostics to stderr.
 - Common fields also include `rootConversationId`, the main/sub discriminator (T1 P6).
 - Chorus tool detection: lazy MCP calls arrive as `call_mcp_tool` with `args.ServerName:"chorus"` (the global
   server name the installer registers; there is no plugin namespacing because the plugin ships no MCP) and
   `args.ToolName`. Eager calls arrive as `mcp_chorus_<tool>`. The matcher is `call_mcp_tool|mcp_chorus_.*`.
-  `args.Arguments` is a Python-repr string, so parse it with a regex (T1 P5).
+  `args.Arguments` was captured as a JSON object (fixtures); the first probe print rendered it Python-style.
+  Scripts pattern-match UUIDs so that either form works (T1 P5).
 - State: `STATE_DIR=${CHORUS_STATE_DIR:-$PLUGIN_DATA}`, where agy sets the writable
   `~/.gemini/antigravity-cli/plugin_data/chorus`, keyed by `conversationId`.
   It never writes into the read-only plugin root.
@@ -204,7 +205,8 @@ hooks and MCP need agy-specific work.
   `~/.gemini/config/mcp_config.json`. The installer then `chmod 600`s that file (agy creates it as 0644). The key is
   stored on disk at 0600, the same posture as Codex/Hermes. An env-reference option does not exist.
 - Tool calls arrive as lazy `call_mcp_tool` with `args.ServerName:"chorus"`, `args.ToolName:"chorus_get_idea"`,
-  `args.Arguments:"{'ideaUuid': '…'}"`. Note that `Arguments` is a **Python-repr-style string, not JSON**, so scripts
+  `args.Arguments:"{'ideaUuid': '…'}"`. Correction (T2): the captured fixtures show `Arguments` as a JSON object; the earlier Python-style rendering
+  came from the probe's own `str()` printout. Scripts still pattern-match UUIDs, so they handle both forms. Original note: scripts
   must not `jq` it. Extract UUIDs with a regex instead. The `PostToolUse` payload adds `result` (the tool text) and `error`.
 
 ### P6 — hooks ✅ (captured payloads)

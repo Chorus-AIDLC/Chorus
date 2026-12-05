@@ -1,0 +1,29 @@
+{
+  "chorus": {
+    "SessionStart": [
+      { "type": "command", "command": "./scripts/on-session-start.sh", "timeout": 30 }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "./scripts/on-pre-tool.sh", "timeout": 10 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_chorus_.*|invoke_subagent",
+        "hooks": [
+          { "type": "command", "command": "./scripts/on-post-tool.sh", "timeout": 30 }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      { "type": "command", "command": "./scripts/on-pre-invocation.sh", "timeout": 15 }
+    ],
+    "Stop": [
+      { "type": "command", "command": "./scripts/on-stop.sh", "timeout": 30 }
+    ]
+  }
+}

@@ -1,12 +1,12 @@
 // Reviewer-definition parity guard.
 //
 // The three Chorus reviewers (proposal / task / aggregate-code) are duplicated
-// across SEVEN distribution surfaces — 21 files in total — and they are NOT
+// across EIGHT distribution surfaces — 24 files in total — and they are NOT
 // verbatim copies of one another: they range 117-226 lines, use three different
 // heading idioms (`=== X ===`, `## Title case`, `## Title Case` + `---`), and
 // the Kiro surface embeds its whole prompt inside one JSON string field. There
 // is no shared include mechanism, so "add a reviewer rule" literally means
-// "write it 21 times, adapted to each file's voice".
+// "write it 24 times, adapted to each file's voice".
 //
 // That has already gone wrong: an earlier change landed its turn-budget wording
 // in only 3 of the 6 non-Claude-Code surfaces. This test pins the rules added by
@@ -35,7 +35,7 @@ type ReviewerKind = "code" | "task" | "proposal";
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 
-/** The 21 reviewer definitions: 3 reviewers x 7 surfaces. Hardcoded on purpose. */
+/** The 24 reviewer definitions: 3 reviewers x 8 surfaces. Hardcoded on purpose. */
 const REVIEWER_FILES: ReadonlyArray<{ file: string; kind: ReviewerKind; surface: string }> = [
   // Claude Code plugin (the reference implementation)
   { surface: "claude-code", kind: "code", file: "public/chorus-plugin/agents/code-reviewer.md" },
@@ -65,9 +65,13 @@ const REVIEWER_FILES: ReadonlyArray<{ file: string; kind: ReviewerKind; surface:
   { surface: "kiro", kind: "code", file: "public/kiro-plugin/.kiro/agents/chorus-code-reviewer.json" },
   { surface: "kiro", kind: "task", file: "public/kiro-plugin/.kiro/agents/chorus-task-reviewer.json" },
   { surface: "kiro", kind: "proposal", file: "public/kiro-plugin/.kiro/agents/chorus-proposal-reviewer.json" },
+  // Antigravity CLI (agy) plugin (agent markdown with YAML frontmatter)
+  { surface: "agy", kind: "code", file: "public/agy-plugin/agents/chorus-code-reviewer.md" },
+  { surface: "agy", kind: "task", file: "public/agy-plugin/agents/chorus-task-reviewer.md" },
+  { surface: "agy", kind: "proposal", file: "public/agy-plugin/agents/chorus-proposal-reviewer.md" },
 ];
 
-const EXPECTED_SURFACES = 7;
+const EXPECTED_SURFACES = 8;
 const EXPECTED_KINDS = 3;
 
 /** Generated/staged copies that must never be scanned. */
@@ -294,7 +298,7 @@ const REJECTED_CONSTRUCTS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
 ];
 
 describe("reviewer definition parity across all surfaces", () => {
-  it("covers exactly 3 reviewers x 7 surfaces, with no generated copies", () => {
+  it("covers exactly 3 reviewers x 8 surfaces, with no generated copies", () => {
     expect(REVIEWER_FILES).toHaveLength(EXPECTED_KINDS * EXPECTED_SURFACES);
 
     const surfaces = new Set(REVIEWER_FILES.map((r) => r.surface));

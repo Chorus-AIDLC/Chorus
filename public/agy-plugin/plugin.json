@@ -1,0 +1,16 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "chorus",
+  "displayName": "Chorus",
+  "version": "0.24.1",
+  "description": "Chorus AI-DLC for the Antigravity CLI: Idea → Proposal → Task → Verify skills, read-only reviewers, and session lifecycle hooks.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Chorus",
+    "url": "https://github.com/Chorus-AIDLC/Chorus"
+  },
+  "homepage": "https://github.com/Chorus-AIDLC/Chorus",
+  "repository": "https://github.com/Chorus-AIDLC/Chorus",
+  "license": "AGPL-3.0",
+  "keywords": ["chorus", "ai-dlc", "agents", "project-management"]
+}

@@ -32,6 +32,7 @@ scaffold() {
            "$_r/public/kiro-plugin/.kiro/skills" \
            "$_r/public/kiro-plugin/.kiro/agents" \
            "$_r/public/kiro-plugin/.kiro/steering" \
+           "$_r/public/agy-plugin/agents" \
            "$_r/public/skill/proposal-reviewer-chorus" \
            "$_r/packages/chorus-dsh/skills" \
            "$_r/packages/chorus-dsh/skills/proposal-reviewer-chorus" \
@@ -45,13 +46,14 @@ scaffold() {
   printf '# SPEC_LITE\nthe template is inlined here\n' > "$_r/docs/SPEC_LITE.md"
   cp "$GUARD" "$_r/public/chorus-plugin/bin/tests/$(basename "$GUARD")"
 
-  # ── The seven proposal-reviewer surfaces, all carrying the canonical rule.
+  # ── The eight proposal-reviewer surfaces, all carrying the canonical rule.
   # Checks 4-6 fail on a missing enumerated path, so a clean tree needs all seven
   # present AND compliant. The truthful "Any shell command beyond read-only
   # inspection —" sentence is included deliberately: it must not trip check 4.
   for _pr in "public/chorus-plugin/agents/proposal-reviewer.md" \
              "plugins/chorus/skills/chorus-proposal-reviewer/SKILL.md" \
              "packages/chorus-pi/agents/chorus-proposal-reviewer.md" \
+             "public/agy-plugin/agents/chorus-proposal-reviewer.md" \
              "packages/chorus-dsh/skills/proposal-reviewer-chorus/SKILL.md" \
              "packages/openclaw-plugin/skills/proposal-reviewer/SKILL.md" \
              "public/skill/proposal-reviewer-chorus/SKILL.md"; do

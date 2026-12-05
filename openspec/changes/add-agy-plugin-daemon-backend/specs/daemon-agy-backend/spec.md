@@ -29,7 +29,7 @@ The daemon SHALL capture `conversation_id` from the stream's `init` or `result` 
 
 ### Requirement: Permission mode, transcript, wake errors and session sync
 
-The permission mode SHALL map to agy flags so that a headless turn never blocks on approval: `yolo` maps to `--dangerously-skip-permissions`, and the restricted `chorus` posture runs without that flag and sets `CHORUS_PERMISSION_MODE=chorus`, so the plugin's PreToolUse hook auto-approves only Chorus MCP calls and `read_file` and denies everything else. The default SHALL be yolo.
+The permission mode SHALL map to agy flags so that a headless turn never blocks on approval: `yolo` maps to `--dangerously-skip-permissions`, and the restricted `chorus` posture runs without that flag and sets `CHORUS_PERMISSION_MODE=chorus`, so the plugin's PreToolUse hook auto-approves only Chorus MCP calls, `read_file` and `send_message`, and denies everything else. The default SHALL be yolo.
 - Transcript and token usage SHALL be derived from `step_update` and `result` events.
 - A non-SUCCESS status or an authentication failure SHALL surface as a wake error with source `agy`.
 - `chorus agents run agy` sessions SHALL sync to Chorus through a session-sync adapter.
