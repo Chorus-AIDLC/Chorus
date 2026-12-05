@@ -25,7 +25,7 @@
 // Never written: ~/.gemini/config/config.json (the user's model/gateway config).
 // The key is never logged: every surfaced error text is redacted.
 
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { runCommand } from "./run-command.mjs";
@@ -257,7 +257,12 @@ export function resolveAgyCredentials(ctx = {}, chorusUrl) {
   if (!rows.length) return null;
   const norm = (u) => { try { return normalizeAssetBase(u); } catch { return u; } };
   const want = chorusUrl ? norm(chorusUrl) : undefined;
-  const row = [...rows].reverse().find((a) => !want || norm(a.url ?? cfg.url) === want) ?? rows[rows.length - 1];
+  // With a target URL, only a key minted for that instance may be used: never pair
+  // instance A's key with instance B's MCP URL.
+  const row = want
+    ? [...rows].reverse().find((a) => norm(a.url ?? cfg.url) === want)
+    : rows[rows.length - 1];
+  if (!row) return null;
   return { url: (row.url ?? cfg.url).trim(), apiKey: row.apiKey.trim() };
 }
 
@@ -327,11 +332,30 @@ export async function installAgy(ctx = {}) {
   } catch (err) {
     return out(FAILED, `${redactKey(err?.message ?? String(err))} — nothing was installed`);
   }
+  // Keep a copy of the currently installed plugin so a failed reinstall can be rolled
+  // back instead of leaving the user with no Chorus plugin at all.
+  let backupDir = null;
+  const installedDir = join(agyConfigDir(env), "plugins", AGY_PLUGIN_NAME);
+  if (state?.pluginInstalled && existsSync(installedDir)) {
+    try {
+      backupDir = join(staged.root, "previous-plugin");
+      cpSync(installedDir, backupDir, { recursive: true });
+    } catch {
+      backupDir = null;
+    }
+  }
   try {
     // Reinstall requires uninstall first; exit status ignored ("not installed" is fine).
     run(agyPath, ["plugin", "uninstall", AGY_PLUGIN_NAME], { env, timeoutMs: 60_000 });
     const ri = run(agyPath, ["plugin", "install", staged.dir], { env, timeoutMs: 120_000 });
-    if (!ri?.ok) return out(FAILED, `agy plugin install failed: ${errText(ri)}`);
+    if (!ri?.ok) {
+      let restored = "";
+      if (backupDir) {
+        const rb = run(agyPath, ["plugin", "install", backupDir], { env, timeoutMs: 120_000 });
+        restored = rb?.ok ? " (previous plugin restored)" : " (could not restore the previous plugin)";
+      }
+      return out(FAILED, `agy plugin install failed: ${errText(ri)}${restored}`);
+    }
     const listed = listChorusPlugin({ agyPath, run, env });
     if (!listed) return out(FAILED, "agy plugin install reported success but `agy plugin list --json` has no chorus entry");
     if (listed.enabled !== true) return out(FAILED, "chorus plugin installed but disabled — run `agy plugin enable chorus`");

@@ -258,6 +258,37 @@ describe("installAgy — already installed", () => {
     expect(resolveAgyCredentials({ env: { HOME: home } }, `${URL_}/api/mcp`)).toEqual({ url: URL_, apiKey: "cho_a" });
     expect(resolveAgyCredentials({ env: { HOME: home } })).toEqual({ url: "https://other.example", apiKey: "cho_b" });
   });
+
+  it("resolveAgyCredentials never pairs another instance's key with the run URL", () => {
+    const home = tmpHome();
+    writeDaemon(home, [{ agentType: "agy", url: "https://instance-a.example", apiKey: "cho_a" }]);
+    expect(resolveAgyCredentials({ env: { HOME: home } }, "https://instance-b.example")).toBeNull();
+  });
+
+  it("rolls back to the previous plugin when the reinstall fails", async () => {
+    const home = tmpHome();
+    writeDaemon(home, [{ agentType: "agy", url: URL_, apiKey: KEY }]);
+    const prev = join(home, ".gemini", "config", "plugins", "chorus");
+    fs.mkdirSync(prev, { recursive: true });
+    fs.writeFileSync(join(prev, "plugin.json"), JSON.stringify({ name: "chorus", version: "0.0.1" }));
+    fs.mkdirSync(join(prev, "scripts"), { recursive: true });
+    const base = fakeAgy(home, { installed: true });
+    let installs = 0;
+    const run = (cmd, args) => {
+      if (args[0] === "plugin" && args[1] === "install" && installs++ === 0) {
+        base.calls.push([cmd, ...args]);
+        return { ok: false, stderr: "boom" };
+      }
+      return base(cmd, args);
+    };
+    run.calls = base.calls;
+    const result = await installAgy({ env: { HOME: home }, run, fetch: repoFetch(), resolveAgy: () => AGY, flags: { url: URL_, updateInstalled: true } });
+    expect(result.action).toBe("failed");
+    expect(result.detail).toContain("previous plugin restored");
+    const installArgs = base.calls.filter((c) => c[1] === "plugin" && c[2] === "install").map((c) => c[3]);
+    expect(installArgs).toHaveLength(2);
+    expect(installArgs[1]).toMatch(/previous-plugin$/);
+  });
 });
 
 describe("upgrade-plugins — agy", () => {
