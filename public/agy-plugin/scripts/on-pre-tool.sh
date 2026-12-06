@@ -41,10 +41,12 @@ if [ "${CHORUS_PERMISSION_MODE:-}" = "chorus" ]; then
       exit 0
       ;;
     send_message)
-      # Agent-to-agent messaging has no side effect outside the conversation tree;
-      # subagents need it to report back to their root (design.md T1 P6).
-      emit_json '{"decision":"auto_approve","reason":"chorus posture: send_message between agents is allowed"}'
-      exit 0
+      # Only a subagent reporting back to its own root conversation is allowed
+      # (design.md T1 P6); any other recipient falls through to deny.
+      if send_message_to_root; then
+        emit_json '{"decision":"auto_approve","reason":"chorus posture: subagent reply to its root conversation"}'
+        exit 0
+      fi
       ;;
     mcp_chorus_chorus_*)
       emit_json '{"decision":"auto_approve","reason":"chorus posture: Chorus MCP tool"}'

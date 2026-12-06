@@ -103,7 +103,7 @@ The command runs in the wake's cwd.
 - **Resume.** The `conversation_id` from the stream is stored in `~/.chorus/agy-sessions.json`, under an agent-scoped key. The next wake for the same anchor resumes it with `--conversation <id>`. The daemon never uses `-c`/`--continue`, which would pick the most recent conversation in the cwd. If a recorded id no longer exists in agy, a fresh conversation starts.
 - **Permissions:**
   - **yolo** (the daemon default) passes `--dangerously-skip-permissions`, and the woken agy can run anything.
-  - **`chorus`** (`--chorus-only`, or `"permissionMode": "chorus"`) passes no skip flag. It exports `CHORUS_PERMISSION_MODE=chorus`, and the plugin's `PreToolUse` hook returns `auto_approve` for Chorus MCP calls (`call_mcp_tool` with `ServerName: "chorus"`), `read_file`, and `send_message`. It returns `deny` for everything else. Anything that still needs approval is auto-denied headless and logged from `result.denied_actions`.
+  - **`chorus`** (`--chorus-only`, or `"permissionMode": "chorus"`) passes no skip flag. It exports `CHORUS_PERMISSION_MODE=chorus`, and the plugin's `PreToolUse` hook returns `auto_approve` for Chorus MCP calls (`call_mcp_tool` with `ServerName: "chorus"`), `read_file`, and `send_message` only from a subagent to its own root conversation. It returns `deny` for everything else. Anything that still needs approval is auto-denied headless and logged from `result.denied_actions`.
 - **Errors and usage.** A non-`SUCCESS` result, a missing result, a non-zero exit, or an auth-required error becomes a structured wake error with source `agy`. Per-turn token usage is reported with source `agy`. The daemon connection shows as **Antigravity CLI** in the UI.
 - **Per-agent args.** You can pass per-agent `args` such as `--model`. See [DAEMON.md](DAEMON.md#per-agent-cli-arguments-and-environment).
 
@@ -112,7 +112,8 @@ The command runs in the wake's cwd.
 - **No `SessionEnd` event.** agy has no session-end hook. Sessions close on `Stop` (or a subagent's `fullyIdle` stop), and otherwise through server-side inactivity.
 - **Reminders are delayed by one model call.** Post-tool reminders are queued and delivered by `PreInvocation` on the next model call, not inline with the tool result.
 - **One global MCP identity per machine.** The `chorus` MCP server is registered globally in `~/.gemini/config/mcp_config.json`, so every agy session on the machine (interactive or daemon-woken) uses that one key. Running several agy daemon agents with different keys on one machine is not supported. The hooks receive the per-agent `CHORUS_API_KEY` from the daemon, but MCP calls still use the global key.
-- **The key is stored on disk.** agy can't reference an environment variable in MCP configs, so the key is stored in a 0600 file, the same posture as Codex and Hermes.
+- **The key is stored on disk.** agy can't reference an environment variable in MCP configs, so the key is stored in a 0600 file, the same posture as Codex and Hermes. While `agy mcp add` runs, the key is also briefly visible in its command line (the process list) to other local users. Run `chorus agents add` on a single-user machine, or rotate the key if that matters to you.
+- **One Chorus MCP identity per machine.** The global `chorus` MCP entry holds one key, so a second `chorus agents add --agents agy` re-points MCP at the newest agy agent. Register only one agy agent per OS user.
 - **Tested version.** agy 1.5.25. Newer agy releases may change flags or hook payloads.
 
 ## Troubleshooting

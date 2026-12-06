@@ -267,6 +267,10 @@ check "chorus posture: read_file -> auto_approve" [ "$(decision "$READ_PRE" CHOR
 check "chorus posture: run_command -> deny" [ "$(decision "$RUN_PRE" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
 SEND_PRE="$WORK/send-pre.json"; printf '%s' '{"hookEventName":"PreToolUse","conversationId":"s1","rootConversationId":"r1","toolCall":{"id":"t","name":"send_message","args":{"Recipient":"r1","Message":"done"}}}' > "$SEND_PRE"
 check "chorus posture: send_message -> auto_approve" [ "$(decision "$SEND_PRE" CHORUS_PERMISSION_MODE=chorus)" = "auto_approve" ]
+SEND_OTHER="$WORK/send-other.json"; printf '%s' '{"hookEventName":"PreToolUse","conversationId":"s1","rootConversationId":"r1","toolCall":{"id":"t","name":"send_message","args":{"Recipient":"x9","Message":"hi"}}}' > "$SEND_OTHER"
+check "chorus posture: send_message to non-root -> deny" [ "$(decision "$SEND_OTHER" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
+SEND_MAIN="$WORK/send-main.json"; printf '%s' '{"hookEventName":"PreToolUse","conversationId":"r1","rootConversationId":"r1","toolCall":{"id":"t","name":"send_message","args":{"Recipient":"r1","Message":"hi"}}}' > "$SEND_MAIN"
+check "chorus posture: send_message from the root agent -> deny" [ "$(decision "$SEND_MAIN" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
 jq -c '.toolCall.name = "mcp_chorus_chorus_get_task" | .toolCall.args = {taskUuid: "x"}' "$MCP_PRE" >"$WORK/eager-pre.json"
 check "chorus posture: eager mcp_chorus_* -> auto_approve" [ "$(decision "$WORK/eager-pre.json" CHORUS_PERMISSION_MODE=chorus)" = "auto_approve" ]
 jq -c '.toolCall.name = "mcp_chorus_x_drop_table" | .toolCall.args = {}' "$MCP_PRE" >"$WORK/eager-other.json"
@@ -283,6 +287,9 @@ check "chorus posture (no jq): ServerName only inside Arguments -> deny" [ "$(no
 check "chorus posture (jq): ServerName only inside Arguments -> deny" [ "$(decision "$WORK/nested-only.json" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
 check "chorus posture (no jq): genuine chorus call -> auto_approve" [ "$(nojq_decision "$MCP_PRE")" = "auto_approve" ]
 check "chorus posture (no jq): run_command -> deny" [ "$(nojq_decision "$RUN_PRE")" = "deny" ]
+check "chorus posture (no jq): subagent reply to root -> auto_approve" [ "$(nojq_decision "$SEND_PRE")" = "auto_approve" ]
+SEND_DECOY="$WORK/send-decoy.json"; printf '%s' '{"hookEventName":"PreToolUse","conversationId":"s1","lastUserInput":"\"Recipient\":\"r1\"","rootConversationId":"r1","toolCall":{"id":"t","name":"send_message","args":{"Message":"hi","Recipient":"x9"}}}' > "$SEND_DECOY"
+check "chorus posture (no jq): decoy Recipient -> deny" [ "$(nojq_decision "$SEND_DECOY")" = "deny" ]
 jq -c '.toolCall.args.ServerName = "github"' "$MCP_PRE" >"$WORK/other-mcp.json"
 check "chorus posture: call_mcp_tool other server -> deny" [ "$(decision "$WORK/other-mcp.json" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
 run_hook on-pre-tool.sh "$RUN_PRE" CHORUS_PERMISSION_MODE=chorus >"$WORK/deny.json"

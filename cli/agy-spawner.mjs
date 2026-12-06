@@ -19,7 +19,7 @@
 //     id whose conversation store entry vanished starts fresh instead.
 //   • Permissions: yolo → `--dangerously-skip-permissions`. The restricted `chorus`
 //     posture passes no skip flag and exports CHORUS_PERMISSION_MODE=chorus: the agy
-//     plugin's PreToolUse hook then auto-approves Chorus MCP + read_file + send_message and denies the
+//     plugin's PreToolUse hook then auto-approves Chorus MCP + read_file + subagent→root send_message and denies the
 //     rest; anything still needing approval is auto-denied headless and reported in
 //     `result.denied_actions` (surfaced here as a log line, not a wake failure).
 //   • MCP: registered globally by the installer (`agy mcp add … chorus`), never by the

@@ -70,7 +70,7 @@ agy session ── hooks.json (cwd = plugin root) ─► scripts/*.sh ─► cho
   `Stop` adds `terminationReason` and `fullyIdle`.
 - Output: JSON on stdout. Context goes out as `{"injectSteps":[{"systemMessage":{"systemMessage":"<text>"}}]}`,
   and a no-op is `{}`. PreToolUse returns `{"decision":"allow"}` by default. Under `CHORUS_PERMISSION_MODE=chorus`
-  it returns `auto_approve` for Chorus MCP, `read_file` and `send_message` (subagents report back with it), and `deny` otherwise (T1 P7). A hook must never fail
+  it returns `auto_approve` for Chorus MCP, `read_file` and `send_message` only from a subagent to its own root conversation (`conversationId != rootConversationId`, `Recipient == rootConversationId`; fails closed without jq), and `deny` otherwise (T1 P7). A hook must never fail
   the turn: always exit 0 with valid JSON, and log diagnostics to stderr.
 - Common fields also include `rootConversationId`, the main/sub discriminator (T1 P6).
 - Chorus tool detection: lazy MCP calls arrive as `call_mcp_tool` with `args.ServerName:"chorus"` (the global

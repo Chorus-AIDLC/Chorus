@@ -875,7 +875,7 @@ agy --input-format stream-json --output-format stream-json [--conversation <id>]
   agy no longer knows starts a fresh conversation.
 - Permission posture: `yolo` passes `--dangerously-skip-permissions`; `chorus` passes no
   skip flag and exports `CHORUS_PERMISSION_MODE=chorus`, so the plugin's `PreToolUse`
-  hook auto-approves Chorus MCP calls, `read_file` and `send_message` and denies the
+  hook auto-approves Chorus MCP calls, `read_file` and `send_message` only from a subagent to its own root conversation, and denies the
   rest. Actions that still need approval are auto-denied headless and logged from
   `result.denied_actions`.
 - Wake errors, daemon connections and per-turn token usage report `agy` as their source

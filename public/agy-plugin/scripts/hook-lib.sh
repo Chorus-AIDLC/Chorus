@@ -115,6 +115,23 @@ tool_server_is_chorus() {
   printf '%s' "$EVENT" | grep -q '"ServerName"[[:space:]]*:[[:space:]]*"chorus"[[:space:]]*,[[:space:]]*"ToolName"[[:space:]]*:'
 }
 
+# send_message_to_root — exit 0 only for a subagent (conversationId !=
+# rootConversationId) whose send_message Recipient is exactly its root. Fails
+# closed without jq: each of the three keys must occur exactly once.
+send_message_to_root() {
+  local conv root rcpt k
+  [ -n "$EVENT" ] || return 1
+  if [ "$HAVE_JQ" -ne 1 ]; then
+    for k in conversationId rootConversationId Recipient; do
+      [ "$(printf '%s' "$EVENT" | grep -o "\"$k\"" 2>/dev/null | wc -l | tr -d ' ')" = "1" ] || return 1
+    done
+  fi
+  conv=$(json_str conversationId)
+  root=$(json_str rootConversationId)
+  rcpt=$(tool_arg Recipient)
+  [ -n "$root" ] && [ -n "$conv" ] && [ "$conv" != "$root" ] && [ "$rcpt" = "$root" ]
+}
+
 tool_args_text() {
   if [ "$HAVE_JQ" -eq 1 ] && [ -n "$EVENT" ]; then
     printf '%s' "$EVENT" | jq -r '.toolCall.args.Arguments // .toolCall.args // empty | if type == "string" then . else tojson end' 2>/dev/null || true
