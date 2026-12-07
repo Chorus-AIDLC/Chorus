@@ -14,6 +14,8 @@ import {
   readAgyInstallState,
   agyMcpConfigPath,
   agyMcpServerMatches,
+  agyMcpServerKeyDiffers,
+  AGY_MCP_KEY_REPLACED_WARNING,
   redactKey,
   resolveAgyCredentials,
   AGY_INSTALL_SCRIPT_URL,
@@ -57,10 +59,10 @@ function repoFetch({ fail = [] } = {}) {
 }
 
 /** Stateful fake agy: plugin list reflects installs; mcp add writes mcp_config.json 0644. */
-function fakeAgy(home, { installed = false, mcpAddResult } = {}) {
+function fakeAgy(home, { installed = false, enabled = true, mcpAddResult, enableResult, enableWorks = true, installEnabled = true } = {}) {
   const calls = [];
   const seen = {};
-  let plugin = installed ? { name: "chorus", enabled: true, version: "0.0.1" } : null;
+  let plugin = installed ? { name: "chorus", enabled, version: "0.0.1" } : null;
   const run = (cmd, args) => {
     calls.push([cmd, ...args]);
     const sub = args.slice(0, 2).join(" ");
@@ -72,8 +74,14 @@ function fakeAgy(home, { installed = false, mcpAddResult } = {}) {
       seen.scriptModes = fs.readdirSync(join(dir, "scripts")).map((n) => fs.statSync(join(dir, "scripts", n)).mode & 0o777);
       seen.hasManifest = fs.existsSync(join(dir, "manifest.txt"));
       seen.dir = dir;
-      plugin = { name: "chorus", enabled: true, version: JSON.parse(fs.readFileSync(join(dir, "plugin.json"), "utf8")).version };
+      plugin = { name: "chorus", enabled: installEnabled, version: JSON.parse(fs.readFileSync(join(dir, "plugin.json"), "utf8")).version };
       return { ok: true, stdout: "installed" };
+    }
+    if (sub === "plugin enable") {
+      if (enableResult) return enableResult;
+      if (!plugin || args[2] !== "chorus") return { ok: false, stderr: `plugin ${args[2]} not installed` };
+      if (enableWorks) plugin = { ...plugin, enabled: true };
+      return { ok: true, stdout: `Enabled plugin "${args[2]}"` };
     }
     if (sub === "mcp add") {
       if (mcpAddResult) return mcpAddResult;
@@ -243,6 +251,61 @@ describe("installAgy — already installed", () => {
     expect(fs.statSync(path).mode & 0o777).toBe(0o600);
   });
 
+  it("installed but DISABLED + matching MCP → re-enables (repaired), never skipped", async () => {
+    const home = tmpHome();
+    writeDaemon(home, [{ agentType: "agy", url: URL_, apiKey: KEY }]);
+    writeMcp(home, { chorus: { serverUrl: `${URL_}/api/mcp`, headers: { Authorization: `Bearer ${KEY}` } } });
+    const run = fakeAgy(home, { installed: true, enabled: false });
+    expect(readAgyInstallState({ env: { HOME: home }, run, resolveAgy: () => AGY })).toMatchObject({ pluginInstalled: true, pluginEnabled: false });
+    const res = await installAgy({ env: { HOME: home }, run, fetch: repoFetch(), resolveAgy: () => AGY, platform: "linux", flags: { url: URL_ } });
+    expect(res.action).toBe("repaired");
+    expect(res.detail).toMatch(/^re-enabled plugin chorus/);
+    expect(res.detail).toMatch(/already configured \(kept\)/); // continued to ensureMcp
+    expect(mutating(run)).toEqual([[AGY, "plugin", "enable", "chorus"]]);
+    const i = run.calls.findIndex((c) => c[2] === "enable");
+    expect(run.calls[i + 1]).toEqual([AGY, "plugin", "list", "--json"]); // re-checked
+  });
+
+  it("installed but DISABLED and enable leaves it disabled → failed with the recovery command", async () => {
+    const home = tmpHome();
+    writeDaemon(home, [{ agentType: "agy", url: URL_, apiKey: KEY }]);
+    writeMcp(home, { chorus: { serverUrl: `${URL_}/api/mcp`, headers: { Authorization: `Bearer ${KEY}` } } });
+    const run = fakeAgy(home, { installed: true, enabled: false, enableWorks: false });
+    const res = await installAgy({ env: { HOME: home }, run, fetch: repoFetch(), resolveAgy: () => AGY, platform: "linux", flags: { url: URL_ } });
+    expect(res.action).toBe("failed");
+    expect(res.detail).toMatch(/still disabled/);
+    expect(res.detail).toContain("agy plugin enable chorus");
+    expect(run.calls.some((c) => c[1] === "mcp")).toBe(false);
+  });
+
+  it("installed but DISABLED and `agy plugin enable` errors → failed (key-free) with the recovery command", async () => {
+    const home = tmpHome();
+    writeDaemon(home, [{ agentType: "agy", url: URL_, apiKey: KEY }]);
+    const run = fakeAgy(home, { installed: true, enabled: false, enableResult: { ok: false, stderr: `nope ${KEY}` } });
+    const res = await installAgy({ env: { HOME: home }, run, fetch: repoFetch(), resolveAgy: () => AGY, platform: "linux", flags: { url: URL_ } });
+    expect(res.action).toBe("failed");
+    expect(res.detail).toMatch(/`agy plugin enable chorus` failed/);
+    expect(res.detail).toContain("run `agy plugin enable chorus`");
+    expect(JSON.stringify(res)).not.toContain(KEY);
+  });
+
+  it("warns (key-free) when replacing a DIFFERENT registered Chorus MCP key; no warning for a fresh server", async () => {
+    const home = tmpHome();
+    writeDaemon(home, [{ agentType: "agy", url: URL_, apiKey: KEY }]);
+    writeMcp(home, { chorus: { serverUrl: `${URL_}/api/mcp`, headers: { Authorization: "Bearer cho_other_agent_key" } } });
+    const run = fakeAgy(home, { installed: true });
+    const res = await installAgy({ env: { HOME: home }, run, fetch: repoFetch(), resolveAgy: () => AGY, platform: "linux", flags: { url: URL_ } });
+    expect(res.action).toBe("skipped");
+    expect(res.detail).toContain(AGY_MCP_KEY_REPLACED_WARNING);
+    expect(res.detail).not.toMatch(/cho_[A-Za-z0-9]/);
+    expect(agyMcpServerKeyDiffers({ env: { HOME: home }, apiKey: KEY })).toBe(false); // now ours
+
+    const home2 = tmpHome();
+    writeDaemon(home2, [{ agentType: "agy", url: URL_, apiKey: KEY }]);
+    const res2 = await installAgy({ env: { HOME: home2 }, run: fakeAgy(home2, { installed: true }), fetch: repoFetch(), resolveAgy: () => AGY, platform: "linux", flags: { url: URL_ } });
+    expect(res2.detail).not.toContain(AGY_MCP_KEY_REPLACED_WARNING);
+  });
+
   it("readAgyInstallState reports plugin + MCP presence without secrets", () => {
     const home = tmpHome();
     writeMcp(home, { chorus: { serverUrl: `${URL_}/api/mcp`, headers: { Authorization: `Bearer ${KEY}` } } });
@@ -329,6 +392,26 @@ describe("upgrade-plugins — agy", () => {
     const [result] = await upgradePlugins(upgradeCtx(home, run));
     expect(result).toMatchObject({ target: "agy (agents[0], agents[1])", complete: true });
     expect(run.calls.some((c) => c[1] === "mcp")).toBe(false);
+  });
+
+  it("re-enables a plugin that comes back disabled after the reinstall", async () => {
+    const home = tmpHome();
+    writeDaemon(home, [{ agentType: "agy", url: URL_, apiKey: KEY }]);
+    writeMcp(home, { chorus: { serverUrl: `${URL_}/api/mcp`, headers: { Authorization: `Bearer ${KEY}` } } });
+    const run = fakeAgy(home, { installed: true, enabled: false, installEnabled: false });
+    const [result] = await upgradePlugins(upgradeCtx(home, run));
+    expect(result.complete).toBe(true);
+    expect(mutating(run).map((c) => c.slice(1, 3))).toEqual([["plugin", "uninstall"], ["plugin", "install"], ["plugin", "enable"]]);
+  });
+
+  it("fails when the reinstalled plugin cannot be enabled", async () => {
+    const home = tmpHome();
+    writeDaemon(home, [{ agentType: "agy", url: URL_, apiKey: KEY }]);
+    writeMcp(home, { chorus: { serverUrl: `${URL_}/api/mcp`, headers: { Authorization: `Bearer ${KEY}` } } });
+    const run = fakeAgy(home, { installed: true, enabled: false, installEnabled: false, enableWorks: false });
+    const [result] = await upgradePlugins(upgradeCtx(home, run));
+    expect(result.complete).toBe(false);
+    expect(JSON.stringify(result)).toContain("agy plugin enable chorus");
   });
 
   it("plans agy under $HOME/.gemini/config with the row credentials", () => {

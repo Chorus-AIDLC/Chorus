@@ -85,6 +85,14 @@ Hook state lives in `$PLUGIN_DATA` (`~/.gemini/antigravity-cli/plugin_data/choru
 
 Open `agy` in a repository and ask it to "check in to chorus". It calls `chorus_checkin` through the `chorus` MCP server and reports your agent identity.
 
+### Interactive session sync (`chorus agents run agy`)
+
+`chorus agents run agy` registers the run as a Chorus session, uploads its transcript when agy exits, and lets the daemon continue the conversation afterwards. **This needs the plugin from Step 3.**
+
+Why: agy generates its own conversation id, and its conversation store (`~/.gemini/antigravity-cli/brain/`) records no working directory. An agy session running at the same time in another terminal looks exactly like yours, so Chorus never guesses which one is yours. Instead, `chorus agents run` creates a private, empty per-launch file (`~/.chorus/run/agy-launch-<random>.ids`, mode 0600) and passes its path to agy as `CHORUS_AGY_LAUNCH_FILE`. The plugin's `SessionStart` hook appends the **root** conversation id to that file (never a subagent's, and only if the file already exists). It does this before contacting Chorus, so it works even when Chorus is down. Only a conversation listed in that file is uploaded and recorded in `~/.chorus/agy-sessions.json`. If `/new` starts several conversations in one launch, the last one is used. The file is deleted when the run ends.
+
+Without the plugin (or with it disabled), nothing is uploaded and the session is released as not continuable (`ownership_unconfirmed` in `~/.chorus/logs/cli-session-sync.log`). Run `chorus agents add --agents agy` to fix it.
+
 ## Step 4 (optional): Let the daemon wake agy
 
 ```bash
@@ -119,7 +127,9 @@ The command runs in the wake's cwd.
 ## Troubleshooting
 
 - **`agy (Google Antigravity CLI) not found on PATH`**: install agy (Step 1), or set `CHORUS_AGY_PATH`.
-- **`chorus plugin installed but disabled`**: run `agy plugin enable chorus`.
+- **`chorus plugin installed but disabled`**: `chorus agents add --agents agy` now runs `agy plugin enable chorus` itself and reports `re-enabled plugin chorus`. If that fails, run `agy plugin enable chorus` by hand and check with `agy plugin list --json`.
+- **`replacing the Chorus MCP key previously registered for another agent`**: the global `chorus` MCP server held a different key, which has now been replaced. agy supports one Chorus identity per OS user (see Limitations).
+- **`chorus agents run agy` uploads nothing / `ownership_unconfirmed`**: the plugin is missing or disabled, so this launch's conversation could not be confirmed. Re-run `chorus agents add --agents agy`.
 - **`MCP NOT configured: no agy agent key`**: re-run with `--url` / `--api-key`, or run `chorus agents add --agents agy` interactively.
 - **The model call fails or returns 404**: check the gateway `url`. It must be the root without `/v1`, and it must use https unless it is on localhost. Also check that the model id contains `claude`, `gpt` or `gemini`.
 - **Tools are denied in daemon wakes**: the agent runs in the `chorus` posture. Switch it to yolo if it should write code.

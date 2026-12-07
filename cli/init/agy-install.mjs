@@ -120,6 +120,21 @@ export function agyMcpServerMatches({ env = process.env, url, apiKey, readFile =
 }
 
 /**
+ * Whether a `chorus` MCP server is already registered with a bearer key DIFFERENT from
+ * `apiKey` (another agent's identity, or an older key). Compared in memory only; only a
+ * boolean leaves this function — never the key.
+ */
+export function agyMcpServerKeyDiffers({ env = process.env, apiKey, readFile = (p) => readFileSync(p, "utf8") } = {}) {
+  const s = readMcpChorus(env, readFile);
+  const auth = s?.headers && typeof s.headers === "object" ? s.headers.Authorization : undefined;
+  if (typeof auth !== "string" || !/^Bearer\s+\S/i.test(auth.trim())) return false;
+  return auth.trim() !== `Bearer ${String(apiKey ?? "").trim()}`;
+}
+
+export const AGY_MCP_KEY_REPLACED_WARNING =
+  "warning: replacing the Chorus MCP key previously registered for another agent; agy supports one Chorus identity per OS user";
+
+/**
  * Install state: agy binary, the installed chorus plugin (`agy plugin list --json`)
  * and whether a `chorus` MCP server is configured (server names/URL only).
  * @returns {{ marketplaceRegistered: false, binaryPresent: boolean, agyPath?: string,
@@ -160,6 +175,19 @@ function listChorusPlugin({ agyPath, run, env }) {
     return null;
   }
 }
+
+/**
+ * `agy plugin enable chorus`, then re-check with `agy plugin list --json`.
+ * @returns {{ ok: true, listed: object } | { ok: false, why: string }}
+ */
+function enableChorusPlugin({ agyPath, run, env }) {
+  const r = run(agyPath, ["plugin", "enable", AGY_PLUGIN_NAME], { env, timeoutMs: 60_000 });
+  const listed = listChorusPlugin({ agyPath, run, env });
+  if (listed?.enabled === true) return { ok: true, listed };
+  return { ok: false, why: !r?.ok ? `\`agy plugin enable ${AGY_PLUGIN_NAME}\` failed: ${errText(r)}` : `still disabled after \`agy plugin enable ${AGY_PLUGIN_NAME}\`` };
+}
+
+const ENABLE_HINT = `run \`agy plugin enable ${AGY_PLUGIN_NAME}\` (then \`agy plugin list --json\` to confirm)`;
 
 /**
  * Fetch every manifest asset from `${assetBase}/agy-plugin/` into memory, then write
@@ -270,9 +298,12 @@ export function resolveAgyCredentials(ctx = {}, chorusUrl) {
  * descriptor.install for `agy`. ctx: { env, run, fetch, flags: { url, updateInstalled,
  * pluginOnly }, agyCredentials?, assetBase?, resolveAgy?, platform?, io? }.
  * - agy missing → FAILED with the official install URL (nothing run, nothing written).
- * - plugin installed and not updating → SKIPPED plugin; MCP still ensured.
+ * - plugin installed + enabled and not updating → SKIPPED plugin; MCP still ensured.
+ * - plugin installed but DISABLED → `agy plugin enable chorus` + re-check: enabled →
+ *   REPAIRED (then MCP ensured); still disabled / enable failed → FAILED with the command.
  * - otherwise stage all assets (abort on any fetch failure), uninstall, install, verify.
- * - MCP: `agy mcp add` only when the server is missing or its url/key differ.
+ * - MCP: `agy mcp add` only when the server is missing or its url/key differ; replacing a
+ *   DIFFERENT registered key adds a (key-free) one-identity-per-OS-user warning.
  */
 export async function installAgy(ctx = {}) {
   const env = ctx.env ?? process.env;
@@ -312,11 +343,19 @@ export async function installAgy(ctx = {}) {
       const r = restrictAgyMcpConfig({ env, platform, chmod: ctx.chmod });
       return r.ok ? { ok: true, note: `; MCP server ${AGY_MCP_SERVER_NAME} already configured (kept)` } : { ok: false, note: `; ${r.detail}` };
     }
+    const replacing = agyMcpServerKeyDiffers({ env, apiKey: creds.apiKey, readFile: ctx.readFile });
     const r = configureAgyMcp({ agyPath, url, apiKey: creds.apiKey, run, env, platform, chmod: ctx.chmod });
-    return { ok: r.ok, note: `; ${r.detail}` };
+    return { ok: r.ok, note: `; ${r.detail}${replacing && r.ok ? `; ${AGY_MCP_KEY_REPLACED_WARNING}` : ""}` };
   };
 
   if (state?.pluginInstalled && !ctx.flags?.updateInstalled) {
+    if (state.pluginEnabled !== true) {
+      // Installed but disabled: hooks/skills are inactive, so this is NOT "already installed".
+      const en = enableChorusPlugin({ agyPath, run, env });
+      if (!en.ok) return out(FAILED, `plugin ${AGY_PLUGIN_NAME} is installed but disabled; ${en.why} — ${ENABLE_HINT}`);
+      const m = ensureMcp();
+      return out(m.ok ? REPAIRED : FAILED, `re-enabled plugin ${AGY_PLUGIN_NAME}${en.listed.version ? ` ${en.listed.version}` : ""} (was installed but disabled)${m.note}`);
+    }
     const m = ensureMcp();
     return out(m.ok ? SKIPPED : FAILED, `plugin ${AGY_PLUGIN_NAME} already installed (${agyConfigDir(env)}/plugins/${AGY_PLUGIN_NAME})${m.note}`);
   }
@@ -356,9 +395,13 @@ export async function installAgy(ctx = {}) {
       }
       return out(FAILED, `agy plugin install failed: ${errText(ri)}${restored}`);
     }
-    const listed = listChorusPlugin({ agyPath, run, env });
+    let listed = listChorusPlugin({ agyPath, run, env });
     if (!listed) return out(FAILED, "agy plugin install reported success but `agy plugin list --json` has no chorus entry");
-    if (listed.enabled !== true) return out(FAILED, "chorus plugin installed but disabled — run `agy plugin enable chorus`");
+    if (listed.enabled !== true) {
+      const en = enableChorusPlugin({ agyPath, run, env });
+      if (!en.ok) return out(FAILED, `plugin ${AGY_PLUGIN_NAME} installed but disabled; ${en.why} — ${ENABLE_HINT}`);
+      listed = en.listed;
+    }
     const m = ensureMcp();
     const action = !m.ok ? FAILED : state?.pluginInstalled ? REPAIRED : INSTALLED;
     return out(action,
