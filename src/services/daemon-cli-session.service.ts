@@ -36,6 +36,8 @@ import {
   type TurnView,
 } from "@/services/daemon-session.service";
 
+type CliTransactionClient = Omit<typeof prisma, "$connect" | "$disconnect" | "$on" | "$transaction" | "$extends">;
+
 const cliLogger = logger.child({ module: "daemon-cli-session.service" });
 
 // ===== Typed errors (mapped to status codes by the route layer) =====
@@ -305,19 +307,29 @@ export async function heartbeatCliSession(
 ): Promise<HeartbeatCliSessionResult> {
   const now = new Date();
   const expiresAt = leaseExpiry(now);
-  const renewed = await prisma.daemonSession.updateMany({
-    where: {
-      uuid: sessionUuid, companyUuid: auth.companyUuid, agentUuid: auth.actorUuid,
-      cliLeaseHolder: input.leaseHolder,
-    },
-    data: { cliLeaseExpiresAt: expiresAt },
+  // Renewal and the late identity bind are ONE transaction: the fenced renewal takes the
+  // session row lock, so a concurrent release (which updates the same row first in its own
+  // transaction) either commits before it — the renewal then no longer matches the holder and
+  // nothing is written — or waits until this commit and then overwrites/clears the identity.
+  // A heartbeat can therefore never restore an id that release already cleared.
+  const renewedCount = await prisma.$transaction(async (tx) => {
+    const renewed = await tx.daemonSession.updateMany({
+      where: {
+        uuid: sessionUuid, companyUuid: auth.companyUuid, agentUuid: auth.actorUuid,
+        cliLeaseHolder: input.leaseHolder,
+      },
+      data: { cliLeaseExpiresAt: expiresAt },
+    });
+    if (renewed.count > 0 && input.backendSessionId) {
+      await recordBackendSessionId(tx, sessionUuid, input.leaseHolder, input.backendSessionId);
+    }
+    return renewed.count;
   });
-  if (renewed.count === 0) {
+  if (renewedCount === 0) {
     const session = await findOwnSession(auth, sessionUuid);
     if (!session) throw new CliSessionNotFoundError();
     throw new CliLeaseConflictError();
   }
-  if (input.backendSessionId) await recordBackendSessionId(sessionUuid, input.backendSessionId);
   const session = await findOwnSession(auth, sessionUuid);
   return {
     leaseTtlSec: CLI_LEASE_TTL_SEC,
@@ -327,14 +339,23 @@ export async function heartbeatCliSession(
   };
 }
 
-/** Write-once (null → value) backend identity on the session and its CLI turn. */
-async function recordBackendSessionId(sessionUuid: string, backendSessionId: string): Promise<void> {
-  await prisma.daemonSession.updateMany({
-    where: { uuid: sessionUuid, backendSessionId: null },
+/**
+ * Write-once (null → value) backend identity on the session and its RUNNING CLI turn. Runs
+ * inside the heartbeat transaction after a successful renewal and is still fenced on the
+ * lease holder (session) / running status (turn), so it never touches a released run.
+ */
+async function recordBackendSessionId(
+  tx: CliTransactionClient,
+  sessionUuid: string,
+  leaseHolder: string,
+  backendSessionId: string,
+): Promise<void> {
+  await tx.daemonSession.updateMany({
+    where: { uuid: sessionUuid, cliLeaseHolder: leaseHolder, backendSessionId: null },
     data: { backendSessionId },
   });
-  await prisma.daemonSessionTurn.updateMany({
-    where: { sessionUuid, trigger: CLI_SESSION_TRIGGER, backendSessionId: null },
+  await tx.daemonSessionTurn.updateMany({
+    where: { sessionUuid, trigger: CLI_SESSION_TRIGGER, status: "running", backendSessionId: null },
     data: { backendSessionId },
   });
 }
@@ -359,29 +380,34 @@ export async function releaseCliSession(
   input: { leaseHolder: string; continuable: boolean; reason?: string | null; backendSessionId?: string | null },
 ): Promise<ReleaseCliSessionResult> {
   const now = new Date();
-  const released = await prisma.daemonSession.updateMany({
-    where: {
-      uuid: sessionUuid, companyUuid: auth.companyUuid, agentUuid: auth.actorUuid,
-      cliLeaseHolder: input.leaseHolder,
-    },
-    data: {
-      cliLeaseHolder: null,
-      cliLeaseExpiresAt: null,
-      ...(input.continuable === false ? { continuable: false } : {}),
-      ...(input.backendSessionId !== undefined ? { backendSessionId: input.backendSessionId } : {}),
-    },
+  // Session update FIRST (takes the row lock that serializes against a heartbeat's renewal +
+  // identity bind), then the running CLI turn follows the final id — one transaction.
+  const releasedCount = await prisma.$transaction(async (tx) => {
+    const released = await tx.daemonSession.updateMany({
+      where: {
+        uuid: sessionUuid, companyUuid: auth.companyUuid, agentUuid: auth.actorUuid,
+        cliLeaseHolder: input.leaseHolder,
+      },
+      data: {
+        cliLeaseHolder: null,
+        cliLeaseExpiresAt: null,
+        ...(input.continuable === false ? { continuable: false } : {}),
+        ...(input.backendSessionId !== undefined ? { backendSessionId: input.backendSessionId } : {}),
+      },
+    });
+    if (released.count > 0 && input.backendSessionId !== undefined) {
+      // This run's CLI turn (still running until endCliTurn below) follows the final id.
+      await tx.daemonSessionTurn.updateMany({
+        where: { sessionUuid, trigger: CLI_SESSION_TRIGGER, status: "running" },
+        data: { backendSessionId: input.backendSessionId },
+      });
+    }
+    return released.count;
   });
-  if (released.count === 0) {
+  if (releasedCount === 0) {
     const session = await findOwnSession(auth, sessionUuid);
     if (!session) throw new CliSessionNotFoundError();
     throw new CliLeaseConflictError();
-  }
-  if (input.backendSessionId !== undefined) {
-    // This run's CLI turn (still running until endCliTurn below) follows the final id.
-    await prisma.daemonSessionTurn.updateMany({
-      where: { sessionUuid, trigger: CLI_SESSION_TRIGGER, status: "running" },
-      data: { backendSessionId: input.backendSessionId },
-    });
   }
   if (input.reason) {
     cliLogger.info({ sessionUuid, reason: input.reason }, "CLI session released");

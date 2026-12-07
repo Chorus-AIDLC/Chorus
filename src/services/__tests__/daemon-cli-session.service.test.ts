@@ -165,11 +165,36 @@ describe("heartbeatCliSession", () => {
       uuid: "s", companyUuid: "company-1", agentUuid: "agent-1", cliLeaseHolder: "h",
     });
     expect(mockPrisma.daemonSession.updateMany.mock.calls[1][0]).toEqual({
-      where: { uuid: "s", backendSessionId: null }, data: { backendSessionId: "b-1" },
+      where: { uuid: "s", cliLeaseHolder: "h", backendSessionId: null }, data: { backendSessionId: "b-1" },
     });
     expect(mockPrisma.daemonSessionTurn.updateMany).toHaveBeenCalledWith({
-      where: { sessionUuid: "s", trigger: "cli_session", backendSessionId: null }, data: { backendSessionId: "b-1" },
+      where: { sessionUuid: "s", trigger: "cli_session", status: "running", backendSessionId: null },
+      data: { backendSessionId: "b-1" },
     });
+  });
+
+  it("renews and binds the identity inside ONE transaction (atomic with respect to release)", async () => {
+    let inTx = false;
+    const writesInTx: boolean[] = [];
+    mockPrisma.$transaction.mockImplementationOnce(async (op: (c: unknown) => unknown) => {
+      inTx = true;
+      try { return await op(mockPrisma); } finally { inTx = false; }
+    });
+    mockPrisma.daemonSession.updateMany.mockImplementation(async () => { writesInTx.push(inTx); return { count: 1 }; });
+    mockPrisma.daemonSessionTurn.updateMany.mockImplementation(async () => { writesInTx.push(inTx); return { count: 1 }; });
+    await heartbeatCliSession(auth, "s", { leaseHolder: "h", backendSessionId: "b-1" });
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(writesInTx).toEqual([true, true, true]); // renewal, session id, turn id
+  });
+
+  it("writes no identity when the renewal matched nothing (released / stale holder)", async () => {
+    mockPrisma.daemonSession.updateMany.mockResolvedValue({ count: 0 });
+    mockPrisma.daemonSession.findFirst.mockResolvedValueOnce({ uuid: "s" });
+    await expect(heartbeatCliSession(auth, "s", { leaseHolder: "h", backendSessionId: "b-1" }))
+      .rejects.toBeInstanceOf(CliLeaseConflictError);
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.daemonSession.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.daemonSessionTurn.updateMany).not.toHaveBeenCalled();
   });
 
   it("404 for an unknown/foreign session, 409 for a stale holder", async () => {
@@ -241,6 +266,24 @@ describe("releaseCliSession — authoritative final backendSessionId", () => {
     expect(mockPrisma.daemonSessionTurn.updateMany.mock.invocationCallOrder[0]).toBeLessThan(session.endCliTurn.mock.invocationCallOrder[0]);
   });
 
+  it("the holder-fenced session update and the running-turn update share ONE transaction, session first", async () => {
+    let inTx = false;
+    const writesInTx: boolean[] = [];
+    mockPrisma.$transaction.mockImplementationOnce(async (op: (c: unknown) => unknown) => {
+      inTx = true;
+      try { return await op(mockPrisma); } finally { inTx = false; }
+    });
+    mockPrisma.daemonSession.updateMany.mockImplementationOnce(async () => { writesInTx.push(inTx); return { count: 1 }; });
+    mockPrisma.daemonSessionTurn.updateMany.mockImplementationOnce(async () => { writesInTx.push(inTx); return { count: 1 }; });
+    await releaseCliSession(auth, "s", { leaseHolder: "h", continuable: true, backendSessionId: null });
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(writesInTx).toEqual([true, true]);
+    expect(mockPrisma.daemonSession.updateMany.mock.invocationCallOrder[0])
+      .toBeLessThan(mockPrisma.daemonSessionTurn.updateMany.mock.invocationCallOrder[0]);
+    // Ending the turn and draining run after the commit.
+    expect(mockPrisma.$transaction.mock.invocationCallOrder[0]).toBeLessThan(session.endCliTurn.mock.invocationCallOrder[0]);
+  });
+
   it("null clears the id on the session and the running CLI turn", async () => {
     mockPrisma.daemonSession.updateMany.mockResolvedValueOnce({ count: 1 });
     await releaseCliSession(auth, "s", { leaseHolder: "h", continuable: false, backendSessionId: null });
@@ -272,8 +315,8 @@ describe("releaseCliSession — authoritative final backendSessionId", () => {
   it("heartbeat stays write-once (only binds a null id)", async () => {
     mockPrisma.daemonSession.updateMany.mockResolvedValue({ count: 1 });
     await heartbeatCliSession(auth, "s", { leaseHolder: "h", backendSessionId: "conv-B" });
-    expect(mockPrisma.daemonSession.updateMany.mock.calls[1][0].where).toEqual({ uuid: "s", backendSessionId: null });
-    expect(mockPrisma.daemonSessionTurn.updateMany.mock.calls[0][0].where).toMatchObject({ backendSessionId: null });
+    expect(mockPrisma.daemonSession.updateMany.mock.calls[1][0].where).toEqual({ uuid: "s", cliLeaseHolder: "h", backendSessionId: null });
+    expect(mockPrisma.daemonSessionTurn.updateMany.mock.calls[0][0].where).toMatchObject({ status: "running", backendSessionId: null });
   });
 });
 

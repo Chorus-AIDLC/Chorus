@@ -263,6 +263,33 @@ describe("CLI session sync on a real database", () => {
     expect(await sessionId(c.sessionUuid)).toBe("conv-A"); // omitted → untouched
   });
 
+  it("an overlapping heartbeat (id A) cannot restore the id that release (null) cleared", async () => {
+    const ids = async (uuid: string) => ({
+      session: (await db.daemonSession.findUniqueOrThrow({ where: { uuid } })).backendSessionId,
+      turn: (await db.daemonSessionTurn.findFirstOrThrow({ where: { sessionUuid: uuid, trigger: "cli_session" } })).backendSessionId,
+    });
+    const heartbeat = (reg: { sessionUuid: string; leaseHolder: string }) =>
+      heartbeatRoute.POST(post({ leaseHolder: reg.leaseHolder, backendSessionId: "conv-A" }), ctx(reg.sessionUuid));
+    const release = (reg: { sessionUuid: string; leaseHolder: string }) =>
+      releaseRoute.POST(post({ leaseHolder: reg.leaseHolder, continuable: false, backendSessionId: null }), ctx(reg.sessionUuid));
+
+    // Concurrent submission in both orders, repeated.
+    for (let round = 0; round < 6; round += 1) {
+      const reg = await register({ agentType: "agy" });
+      const [first, second] = round % 2 === 0 ? [heartbeat, release] : [release, heartbeat];
+      const statuses = await Promise.all([first(reg), second(reg)]).then((rs) => rs.map((r) => r.status));
+      expect(statuses.every((status) => status === 200 || status === 409)).toBe(true);
+      expect(await ids(reg.sessionUuid)).toEqual({ session: null, turn: null });
+      expect((await db.daemonSession.findUniqueOrThrow({ where: { uuid: reg.sessionUuid } })).cliLeaseHolder).toBeNull();
+    }
+
+    // Release completes first; the stale heartbeat arrives afterwards → 409 and writes nothing.
+    const late = await register({ agentType: "agy" });
+    expect((await release(late)).status).toBe(200);
+    expect((await heartbeat(late)).status).toBe(409);
+    expect(await ids(late.sessionUuid)).toEqual({ session: null, turn: null });
+  });
+
   it("concurrent drains (lazy bind racing release) ping each queued turn once", async () => {
     const reg = await register();
     const sent = await instructions.sendInstruction(auth(), { sessionUuid: reg.sessionUuid, instructionText: "once" });
