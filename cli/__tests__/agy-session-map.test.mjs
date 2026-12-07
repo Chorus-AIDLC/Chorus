@@ -253,7 +253,7 @@ describe("agy session-sync adapter", () => {
     expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
   });
 
-  it("several root ids in one launch (/new) → the LAST one is bound and uploaded", async () => {
+  it("several root ids in one launch (/new) → all uploaded in order; the LAST one is bound", async () => {
     writeConversation(CID, [userStep("2026-12-05T15:20:32Z", "first"), modelStep("2026-12-05T15:20:32Z", "one")]);
     writeConversation(CID2, [userStep("2026-12-05T15:21:00Z", "second"), modelStep("2026-12-05T15:21:01Z", "two")]);
     const a = adapter();
@@ -263,7 +263,10 @@ describe("agy session-sync adapter", () => {
     expect(await a.discoverSessionId(c)).toBe(CID);
     const src = a.transcriptSource(c);
     hookRecords(c, CID2); // /new after the source was opened
-    expect(await src.next()).toEqual([{ role: "user", text: "second" }, { role: "assistant", text: "two" }]);
+    expect(await src.next()).toEqual([
+      { role: "user", text: "first" }, { role: "assistant", text: "one" },
+      { role: "user", text: "second" }, { role: "assistant", text: "two" },
+    ]);
     expect(await a.finalize(c)).toEqual({ continuable: true, reason: null });
     expect(JSON.parse(readFileSync(mapPath(), "utf8"))).toEqual({ [backendSessionKey(ANCHOR, AGENT)]: CID2 });
   });

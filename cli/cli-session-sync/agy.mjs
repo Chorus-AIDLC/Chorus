@@ -9,10 +9,12 @@
 //   2. The agy Chorus plugin's SessionStart hook (public/agy-plugin/scripts/
 //      on-session-start.sh) appends the ROOT conversationId to that file — only when the
 //      file already exists, never for subagents, even when Chorus is unreachable.
-//   3. discover / transcriptSource / finalize read ONLY that file: the LAST listed id
-//      that is an existing root conversation in the brain dir and is not claimed in the
-//      session map under another key (daemon wakes) is bound (`/new` in the TUI can add
-//      several roots in one launch; all are ours, the latest is the one to continue).
+//   3. discover / transcriptSource / finalize read ONLY that file: every listed id that
+//      is an existing root conversation in the brain dir and is not claimed in the
+//      session map under another key (daemon wakes) is owned (`/new` in the TUI can add
+//      several roots in one launch). Ownership is resolved BEFORE any transcript read:
+//      at exit every owned conversation is uploaded in launch-file order (de-duplicated)
+//      and the LAST one is bound in the session map (the one to continue).
 //      No file / no valid id → nothing is uploaded and the run is released
 //      `continuable:false, reason:"ownership_unconfirmed"` (the plugin is missing).
 //   The brain dir is never scanned by time window: a concurrent agy in another terminal
@@ -178,11 +180,14 @@ export function createAgyAdapter(deps = {}) {
     }
   }
 
-  /** The LAST launch-file id that is an existing root conversation not claimed under another key. */
-  function ownedConversation(ctx, key) {
+  /**
+   * Every launch-file id that is an existing root conversation not claimed under another
+   * key, in launch-file order, de-duplicated (`/new` adds one per new root conversation).
+   */
+  function ownedConversations(ctx, key) {
     const run = runFor(ctx);
     const ids = readAgyLaunchIds(run.launchFile, read);
-    if (!ids || ids.length === 0) return null;
+    if (!ids || ids.length === 0) return [];
     let claimed;
     try {
       claimed = new Set(Object.entries(sessionMap.entries(mapDepsFor(ctx)) ?? {}).filter(([k]) => k !== key).map(([, v]) => v));
@@ -190,28 +195,34 @@ export function createAgyAdapter(deps = {}) {
       claimed = new Set();
     }
     const dir = dirFor(ctx);
-    for (let i = ids.length - 1; i >= 0; i--) {
-      const id = ids[i];
+    const out = [];
+    for (const id of new Set(ids)) {
       if (claimed.has(id)) continue;
-      if (isAgyRootConversation(id, { dir, read })) return id;
+      if (isAgyRootConversation(id, { dir, read })) out.push(id);
     }
-    return null;
+    return out;
   }
 
-  /** (Re)bind to the owned conversation; returns its id or null. Writes the map on change. */
-  function bind(ctx) {
+  /**
+   * (Re)bind to the LATEST owned conversation (the one to resume); writes the map on
+   * change. Returns every owned id in launch-file order (last = bound), or [] when none.
+   */
+  function bindAll(ctx) {
     const run = runFor(ctx);
     const key = keyFor(ctx);
-    if (!key) return null;
-    const id = ownedConversation(ctx, key);
-    if (!id) return run.bound?.id ?? null;
+    if (!key) return [];
+    const ids = ownedConversations(ctx, key);
+    if (ids.length === 0) return run.bound ? [run.bound.id] : [];
+    const id = ids[ids.length - 1];
     if (run.bound?.id !== id) {
       run.bound = { id, key };
       sessionMap.set(key, id, mapDepsFor(ctx));
       ctx.logger.info("[sync] agy: bound this launch's conversation to the Chorus session map");
     }
-    return id;
+    return ids;
   }
+  /** The bound (latest owned) conversation id, or null. */
+  const bind = (ctx) => bindAll(ctx).at(-1) ?? null;
 
   return {
     id: "agy",
@@ -243,18 +254,20 @@ export function createAgyAdapter(deps = {}) {
         async next() {
           if (done) return [];
           done = true;
-          // The latest owned conversation at exit (a `/new` may have added one).
-          const id = bind(ctx);
-          if (!id) return [];
-          const raw = readAgyTranscriptRaw(id, { dir: dirFor(ctx), read });
-          if (raw == null) {
-            ctx.logger.warn("[sync] agy: conversation transcript not found at exit");
-            return [];
-          }
+          // Every conversation this launch owns at exit, in launch-file order (`/new`
+          // may have added roots); the map already points at the last one.
+          const ids = bindAll(ctx);
           const out = [];
-          for (const entry of parseAgyTranscriptJsonl(raw, { includeUser: true, logger: ctx.logger })) {
-            const msg = extractTranscriptText(entry);
-            if (msg) out.push(msg);
+          for (const id of ids) {
+            const raw = readAgyTranscriptRaw(id, { dir: dirFor(ctx), read });
+            if (raw == null) {
+              ctx.logger.warn("[sync] agy: conversation transcript not found at exit");
+              continue;
+            }
+            for (const entry of parseAgyTranscriptJsonl(raw, { includeUser: true, logger: ctx.logger })) {
+              const msg = extractTranscriptText(entry);
+              if (msg) out.push(msg);
+            }
           }
           return out;
         },

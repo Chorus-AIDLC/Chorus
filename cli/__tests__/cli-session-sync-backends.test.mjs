@@ -20,6 +20,7 @@ import {
 } from "../cli-session-sync/codex.mjs";
 import { createKiroAdapter, inspectKiroArgs, scanKiroSessions } from "../cli-session-sync/kiro.mjs";
 import { AGY_LAUNCH_FILE_ENV, createAgyAdapter } from "../cli-session-sync/agy.mjs";
+import { agySessionMap } from "../agy-session-map.mjs";
 import { backendSessionKey } from "../backend-session-identity.mjs";
 import { CODEX_FAMILY } from "../codex-family.mjs";
 import { familySessionMap } from "../codex-session-map.mjs";
@@ -389,6 +390,107 @@ describe("agy launcher end-to-end (launch-file ownership)", () => {
     expect(server.of("release")[0].body).toMatchObject({ continuable: false });
     expect(server.of("release")[0].body.reason).toMatch(/ownership_unconfirmed/);
     expect(existsSync(mapPath)).toBe(false);
+  });
+});
+
+// ─── agy through the real CliSessionSync (fake client + timers) ─────────────
+
+describe("agy CliSessionSync: ownership resolved before any transcript read/upload", () => {
+  const A = "aaaa0001-6cd2-442f-96e4-4e9364351f55";
+  const B = "bbbb0002-6cd2-442f-96e4-4e9364351f55";
+  const C = "cccc0003-6cd2-442f-96e4-4e9364351f55"; // concurrent terminal, never in the launch file
+  const SUB = "dddd0004-6cd2-442f-96e4-4e9364351f55"; // a sub-agent conversation
+  const home = () => join(tmp, "home");
+  const brain = () => join(home(), ".gemini", "antigravity-cli", "brain");
+  const writeConv = (id, user, reply, { root = true } = {}) => {
+    const at = new Date().toISOString();
+    writeJsonl(join(brain(), id, ".system_generated", "logs", "transcript_full.jsonl"), [
+      root
+        ? { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at, content: `<USER_REQUEST>\n${user}\n</USER_REQUEST>` }
+        : { step_index: 0, source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", status: "DONE", created_at: at, content: user },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at, model: "m", content: reply },
+    ]);
+  };
+  // Timers: intervals are captured but never fire (only the exit flush drives the pump).
+  const fakeTimers = () => ({ setTimeout, clearTimeout, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn() });
+
+  /** register → (child runs: `during(launchFile)`) → finish, like the launcher does. */
+  const runSync = async (during) => {
+    const mapPath = join(tmp, "chorus", "agy-sessions.json");
+    const mapDeps = { path: mapPath };
+    const sessionMap = {
+      entries: vi.fn((d) => agySessionMap.entries({ ...d, ...mapDeps })),
+      set: vi.fn((k, v, d) => agySessionMap.set(k, v, { ...d, ...mapDeps })),
+      remove: vi.fn((k, v, d) => agySessionMap.remove(k, v, { ...d, ...mapDeps })),
+    };
+    const reads = [];
+    const read = vi.fn((p) => { reads.push(p); return readFileSync(p, "utf8"); });
+    const fsSpy = { readdir: vi.fn(), readdirSync: vi.fn() };
+    const adapter = normalizeAdapter(createAgyAdapter({ sessionMap, read, launchDir: join(tmp, "chorus", "run"), fs: fsSpy }));
+    const server = fakeServer();
+    const childEnv = { HOME: home() };
+    const sync = new CliSessionSync({
+      agent: { url: "https://c.example", apiKey: SECRET, agentUuid: AGENT_UUID }, agentType: "agy", cwd: join(tmp, "work"), childEnv,
+      platform: "linux", fetchImpl: server.fetchImpl, logger: memLogger(), adapter, stderr: { write() {} },
+      timers: fakeTimers(), pollIntervalMs: 10, heartbeatIntervalMs: 60_000, flushBudgetMs: 800, requestTimeoutMs: 2_000,
+    });
+    expect((await sync.register([])).active).toBe(true);
+    const launchFile = childEnv[AGY_LAUNCH_FILE_ENV];
+    expect(launchFile).toMatch(/agy-launch-[0-9a-f]+\.ids$/);
+    sync.started();
+    await during(launchFile);
+    const res = await sync.finish();
+    const uploaded = server.of("transcript").flatMap((t) => t.body.messages);
+    return { res, server, uploaded, sessionMap, reads, fsSpy, launchFile, mapPath };
+  };
+
+  it("the agy adapter has no directory-scan code (never lists the brain dir)", () => {
+    const src = readFileSync(new URL("../cli-session-sync/agy.mjs", import.meta.url), "utf8");
+    expect(src).not.toMatch(/readdir|opendir|glob/i);
+    const lib = readFileSync(new URL("../agy-transcript.mjs", import.meta.url), "utf8");
+    expect(lib).not.toMatch(/readdir|opendir/);
+  });
+
+  it.each([
+    ["missing", (lf) => rmSync(lf, { force: true })],
+    ["empty", () => {}],
+    ["invalid", (lf) => writeFileSync(lf, `not-a-uuid\n../../etc/passwd\n${SUB}\n99999999-0000-4000-8000-00000000dead\n`)],
+  ])("%s launch record → 0 messages uploaded, session map never written, brain dir never listed", async (_label, mutate) => {
+    const { res, server, uploaded, sessionMap, reads, fsSpy } = await runSync(async (lf) => {
+      writeConv(C, "CHARLIE-3", "charlie reply"); // a concurrent root, created during this launch
+      writeConv(SUB, "sub system", "sub reply", { root: false });
+      mutate(lf);
+    });
+    expect(uploaded).toHaveLength(0); // (a)
+    expect(server.of("transcript")).toHaveLength(0);
+    expect(sessionMap.set).not.toHaveBeenCalled(); // (b)
+    expect(fsSpy.readdir).not.toHaveBeenCalled(); // (c) (and no scan code exists — see above)
+    expect(fsSpy.readdirSync).not.toHaveBeenCalled();
+    expect(reads.some((p) => p.includes(C))).toBe(false); // the unlisted conversation is never even read
+    expect(reads.some((p) => p === brain())).toBe(false);
+    expect(server.of("release")[0].body.continuable).toBe(false);
+    expect(server.of("release")[0].body.reason).toMatch(/ownership_unconfirmed/);
+    expect(res.continuable).toBe(false);
+  });
+
+  it("/new: every launch-owned root is uploaded in launch-file order (de-duplicated); map → the LAST; a concurrent root is never uploaded", async () => {
+    const { res, uploaded, sessionMap, launchFile, mapPath, reads } = await runSync(async (lf) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`); // root SessionStart of the first conversation
+      writeConv(C, "CHARLIE-3", "charlie reply"); // another terminal, same moment, never recorded
+      writeConv(B, "BRAVO-2", "bravo reply"); // `/new` in the TUI
+      appendFileSync(lf, `${B}\n${A}\n`); // B recorded; a repeated A is de-duplicated
+    });
+    expect(uploaded).toEqual([
+      { role: "user", text: "ALPHA-1" }, { role: "assistant", text: "alpha reply" },
+      { role: "user", text: "BRAVO-2" }, { role: "assistant", text: "bravo reply" },
+    ]);
+    expect(JSON.stringify(uploaded)).not.toContain("CHARLIE-3");
+    expect(reads.some((p) => p.includes(C))).toBe(false);
+    expect(sessionMap.set.mock.calls.at(-1).slice(0, 2)).toEqual([KEY, B]);
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))).toEqual({ [KEY]: B });
+    expect(res.continuable).toBe(true);
+    expect(existsSync(launchFile)).toBe(false);
   });
 });
 

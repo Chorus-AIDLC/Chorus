@@ -303,6 +303,20 @@ check "launch file: root SessionStart appends its conversationId" [ "$(cat "$LF"
 check "launch file: root SessionStart still emits one JSON object" is_one_json "$WORK/lf1.json"
 run_hook on-session-start.sh "$SUB_START" CHORUS_AGY_LAUNCH_FILE="$LF" >"$WORK/lf2.json"
 check "launch file: sub SessionStart does not append" [ "$(wc -l <"$LF" | tr -d ' ')" = "1" ]
+# Subagent SessionStart with a launch file set behaves exactly as without one
+# (fresh state dirs, same spawn): same sub-agent context, session joined, no append.
+for V in plain lf; do
+  SST="$WORK/state-sub-$V"
+  if [ "$V" = lf ]; then XENV="CHORUS_AGY_LAUNCH_FILE=$LF"; else XENV="CHORUS_AGY_LAUNCH_FILE="; fi
+  run_hook on-post-tool.sh "$SPAWN_POST" PLUGIN_DATA="$SST" "$XENV" >/dev/null
+  run_hook on-session-start.sh "$SUB_START" PLUGIN_DATA="$SST" "$XENV" >"$WORK/sub-$V.json"
+done
+SL=$(sysmsg "$WORK/sub-lf.json")
+check "launch file: sub SessionStart still injects its sub-agent session context" sh -c 'case "$1" in *"Your Chorus session UUID is: '"$SUB_SESSION"'"*) exit 0;; esac; exit 1' _ "$SL"
+check "launch file: sub SessionStart still does NOT inject the full checkin" sh -c 'case "$1" in *"## Checkin"*) exit 1;; esac; exit 0' _ "$SL"
+check "launch file: sub SessionStart output identical to no launch file" sh -c '[ -n "$1" ] && [ "$(jq -c . "$2")" = "$(jq -c . "$3")" ]' _ "$SL" "$WORK/sub-lf.json" "$WORK/sub-plain.json"
+check "launch file: sub SessionStart joins the spawned sub session" [ "$(cat "$WORK/state-sub-lf/subs/40f1b7bb-2211-40de-a5d5-25ea1783fe7c/session" 2>/dev/null)" = "$SUB_SESSION" ]
+check "launch file: sub SessionStart (fresh) still does not append" [ "$(cat "$LF")" = "0b0b0b0b-1111-4222-8333-444444444444" ]
 MISSING="$LAUNCH_DIR/agy-launch-missing.ids"
 run_hook on-session-start.sh "$WORK/launch-main.json" CHORUS_AGY_LAUNCH_FILE="$MISSING" >"$WORK/lf3.json"
 check "launch file: a missing file is never created" [ ! -e "$MISSING" ]
