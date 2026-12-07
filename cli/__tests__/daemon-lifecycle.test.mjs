@@ -4,6 +4,7 @@
 // liveness probe (fix-daemon-stale-pid-identity): pidfile JSON round-trip,
 // queryProcessIdentity platform branches, and the probe decision table incl.
 // the query-failure split. All IO injected.
+import { EventEmitter } from "node:events";
 import { describe, it, expect } from "vitest";
 import {
   startBackground,
@@ -36,7 +37,9 @@ function fakeIO({
   const spawnCalls = [];
   const spawnSyncCalls = [];
   const kills = [];
+  const closedFds = [];
   return {
+    _closedFds: closedFds,
     _files: files,
     _spawnCalls: spawnCalls,
     _spawnSyncCalls: spawnSyncCalls,
@@ -50,9 +53,16 @@ function fakeIO({
     unlinkSync: (p) => { delete files[p]; },
     mkdirSync: () => {},
     openSync: () => 7, // fake fd
+    closeSync: (fd) => { closedFds.push(fd); },
     spawn: (cmd, args, opts) => {
       spawnCalls.push({ cmd, args, opts });
-      return { pid: spawnPid, unref: () => {} };
+      if (spawnPid === null) {
+        // Real failed spawn (bad cwd, EAGAIN): no pid, 'error' arrives async.
+        const failed = new EventEmitter();
+        failed.unref = () => {};
+        return failed;
+      }
+      return { pid: spawnPid, unref: () => {}, on: () => {} };
     },
     spawnSync: (cmd, args, opts) => {
       spawnSyncCalls.push({ cmd, args, opts });
@@ -285,6 +295,24 @@ describe("startBackground", () => {
     expect(opts.windowsHide).toBe(true);
     expect(opts.stdio[0]).toBe("ignore");
     expect(opts.shell).toBeUndefined(); // never shell:true
+  });
+
+  it("closes the parent's log fd once the child has been spawned", () => {
+    const io = fakeIO({ files: {}, spawnPid: 999 });
+    startBackground({ nodePath: "node", args: ["/x/chorus.mjs", "daemon"] }, io);
+    expect(io._closedFds).toEqual([7]);
+  });
+
+  it("closes the log fd and writes no pidfile when the spawn fails", () => {
+    const io = fakeIO({ files: {}, spawnPid: null });
+    let child;
+    const realSpawn = io.spawn;
+    io.spawn = (...a) => (child = realSpawn(...a));
+    expect(() => startBackground({ nodePath: "node", args: [] }, io)).toThrow(/failed to spawn/);
+    expect(io._closedFds).toEqual([7]);
+    expect(io._files[PID]).toBeUndefined();
+    // The async 'error' must have a listener or Node throws it as uncaught.
+    expect(() => child.emit("error", new Error("spawn node ENOENT"))).not.toThrow();
   });
 
   it("degrades to a record without startedAt when the post-spawn query fails", () => {
