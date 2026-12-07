@@ -17,6 +17,11 @@
 //      and the LAST one is bound in the session map (the one to continue).
 //      No file / no valid id → nothing is uploaded and the run is released
 //      `continuable:false, reason:"ownership_unconfirmed"` (the plugin is missing).
+//      Each recheck is authoritative — a binding an earlier poll made is withdrawn (map
+//      entry conditionally removed) when the exit-time check no longer confirms it.
+//   4. finalize returns the FINAL owned id as `backendSessionId` (null when ownership
+//      failed); the core sends it in the release body so the server's informational id
+//      (copy-resume in the UI) follows `/new` instead of keeping the first poll's id.
 //   The brain dir is never scanned by time window: a concurrent agy in another terminal
 //   writes the same kind of root conversation and must never be uploaded as ours.
 //   The map entry is written under the key AgySpawner looks up
@@ -206,13 +211,28 @@ export function createAgyAdapter(deps = {}) {
   /**
    * (Re)bind to the LATEST owned conversation (the one to resume); writes the map on
    * change. Returns every owned id in launch-file order (last = bound), or [] when none.
+   * Every recheck is AUTHORITATIVE: when it yields no owned id (launch file removed /
+   * emptied / invalidated after an earlier poll bound one) the cached binding is never
+   * used — it is withdrawn, and this run's provisional map entry is removed iff the map
+   * still points at it (conditional remove: a concurrent writer's value is kept).
    */
   function bindAll(ctx) {
     const run = runFor(ctx);
     const key = keyFor(ctx);
     if (!key) return [];
     const ids = ownedConversations(ctx, key);
-    if (ids.length === 0) return run.bound ? [run.bound.id] : [];
+    if (ids.length === 0) {
+      if (run.bound) {
+        try {
+          sessionMap.remove(run.bound.key, run.bound.id, mapDepsFor(ctx));
+        } catch (err) {
+          ctx.logger.warn(`[sync] agy: could not withdraw the provisional session-map entry: ${err?.message ?? err}`);
+        }
+        ctx.logger.warn("[sync] agy: this launch's conversation is no longer confirmed by the launch file; binding withdrawn");
+        run.bound = null;
+      }
+      return [];
+    }
     const id = ids[ids.length - 1];
     if (run.bound?.id !== id) {
       run.bound = { id, key };
@@ -281,10 +301,12 @@ export function createAgyAdapter(deps = {}) {
         const id = keyFor(ctx) ? bind(ctx) : null;
         if (!id) {
           ctx.logger.warn(`[sync] agy: this launch's conversation could not be confirmed; nothing uploaded, not continuable — ${PLUGIN_HINT}`);
-          return { continuable: false, reason: "ownership_unconfirmed" };
+          // Final ownership is authoritative: clear any id an earlier poll reported.
+          return { continuable: false, reason: "ownership_unconfirmed", backendSessionId: null };
         }
         sessionMap.set(run.bound.key, id, mapDepsFor(ctx)); // idempotent re-assert
-        return { continuable: true, reason: null };
+        // The LAST owned conversation (after `/new`) replaces whatever the first poll reported.
+        return { continuable: true, reason: null, backendSessionId: id };
       } finally {
         if (run.launchFile) {
           try {

@@ -54,8 +54,13 @@
  * @property {(args: string[], ctx: SyncContext) => { args: string[], backendSessionId: string|null, continuable?: boolean }} prepareArgs
  * @property {(ctx: SyncContext) => Promise<string|null>} [discoverSessionId]
  * @property {(ctx: SyncContext) => TranscriptSource|null} [transcriptSource]
- * @property {(ctx: SyncContext) => Promise<{ continuable: boolean, reason?: string|null }>} [finalize]
+ * @property {(ctx: SyncContext) => Promise<{ continuable: boolean, reason?: string|null, backendSessionId?: string|null }>} [finalize]
  *   Exit-time verdict (e.g. Claude: no transcript was written → nothing to continue).
+ *   Optional `backendSessionId` = the adapter's AUTHORITATIVE final backend id (agy: the
+ *   last launch-owned conversation after `/new`, or null when ownership failed). When
+ *   present and different from `ctx.backendSessionId` (or never reported), the core sends
+ *   it in the release body — a string replaces the server's id, null clears it. Omit it
+ *   (undefined) to leave the heartbeat-reported id untouched (claude/codex/kiro/pi/…).
  */
 
 /** @returns {ArgInspection} */

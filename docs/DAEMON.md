@@ -68,10 +68,16 @@ chorus agents run --name work --type codex -- resume # override the backend, the
   agy` therefore never guesses from the brain dir: it creates a private per-launch
   file (`~/.chorus/run/agy-launch-*.ids`, 0600) and passes its path to agy as
   `CHORUS_AGY_LAUNCH_FILE`; the plugin's root `SessionStart` hook appends the
-  conversation id to it (even when Chorus is unreachable). Only that conversation —
-  the last one recorded, since `/new` can add more — is uploaded and mapped for the
-  daemon to resume. Without the plugin nothing is uploaded and the run is released
-  not continuable (`ownership_unconfirmed`); install it with
+  conversation id to it (even when Chorus is unreachable). Only conversations
+  recorded there are uploaded (all of them, in order, since `/new` can add more);
+  the last one is mapped for the daemon to resume and sent as `backendSessionId` in
+  the release body (`POST /api/daemon-sessions/cli/:sessionUuid/release`), which
+  overwrites the id the first heartbeat reported, so **Copy session ID** shows the
+  conversation the daemon continues. The exit-time check is authoritative: if the
+  launch file no longer confirms a conversation, nothing is uploaded, the map entry an
+  earlier poll wrote is withdrawn, and the release clears the id
+  (`backendSessionId: null`). Without the plugin nothing is uploaded and the run is
+  released not continuable (`ownership_unconfirmed`); install it with
   `chorus agents add --agents agy`.
 
 See `chorus agents run --help`.

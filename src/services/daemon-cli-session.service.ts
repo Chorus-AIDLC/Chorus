@@ -346,11 +346,17 @@ async function recordBackendSessionId(sessionUuid: string, backendSessionId: str
  * (conditional on the holder, so a stale run cannot release a newer one → 409), stores
  * `continuable:false` when reported, ends the CLI turn and immediately drains queued turns
  * to the origin daemon (D4 trigger 1). No pending turns → nothing is woken.
+ *
+ * Optional `backendSessionId` is the CLI's AUTHORITATIVE final backend identity (e.g. agy
+ * after `/new`, or null when the exit-time ownership check failed). Unlike the write-once
+ * heartbeat report it OVERWRITES the session's id (null clears it) and the running CLI
+ * turn's — fenced in the same holder-conditional update, so only the current lease holder
+ * can change it. Omitted (undefined) → the stored id is left untouched.
  */
 export async function releaseCliSession(
   auth: AgentAuth,
   sessionUuid: string,
-  input: { leaseHolder: string; continuable: boolean; reason?: string | null },
+  input: { leaseHolder: string; continuable: boolean; reason?: string | null; backendSessionId?: string | null },
 ): Promise<ReleaseCliSessionResult> {
   const now = new Date();
   const released = await prisma.daemonSession.updateMany({
@@ -362,12 +368,20 @@ export async function releaseCliSession(
       cliLeaseHolder: null,
       cliLeaseExpiresAt: null,
       ...(input.continuable === false ? { continuable: false } : {}),
+      ...(input.backendSessionId !== undefined ? { backendSessionId: input.backendSessionId } : {}),
     },
   });
   if (released.count === 0) {
     const session = await findOwnSession(auth, sessionUuid);
     if (!session) throw new CliSessionNotFoundError();
     throw new CliLeaseConflictError();
+  }
+  if (input.backendSessionId !== undefined) {
+    // This run's CLI turn (still running until endCliTurn below) follows the final id.
+    await prisma.daemonSessionTurn.updateMany({
+      where: { sessionUuid, trigger: CLI_SESSION_TRIGGER, status: "running" },
+      data: { backendSessionId: input.backendSessionId },
+    });
   }
   if (input.reason) {
     cliLogger.info({ sessionUuid, reason: input.reason }, "CLI session released");

@@ -411,8 +411,12 @@ describe("agy CliSessionSync: ownership resolved before any transcript read/uplo
       { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at, model: "m", content: reply },
     ]);
   };
-  // Timers: intervals are captured but never fire (only the exit flush drives the pump).
-  const fakeTimers = () => ({ setTimeout, clearTimeout, setInterval: vi.fn(() => ({ unref() {} })), clearInterval: vi.fn() });
+  // Timers: intervals are captured but never fire on their own (only the exit flush and
+  // an explicit `poll()` from the test drive the pump).
+  const fakeTimers = () => {
+    const intervals = [];
+    return { intervals, setTimeout, clearTimeout, setInterval: vi.fn((fn) => { intervals.push(fn); return { unref() {} }; }), clearInterval: vi.fn() };
+  };
 
   /** register → (child runs: `during(launchFile)`) → finish, like the launcher does. */
   const runSync = async (during) => {
@@ -429,16 +433,22 @@ describe("agy CliSessionSync: ownership resolved before any transcript read/uplo
     const adapter = normalizeAdapter(createAgyAdapter({ sessionMap, read, launchDir: join(tmp, "chorus", "run"), fs: fsSpy }));
     const server = fakeServer();
     const childEnv = { HOME: home() };
+    const timers = fakeTimers();
     const sync = new CliSessionSync({
       agent: { url: "https://c.example", apiKey: SECRET, agentUuid: AGENT_UUID }, agentType: "agy", cwd: join(tmp, "work"), childEnv,
       platform: "linux", fetchImpl: server.fetchImpl, logger: memLogger(), adapter, stderr: { write() {} },
-      timers: fakeTimers(), pollIntervalMs: 10, heartbeatIntervalMs: 60_000, flushBudgetMs: 800, requestTimeoutMs: 2_000,
+      timers, pollIntervalMs: 10, heartbeatIntervalMs: 60_000, flushBudgetMs: 800, requestTimeoutMs: 2_000,
     });
     expect((await sync.register([])).active).toBe(true);
     const launchFile = childEnv[AGY_LAUNCH_FILE_ENV];
     expect(launchFile).toMatch(/agy-launch-[0-9a-f]+\.ids$/);
     sync.started();
-    await during(launchFile);
+    // One poll-interval tick while the child runs (started() registers heartbeat, then poll).
+    const poll = async () => {
+      timers.intervals[1]();
+      await new Promise((r) => setTimeout(r, 30));
+    };
+    await during(launchFile, { poll, mapPath });
     const res = await sync.finish();
     const uploaded = server.of("transcript").flatMap((t) => t.body.messages);
     return { res, server, uploaded, sessionMap, reads, fsSpy, launchFile, mapPath };
@@ -491,6 +501,66 @@ describe("agy CliSessionSync: ownership resolved before any transcript read/uplo
     expect(JSON.parse(readFileSync(mapPath, "utf8"))).toEqual({ [KEY]: B });
     expect(res.continuable).toBe(true);
     expect(existsSync(launchFile)).toBe(false);
+  });
+
+  it("B1-stale-ownership: a poll bound A, then the launch record is invalidated before exit → 0 uploaded, provisional map entry withdrawn, release clears the id", async () => {
+    const { res, server, uploaded, sessionMap, mapPath } = await runSync(async (lf, { poll, mapPath: mp }) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`);
+      await poll(); // discovery binds A and the heartbeat reports it
+      expect(JSON.parse(readFileSync(mp, "utf8"))).toEqual({ [KEY]: A });
+      writeFileSync(lf, "not-a-uuid\n"); // the record no longer confirms A at exit
+    });
+    expect(server.of("heartbeat").map((h) => h.body.backendSessionId).filter(Boolean)).toEqual([A]);
+    expect(uploaded).toHaveLength(0);
+    expect(server.of("transcript")).toHaveLength(0);
+    expect(sessionMap.remove).toHaveBeenCalledWith(KEY, A, expect.anything());
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))[KEY]).toBeUndefined();
+    expect(sessionMap.set.mock.calls.filter((c) => c[1] === A)).toHaveLength(1); // never re-asserted at exit
+    const rel = server.of("release")[0].body;
+    expect(rel.continuable).toBe(false);
+    expect(rel.reason).toMatch(/ownership_unconfirmed/);
+    expect(rel).toHaveProperty("backendSessionId", null);
+    expect(res.continuable).toBe(false);
+  });
+
+  it("B1-stale-ownership: withdrawal keeps a map value another writer set meanwhile", async () => {
+    const { mapPath } = await runSync(async (lf, { poll, mapPath: mp }) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`);
+      await poll();
+      agySessionMap.set(KEY, B, { path: mp }); // a concurrent writer repointed the key
+      rmSync(lf, { force: true });
+    });
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))[KEY]).toBe(B);
+  });
+
+  it("B1-stale-copy-resume-id: a poll bound A (heartbeat A), then /new adds B → A-then-B uploaded, map = B, release body backendSessionId = B", async () => {
+    const { res, server, uploaded, mapPath } = await runSync(async (lf, { poll }) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`);
+      await poll();
+      writeConv(B, "BRAVO-2", "bravo reply"); // `/new`
+      appendFileSync(lf, `${B}\n`);
+    });
+    expect(server.of("heartbeat").map((h) => h.body.backendSessionId).filter(Boolean)).toEqual([A]);
+    expect(uploaded).toEqual([
+      { role: "user", text: "ALPHA-1" }, { role: "assistant", text: "alpha reply" },
+      { role: "user", text: "BRAVO-2" }, { role: "assistant", text: "bravo reply" },
+    ]);
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))).toEqual({ [KEY]: B });
+    const rel = server.of("release")[0].body;
+    expect(rel).toMatchObject({ continuable: true, backendSessionId: B });
+    expect(res.continuable).toBe(true);
+  });
+
+  it("an unchanged final id that the heartbeat already reported is not re-sent on release", async () => {
+    const { server } = await runSync(async (lf, { poll }) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`);
+      await poll();
+    });
+    expect(server.of("release")[0].body).not.toHaveProperty("backendSessionId");
   });
 });
 

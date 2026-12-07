@@ -221,6 +221,62 @@ describe("releaseCliSession", () => {
   });
 });
 
+describe("releaseCliSession — authoritative final backendSessionId", () => {
+  const holderWhere = { uuid: "s", companyUuid: "company-1", agentUuid: "agent-1", cliLeaseHolder: "h" };
+  const runningCliTurn = { sessionUuid: "s", trigger: "cli_session", status: "running" };
+  beforeEach(() => {
+    mockPrisma.daemonSessionTurn.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.daemonSession.findFirst.mockResolvedValue({ uuid: "s", originConnectionUuid: "c", continuable: true, cliLeaseHolder: null });
+  });
+
+  it("a string overwrites the session's id (in the holder-fenced update) and the running CLI turn's", async () => {
+    mockPrisma.daemonSession.updateMany.mockResolvedValueOnce({ count: 1 });
+    await releaseCliSession(auth, "s", { leaseHolder: "h", continuable: true, backendSessionId: "conv-B" });
+    expect(mockPrisma.daemonSession.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.daemonSession.updateMany).toHaveBeenCalledWith({
+      where: holderWhere, data: { cliLeaseHolder: null, cliLeaseExpiresAt: null, backendSessionId: "conv-B" },
+    });
+    expect(mockPrisma.daemonSessionTurn.updateMany).toHaveBeenCalledWith({ where: runningCliTurn, data: { backendSessionId: "conv-B" } });
+    // The turn is re-identified BEFORE it is ended (endCliTurn matches status running).
+    expect(mockPrisma.daemonSessionTurn.updateMany.mock.invocationCallOrder[0]).toBeLessThan(session.endCliTurn.mock.invocationCallOrder[0]);
+  });
+
+  it("null clears the id on the session and the running CLI turn", async () => {
+    mockPrisma.daemonSession.updateMany.mockResolvedValueOnce({ count: 1 });
+    await releaseCliSession(auth, "s", { leaseHolder: "h", continuable: false, backendSessionId: null });
+    expect(mockPrisma.daemonSession.updateMany.mock.calls[0][0].data).toEqual({
+      cliLeaseHolder: null, cliLeaseExpiresAt: null, continuable: false, backendSessionId: null,
+    });
+    expect(mockPrisma.daemonSessionTurn.updateMany).toHaveBeenCalledWith({ where: runningCliTurn, data: { backendSessionId: null } });
+  });
+
+  it("omitted leaves the stored id untouched", async () => {
+    mockPrisma.daemonSession.updateMany.mockResolvedValueOnce({ count: 1 });
+    await releaseCliSession(auth, "s", { leaseHolder: "h", continuable: true });
+    expect(mockPrisma.daemonSession.updateMany.mock.calls[0][0].data).not.toHaveProperty("backendSessionId");
+    expect(mockPrisma.daemonSessionTurn.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("a non-holder release cannot overwrite (409, no turn write)", async () => {
+    mockPrisma.daemonSession.updateMany.mockResolvedValueOnce({ count: 0 });
+    mockPrisma.daemonSession.findFirst.mockResolvedValueOnce({ uuid: "s" });
+    await expect(releaseCliSession(auth, "s", { leaseHolder: "stale", continuable: true, backendSessionId: "conv-X" }))
+      .rejects.toBeInstanceOf(CliLeaseConflictError);
+    // The only session write is fenced on the (stale) holder, so it matched nothing.
+    expect(mockPrisma.daemonSession.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.daemonSession.updateMany.mock.calls[0][0].where).toMatchObject({ cliLeaseHolder: "stale" });
+    expect(mockPrisma.daemonSessionTurn.updateMany).not.toHaveBeenCalled();
+    expect(session.endCliTurn).not.toHaveBeenCalled();
+  });
+
+  it("heartbeat stays write-once (only binds a null id)", async () => {
+    mockPrisma.daemonSession.updateMany.mockResolvedValue({ count: 1 });
+    await heartbeatCliSession(auth, "s", { leaseHolder: "h", backendSessionId: "conv-B" });
+    expect(mockPrisma.daemonSession.updateMany.mock.calls[1][0].where).toEqual({ uuid: "s", backendSessionId: null });
+    expect(mockPrisma.daemonSessionTurn.updateMany.mock.calls[0][0].where).toMatchObject({ backendSessionId: null });
+  });
+});
+
 describe("bindUnboundCliSessionsForConnection (D5)", () => {
   it("binds unbound sessions of the agent+host the connection serves, conditionally, then drains", async () => {
     mockPrisma.daemonConnection.findFirst.mockResolvedValueOnce({ agentUuid: "agent-1", host: "box" });

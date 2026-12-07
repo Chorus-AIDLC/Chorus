@@ -187,7 +187,7 @@ describe("agy session-sync adapter", () => {
     expect(await src.next()).toEqual([{ role: "user", text: "hi agy" }, { role: "assistant", text: "hello" }]);
     expect(await src.next()).toEqual([]);
     const launchFile = c.env[AGY_LAUNCH_FILE_ENV];
-    expect(await a.finalize(c)).toEqual({ continuable: true, reason: null });
+    expect(await a.finalize(c)).toEqual({ continuable: true, reason: null, backendSessionId: CID });
     expect(existsSync(launchFile)).toBe(false); // deleted in finalize
 
     // Daemon side: the same key resumes the conversation with --conversation.
@@ -218,7 +218,7 @@ describe("agy session-sync adapter", () => {
     a.prepareArgs([], c);
     expect(await a.discoverSessionId(c)).toBeNull();
     expect(a.transcriptSource(c)).toBeNull();
-    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed", backendSessionId: null });
     expect(existsSync(mapPath())).toBe(false);
   });
 
@@ -230,7 +230,7 @@ describe("agy session-sync adapter", () => {
     rmSync(c.env[AGY_LAUNCH_FILE_ENV]);
     expect(await a.discoverSessionId(c)).toBeNull();
     expect(a.transcriptSource(c)).toBeNull();
-    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed", backendSessionId: null });
     expect(c.logger.lines.join("\n")).toMatch(/chorus agents add --agents agy/);
     expect(existsSync(mapPath())).toBe(false);
   });
@@ -240,7 +240,7 @@ describe("agy session-sync adapter", () => {
     const c = ctx();
     expect(a.prepareArgs([], c).continuable).toBe(false);
     expect(c.env[AGY_LAUNCH_FILE_ENV]).toBeUndefined();
-    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed", backendSessionId: null });
   });
 
   it("an empty / invalid launch file → ownership_unconfirmed", async () => {
@@ -250,7 +250,7 @@ describe("agy session-sync adapter", () => {
     a.prepareArgs([], c);
     appendFileSync(c.env[AGY_LAUNCH_FILE_ENV], "garbage\n40f1b7bb-2211-40de-a5d5-25ea1783fe7c\n"); // non-uuid + not a root
     expect(await a.discoverSessionId(c)).toBeNull();
-    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed", backendSessionId: null });
   });
 
   it("several root ids in one launch (/new) → all uploaded in order; the LAST one is bound", async () => {
@@ -267,7 +267,7 @@ describe("agy session-sync adapter", () => {
       { role: "user", text: "first" }, { role: "assistant", text: "one" },
       { role: "user", text: "second" }, { role: "assistant", text: "two" },
     ]);
-    expect(await a.finalize(c)).toEqual({ continuable: true, reason: null });
+    expect(await a.finalize(c)).toEqual({ continuable: true, reason: null, backendSessionId: CID2 });
     expect(JSON.parse(readFileSync(mapPath(), "utf8"))).toEqual({ [backendSessionKey(ANCHOR, AGENT)]: CID2 });
   });
 
@@ -281,7 +281,7 @@ describe("agy session-sync adapter", () => {
     hookRecords(c, CID);
     hookRecords(c, CID2);
     expect(await a.discoverSessionId(c)).toBe(CID);
-    expect(await a.finalize(c)).toEqual({ continuable: true, reason: null });
+    expect(await a.finalize(c)).toEqual({ continuable: true, reason: null, backendSessionId: CID });
     expect(JSON.parse(readFileSync(mapPath(), "utf8"))).toEqual({ "daemon-wake-key": CID2, [backendSessionKey(ANCHOR, AGENT)]: CID });
 
     const only = adapter();
@@ -289,7 +289,7 @@ describe("agy session-sync adapter", () => {
     only.prepareArgs([], c2);
     hookRecords(c2, CID2);
     expect(await only.discoverSessionId(c2)).toBeNull();
-    expect(await only.finalize(c2)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+    expect(await only.finalize(c2)).toEqual({ continuable: false, reason: "ownership_unconfirmed", backendSessionId: null });
   });
 
   it("a user-supplied conversation flag is registered but not continuable (no launch file)", async () => {
