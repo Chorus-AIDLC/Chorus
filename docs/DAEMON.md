@@ -62,6 +62,17 @@ chorus agents run --name work --type codex -- resume # override the backend, the
   the transcript could not be fully uploaded; details go to
   `~/.chorus/logs/cli-session-sync.log` (API key redacted). Other backends are
   registered as not-continuable until their adapters land.
+- **agy session sync needs the agy Chorus plugin.** agy generates its own
+  conversation id and its brain dir records no cwd, so another agy running in a
+  second terminal looks exactly like this launch's conversation. `chorus agents run
+  agy` therefore never guesses from the brain dir: it creates a private per-launch
+  file (`~/.chorus/run/agy-launch-*.ids`, 0600) and passes its path to agy as
+  `CHORUS_AGY_LAUNCH_FILE`; the plugin's root `SessionStart` hook appends the
+  conversation id to it (even when Chorus is unreachable). Only that conversation —
+  the last one recorded, since `/new` can add more — is uploaded and mapped for the
+  daemon to resume. Without the plugin nothing is uploaded and the run is released
+  not continuable (`ownership_unconfirmed`); install it with
+  `chorus agents add --agents agy`.
 
 See `chorus agents run --help`.
 

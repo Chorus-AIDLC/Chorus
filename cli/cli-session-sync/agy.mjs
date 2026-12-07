@@ -1,35 +1,48 @@
 // cli/cli-session-sync/agy.mjs
 // Google Antigravity CLI (`agy`) session-sync adapter (cli-agent-session-sync D3,
 // openspec add-agy-plugin-daemon-backend). agy GENERATES its conversation id, so
-// nothing is injected (self-id contract): the adapter discovers the conversation this
-// interactive run created, writes the agy session map entry under the key AgySpawner
-// looks up (`backendSessionKey(sessionId, agentUuid)`, ~/.chorus/agy-sessions.json), and
-// the next daemon wake resumes it with `agy --conversation <id>`.
+// nothing is injected into argv. Instead the run is bound to THIS launch through a
+// per-launch file (the "launch-file contract"):
+//   1. prepareArgs creates `~/.chorus/run/agy-launch-<random>.ids` (dir 0700, file 0600,
+//      empty) and sets CHORUS_AGY_LAUNCH_FILE in the CHILD env (ctx.env IS the object
+//      the launcher spawns the child with).
+//   2. The agy Chorus plugin's SessionStart hook (public/agy-plugin/scripts/
+//      on-session-start.sh) appends the ROOT conversationId to that file — only when the
+//      file already exists, never for subagents, even when Chorus is unreachable.
+//   3. discover / transcriptSource / finalize read ONLY that file: the LAST listed id
+//      that is an existing root conversation in the brain dir and is not claimed in the
+//      session map under another key (daemon wakes) is bound (`/new` in the TUI can add
+//      several roots in one launch; all are ours, the latest is the one to continue).
+//      No file / no valid id → nothing is uploaded and the run is released
+//      `continuable:false, reason:"ownership_unconfirmed"` (the plugin is missing).
+//   The brain dir is never scanned by time window: a concurrent agy in another terminal
+//   writes the same kind of root conversation and must never be uploaded as ours.
+//   The map entry is written under the key AgySpawner looks up
+//   (`backendSessionKey(sessionId, agentUuid)`, ~/.chorus/agy-sessions.json), so the next
+//   daemon wake resumes it with `agy --conversation <id>`. finalize deletes the file.
 //
 // Store (verified on agy 1.5.25, Linux):
 //   ~/.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/
 //     transcript_full.jsonl (+ transcript.jsonl) — one JSON line per step
 //     (schema: cli/agy-transcript.mjs). A ROOT conversation's first line is a
 //     `source:"USER_EXPLICIT", type:"USER_INPUT"` step; a sub-agent's (invoke_subagent)
-//     first line is a `SYSTEM_SDK` system message — sub-agents are never candidates.
-//   The log carries NO cwd, so discovery cannot scope by directory: it relies on the
-//   created-after-launch cut-off plus the self-id ambiguity rule (two new root
-//   conversations → wait / release not continuable) and skips ids already claimed in the
-//   map (daemon wakes record theirs as soon as `init` arrives).
+//     first line is a `SYSTEM_SDK` system message — sub-agents are never bound.
 // Flags (agy --help): `--conversation/-r/--resume <id>` and `--continue/-c` reuse an
 // EXISTING conversation (registered, not continuable); `--remote-agent` runs remotely
 // (nothing local to resume); `-h/--help`, `--version` and the subcommands are not
 // conversations. `-p/--print` runs persist a conversation like interactive ones.
 // Transcript mode is "on_exit" (the log is read once after the child exits).
 
-import { readdirSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { backendSessionKey } from "../backend-session-identity.mjs";
 import { agyBrainDir, agyTranscriptPaths, parseAgyTranscriptJsonl, readAgyTranscriptRaw } from "../agy-transcript.mjs";
 import { agySessionMap } from "../agy-session-map.mjs";
 import { extractTranscriptText } from "../upload-hooks.mjs";
 import { defaultInspection } from "./contract.mjs";
 import { optionTokens, scanOptions } from "./argv.mjs";
-import { createSelfIdBinding } from "./self-id.mjs";
-import { DISCOVERY_SKEW_MS } from "./codex.mjs";
 
 export const AGY_SUBCOMMANDS = Object.freeze(new Set(["acp", "agent", "agents", "changelog", "conversations", "help", "install",
   "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "usage"]));
@@ -39,6 +52,14 @@ const VALUE_FLAGS = new Set(["--add-dir", "--agent", "--conversation", "-r", "--
 const IDENTITY_FLAGS = new Set(["--conversation", "-r", "--resume", "--continue", "-c"]);
 const REMOTE_FLAGS = new Set(["--remote-agent"]);
 const INFO_FLAGS = new Set(["-h", "--help", "--version", "-version"]);
+const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export const AGY_LAUNCH_FILE_ENV = "CHORUS_AGY_LAUNCH_FILE";
+const PLUGIN_HINT = "install the agy Chorus plugin (`chorus agents add --agents agy`) so its SessionStart hook can record the conversation";
+
+/** Directory holding the per-launch files (private, 0700). */
+export function agyLaunchDir() {
+  return join(homedir(), ".chorus", "run");
+}
 
 /**
  * @param {{ args: string[], userArgs?: string[] }} input
@@ -75,93 +96,156 @@ function firstStep(raw) {
 }
 
 /**
- * Root agy conversations whose first step was created at/after `launchedAt`. Never throws.
- * @param {{ dir: string, launchedAt: number, readdir?: (d: string) => string[], read?: (p: string) => string }} o
- * @returns {Array<{ id: string, createdAt: number }>}
+ * Is `id` an existing ROOT agy conversation (first step USER_EXPLICIT/USER_INPUT)? Never throws.
+ * @param {string} id
+ * @param {{ dir: string, read?: (p: string) => string }} o
  */
-export function scanAgyConversations(o) {
-  const readdir = o.readdir ?? ((d) => readdirSync(d));
+export function isAgyRootConversation(id, o) {
+  if (typeof id !== "string" || !UUID_RE.test(id)) return false;
   const read = o.read ?? ((p) => readFileSync(p, "utf8"));
-  let names;
-  try {
-    names = readdir(o.dir);
-  } catch {
-    return [];
-  }
-  // agy timestamps have one-second resolution: floor the cut-off to the second too.
-  const cutoff = Math.floor((o.launchedAt - DISCOVERY_SKEW_MS) / 1000) * 1000;
-  const out = [];
-  for (const id of names) {
-    if (typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) continue;
+  for (const path of agyTranscriptPaths(id, { dir: o.dir })) {
     let step = null;
-    for (const path of agyTranscriptPaths(id, { dir: o.dir })) {
-      try {
-        step = firstStep(read(path));
-      } catch {
-        continue;
-      }
-      if (step) break;
+    try {
+      step = firstStep(read(path));
+    } catch {
+      continue;
     }
-    if (!step || step.source !== "USER_EXPLICIT" || step.type !== "USER_INPUT") continue; // no turn yet / sub-agent
-    const createdAt = Date.parse(step.created_at ?? "");
-    if (!(createdAt >= cutoff)) continue;
-    out.push({ id, createdAt });
+    if (step) return step.source === "USER_EXPLICIT" && step.type === "USER_INPUT";
   }
-  return out;
+  return false;
+}
+
+/**
+ * Conversation ids listed in a launch file, in order (blank / non-UUID lines dropped). Never throws.
+ * @param {string|null|undefined} path
+ * @param {(p: string) => string} [read]
+ * @returns {string[]|null} null when the file cannot be read
+ */
+export function readAgyLaunchIds(path, read = (p) => readFileSync(p, "utf8")) {
+  if (typeof path !== "string" || !path) return null;
+  let raw;
+  try {
+    raw = read(path);
+  } catch {
+    return null;
+  }
+  return String(raw).split(/\r?\n/).map((l) => l.trim()).filter((l) => UUID_RE.test(l));
 }
 
 /**
  * @param {{ sessionMap?: { entries: Function, set: Function, remove: Function }, mapDeps?: object,
- *   readdir?: (d: string) => string[], read?: (p: string) => string }} [deps]
+ *   read?: (p: string) => string, launchDir?: string,
+ *   fs?: { mkdir?: Function, chmod?: Function, open?: Function, close?: Function, unlink?: Function } }} [deps]
  * @returns {import("./contract.mjs").SessionSyncAdapter}
  */
 export function createAgyAdapter(deps = {}) {
   const sessionMap = deps.sessionMap ?? agySessionMap;
   const read = deps.read ?? ((p) => readFileSync(p, "utf8"));
+  const fs = { mkdir: mkdirSync, chmod: chmodSync, open: openSync, close: closeSync, unlink: unlinkSync, ...(deps.fs ?? {}) };
+  /** @type {WeakMap<object, { launchFile: string|null, bound: { id: string, key: string }|null, warned: boolean }>} */
   const runs = new WeakMap();
   const dirFor = (ctx) => agyBrainDir(ctx.env, ctx.platform);
-
-  const bindingFor = (ctx) => {
-    let binding = runs.get(ctx);
-    if (!binding) {
-      const mapDeps = { logger: ctx.logger, ...(deps.mapDeps ?? {}) };
-      binding = createSelfIdBinding({
-        label: "agy",
-        listCandidates: (c) => scanAgyConversations({ dir: dirFor(c), launchedAt: c.launchedAt, readdir: deps.readdir, read }),
-        map: {
-          entries: () => sessionMap.entries(mapDeps),
-          set: (k, v) => sessionMap.set(k, v, mapDeps),
-          remove: (k, v) => sessionMap.remove(k, v, mapDeps),
-        },
-      });
-      runs.set(ctx, binding);
+  const mapDepsFor = (ctx) => ({ logger: ctx.logger, ...(deps.mapDeps ?? {}) });
+  const keyFor = (ctx) =>
+    typeof ctx.agentUuid === "string" && ctx.agentUuid && typeof ctx.sessionId === "string" && ctx.sessionId
+      ? backendSessionKey(ctx.sessionId, ctx.agentUuid)
+      : null;
+  const runFor = (ctx) => {
+    let run = runs.get(ctx);
+    if (!run) {
+      run = { launchFile: null, bound: null, warned: false };
+      runs.set(ctx, run);
     }
-    return binding;
+    return run;
   };
+
+  /** Create the private, empty per-launch file; null on failure (logged). */
+  function createLaunchFile(ctx) {
+    const dir = deps.launchDir ?? agyLaunchDir();
+    const path = join(dir, `agy-launch-${randomBytes(12).toString("hex")}.ids`);
+    try {
+      fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      try {
+        fs.chmod(dir, 0o700);
+      } catch {
+        /* best-effort (e.g. Windows) */
+      }
+      fs.close(fs.open(path, "wx", 0o600)); // exclusive: never reuse / follow an existing path
+      return path;
+    } catch (err) {
+      ctx.logger.warn(`[sync] agy: could not create the launch file: ${err?.message ?? err}`);
+      return null;
+    }
+  }
+
+  /** The LAST launch-file id that is an existing root conversation not claimed under another key. */
+  function ownedConversation(ctx, key) {
+    const run = runFor(ctx);
+    const ids = readAgyLaunchIds(run.launchFile, read);
+    if (!ids || ids.length === 0) return null;
+    let claimed;
+    try {
+      claimed = new Set(Object.entries(sessionMap.entries(mapDepsFor(ctx)) ?? {}).filter(([k]) => k !== key).map(([, v]) => v));
+    } catch {
+      claimed = new Set();
+    }
+    const dir = dirFor(ctx);
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const id = ids[i];
+      if (claimed.has(id)) continue;
+      if (isAgyRootConversation(id, { dir, read })) return id;
+    }
+    return null;
+  }
+
+  /** (Re)bind to the owned conversation; returns its id or null. Writes the map on change. */
+  function bind(ctx) {
+    const run = runFor(ctx);
+    const key = keyFor(ctx);
+    if (!key) return null;
+    const id = ownedConversation(ctx, key);
+    if (!id) return run.bound?.id ?? null;
+    if (run.bound?.id !== id) {
+      run.bound = { id, key };
+      sessionMap.set(key, id, mapDepsFor(ctx));
+      ctx.logger.info("[sync] agy: bound this launch's conversation to the Chorus session map");
+    }
+    return id;
+  }
 
   return {
     id: "agy",
     inspectArgs: inspectAgyArgs,
 
     prepareArgs(args, ctx) {
-      const canBind = ctx.inspection?.continuable !== false && bindingFor(ctx).keyFor(ctx) !== null;
-      return { args, backendSessionId: null, continuable: canBind };
+      if (ctx.inspection?.continuable === false || keyFor(ctx) === null) {
+        return { args, backendSessionId: null, continuable: false };
+      }
+      const launchFile = createLaunchFile(ctx);
+      runFor(ctx).launchFile = launchFile;
+      if (!launchFile) return { args, backendSessionId: null, continuable: false };
+      ctx.env[AGY_LAUNCH_FILE_ENV] = launchFile; // ctx.env is the child's spawn env
+      return { args, backendSessionId: null, continuable: true };
     },
 
     async discoverSessionId(ctx) {
       if (ctx.inspection?.continuable === false) return null;
-      return bindingFor(ctx).discover(ctx);
+      return bind(ctx);
     },
 
     transcriptSource(ctx) {
-      const id = bindingFor(ctx).candidate()?.id;
-      if (!id) return null;
+      if (ctx.inspection?.continuable === false) return null;
+      // Re-check at open time: only a conversation THIS launch recorded is ever read.
+      if (!bind(ctx)) return null;
       let done = false;
       return {
         mode: "on_exit",
         async next() {
           if (done) return [];
           done = true;
+          // The latest owned conversation at exit (a `/new` may have added one).
+          const id = bind(ctx);
+          if (!id) return [];
           const raw = readAgyTranscriptRaw(id, { dir: dirFor(ctx), read });
           if (raw == null) {
             ctx.logger.warn("[sync] agy: conversation transcript not found at exit");
@@ -178,8 +262,26 @@ export function createAgyAdapter(deps = {}) {
     },
 
     async finalize(ctx) {
-      if (ctx.inspection?.continuable === false) return { continuable: false, reason: ctx.inspection.reason ?? "user_session_flag" };
-      return bindingFor(ctx).finalize(ctx);
+      const run = runFor(ctx);
+      try {
+        if (ctx.inspection?.continuable === false) return { continuable: false, reason: ctx.inspection.reason ?? "user_session_flag" };
+        const id = keyFor(ctx) ? bind(ctx) : null;
+        if (!id) {
+          ctx.logger.warn(`[sync] agy: this launch's conversation could not be confirmed; nothing uploaded, not continuable — ${PLUGIN_HINT}`);
+          return { continuable: false, reason: "ownership_unconfirmed" };
+        }
+        sessionMap.set(run.bound.key, id, mapDepsFor(ctx)); // idempotent re-assert
+        return { continuable: true, reason: null };
+      } finally {
+        if (run.launchFile) {
+          try {
+            fs.unlink(run.launchFile);
+          } catch {
+            /* best-effort */
+          }
+          run.launchFile = null;
+        }
+      }
     },
   };
 }

@@ -6,6 +6,8 @@
 # guard when CHORUS_DAEMON_HEADLESS=1) as ONE system message. Injected once per
 # conversation (a resumed --conversation does not re-inject: injected steps stay
 # in history).
+# Launch binding: a root SessionStart appends its conversationId to
+# $CHORUS_AGY_LAUNCH_FILE (see record_launch_conversation in hook-lib.sh).
 # Subagent (conversationId != rootConversationId): open (or join) the subagent's
 # Chorus session and inject only the sub-agent workflow — never the full checkin.
 #
@@ -23,6 +25,11 @@ CONV=$(json_str conversationId)
 ROOT=$(json_str rootConversationId)
 [ -n "$ROOT" ] || ROOT="$CONV"
 CWD_FROM_EVENT=$(json_str cwd)
+
+# Bind this root conversation to the `chorus agents run agy` launch that started
+# it (no-op unless CHORUS_AGY_LAUNCH_FILE names an existing file). Runs BEFORE
+# any Chorus reachability check so session sync works even when Chorus is down.
+record_launch_conversation "$CONV" "$(json_str rootConversationId)" || true
 
 # ===================== Subagent SessionStart =====================
 if [ -n "$CONV" ] && [ "$CONV" != "$ROOT" ]; then

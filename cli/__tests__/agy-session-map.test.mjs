@@ -1,10 +1,11 @@
 // cli/__tests__/agy-session-map.test.mjs
 // Covers daemon-agy-backend "Conversation anchoring and resume": the persisted
 // anchor→conversation-id map round-trips, is best-effort (missing / corrupt / failed
-// write never throw), and the `chorus agents run agy` session-sync adapter (self-id
-// contract) discovers the run's ROOT conversation and writes the key AgySpawner reads.
+// write never throw), and the `chorus agents run agy` session-sync adapter (launch-file
+// contract) binds ONLY the root conversation the plugin recorded for this launch and
+// writes the key AgySpawner reads.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, appendFileSync, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +19,7 @@ import {
   setConversationId,
 } from "../agy-session-map.mjs";
 import { backendSessionKey } from "../backend-session-identity.mjs";
-import { createAgyAdapter, inspectAgyArgs, scanAgyConversations } from "../cli-session-sync/agy.mjs";
+import { AGY_LAUNCH_FILE_ENV, createAgyAdapter, inspectAgyArgs, isAgyRootConversation, readAgyLaunchIds } from "../cli-session-sync/agy.mjs";
 import { getSessionSyncAdapter } from "../cli-session-sync/index.mjs";
 import { AgySpawner, buildAgyArgs } from "../agy-spawner.mjs";
 import { EventEmitter } from "node:events";
@@ -26,6 +27,7 @@ import { EventEmitter } from "node:events";
 const ANCHOR = "11111111-1111-4111-8111-111111111111";
 const ANCHOR2 = "22222222-2222-4222-8222-222222222222";
 const CID = "a214136a-6cd2-442f-96e4-4e9364351f55";
+const CID2 = "054712f2-a9f9-40ee-bbdd-8c37283181cc";
 const AGENT = "aaaaaaaa-1111-4111-8111-000000000001";
 const QUIET = { info() {}, warn() {}, error() {} };
 const FIX = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "agy");
@@ -111,6 +113,7 @@ describe("agy session-sync adapter", () => {
   const home = () => join(tmp, "home");
   const brain = () => join(home(), ".gemini", "antigravity-cli", "brain");
   const mapPath = () => join(tmp, "chorus", "agy-sessions.json");
+  const runDir = () => join(tmp, "chorus", "run");
   const writeConversation = (id, lines) => {
     const dir = join(brain(), id, ".system_generated", "logs");
     mkdirSync(dir, { recursive: true });
@@ -119,11 +122,17 @@ describe("agy session-sync adapter", () => {
   const userStep = (at, text = "hi agy") => ({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at, content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>` });
   const modelStep = (at, text) => ({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at, model: "m", content: text });
   const subStep = (at) => ({ step_index: 0, source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", status: "DONE", created_at: at, content: "sub" });
+  const logger = () => {
+    const lines = [];
+    return { lines, info: (m) => lines.push(`[info] ${m}`), warn: (m) => lines.push(`[warn] ${m}`), error: (m) => lines.push(`[error] ${m}`) };
+  };
   const ctx = (over = {}) => ({
     sessionId: ANCHOR, sessionUuid: "s-1", agentUuid: AGENT, cwd: "/repo", env: { HOME: home() }, platform: "linux",
-    launchedAt: Date.parse("2026-12-05T15:20:30Z"), backendSessionId: null, logger: QUIET, inspection: inspectAgyArgs({ args: [] }), ...over,
+    launchedAt: Date.parse("2026-12-05T15:20:30Z"), backendSessionId: null, logger: logger(), inspection: inspectAgyArgs({ args: [] }), ...over,
   });
-  const adapter = () => createAgyAdapter({ mapDeps: { path: mapPath() } });
+  const adapter = () => createAgyAdapter({ mapDeps: { path: mapPath() }, launchDir: runDir() });
+  // What the plugin's root SessionStart hook does (public/agy-plugin/scripts/hook-lib.sh).
+  const hookRecords = (c, id) => appendFileSync(c.env[AGY_LAUNCH_FILE_ENV], `${id}\n`);
 
   beforeEach(() => { tmp = mkdtempSync(join(tmpdir(), "agy-sync-")); });
   afterEach(() => { rmSync(tmp, { recursive: true, force: true }); });
@@ -132,21 +141,44 @@ describe("agy session-sync adapter", () => {
     expect(getSessionSyncAdapter("agy").id).toBe("agy");
   });
 
-  it("scan keeps only root conversations created after launch", () => {
+  it("root-conversation check: only existing USER_EXPLICIT roots; launch-file ids parsed in order", () => {
     writeConversation(CID, [userStep("2026-12-05T15:20:32Z"), modelStep("2026-12-05T15:20:32Z", "ok")]);
     writeConversation("40f1b7bb-2211-40de-a5d5-25ea1783fe7c", [subStep("2026-12-05T15:20:33Z")]);
-    writeConversation("13ce09cb-0a26-4484-b14a-ec41e6317cf6", [userStep("2026-12-05T14:00:00Z")]);
     mkdirSync(join(brain(), "21f367bd-924e-4e4c-923e-8750d43965d4"), { recursive: true }); // no transcript yet
-    mkdirSync(join(brain(), "not-a-uuid"), { recursive: true });
-    expect(scanAgyConversations({ dir: brain(), launchedAt: Date.parse("2026-12-05T15:20:30Z") }).map((c) => c.id)).toEqual([CID]);
-    expect(scanAgyConversations({ dir: join(tmp, "missing"), launchedAt: 0 })).toEqual([]);
+    expect(isAgyRootConversation(CID, { dir: brain() })).toBe(true);
+    expect(isAgyRootConversation("40f1b7bb-2211-40de-a5d5-25ea1783fe7c", { dir: brain() })).toBe(false);
+    expect(isAgyRootConversation("21f367bd-924e-4e4c-923e-8750d43965d4", { dir: brain() })).toBe(false);
+    expect(isAgyRootConversation("not-a-uuid", { dir: brain() })).toBe(false);
+    const f = join(tmp, "ids");
+    writeFileSync(f, `${CID}\n\n../etc/passwd\n${CID2}\r\n`);
+    expect(readAgyLaunchIds(f)).toEqual([CID, CID2]);
+    expect(readAgyLaunchIds(join(tmp, "missing"))).toBeNull();
+    expect(readAgyLaunchIds(undefined)).toBeNull();
   });
 
-  it("binds the unique new conversation under the daemon's key, then the daemon resumes it", async () => {
-    writeConversation(CID, [userStep("2026-12-05T15:20:32Z", "hi agy"), modelStep("2026-12-05T15:20:33Z", "hello")]);
+  it("prepareArgs creates a private empty launch file and names it in the child env", () => {
     const a = adapter();
     const c = ctx();
     expect(a.prepareArgs(["--model", "m"], c)).toEqual({ args: ["--model", "m"], backendSessionId: null, continuable: true });
+    const f = c.env[AGY_LAUNCH_FILE_ENV];
+    expect(f.startsWith(join(runDir(), "agy-launch-"))).toBe(true);
+    expect(readFileSync(f, "utf8")).toBe("");
+    if (process.platform !== "win32") {
+      expect(statSync(f).mode & 0o777).toBe(0o600);
+      expect(statSync(runDir()).mode & 0o777).toBe(0o700);
+    }
+    const c2 = ctx();
+    a.prepareArgs([], c2);
+    expect(c2.env[AGY_LAUNCH_FILE_ENV]).not.toBe(f); // per launch
+  });
+
+  it("binds the launch-file conversation under the daemon's key, then the daemon resumes it", async () => {
+    writeConversation(CID, [userStep("2026-12-05T15:20:32Z", "hi agy"), modelStep("2026-12-05T15:20:33Z", "hello")]);
+    const a = adapter();
+    const c = ctx();
+    a.prepareArgs([], c);
+    expect(await a.discoverSessionId(c)).toBeNull(); // hook has not run yet
+    hookRecords(c, CID);
     expect(await a.discoverSessionId(c)).toBe(CID);
     const key = backendSessionKey(ANCHOR, AGENT);
     expect(JSON.parse(readFileSync(mapPath(), "utf8"))).toEqual({ [key]: CID });
@@ -154,7 +186,9 @@ describe("agy session-sync adapter", () => {
     expect(src.mode).toBe("on_exit");
     expect(await src.next()).toEqual([{ role: "user", text: "hi agy" }, { role: "assistant", text: "hello" }]);
     expect(await src.next()).toEqual([]);
+    const launchFile = c.env[AGY_LAUNCH_FILE_ENV];
     expect(await a.finalize(c)).toEqual({ continuable: true, reason: null });
+    expect(existsSync(launchFile)).toBe(false); // deleted in finalize
 
     // Daemon side: the same key resumes the conversation with --conversation.
     const child = new EventEmitter();
@@ -177,34 +211,97 @@ describe("agy session-sync adapter", () => {
     expect(spawnImpl.mock.calls[0][1]).toEqual(buildAgyArgs({ permissionMode: "chorus", conversationId: CID }));
   });
 
-  it("skips ids already claimed under another key", async () => {
-    writeConversation(CID, [userStep("2026-12-05T15:20:32Z")]);
-    agySessionMap.set("some-other-key", CID, { path: mapPath() });
+  it("a concurrent root conversation NOT in the launch file is never bound (even when it is the only one)", async () => {
+    writeConversation(CID2, [userStep("2026-12-05T15:20:31Z", "other terminal"), modelStep("2026-12-05T15:20:31Z", "theirs")]);
     const a = adapter();
     const c = ctx();
+    a.prepareArgs([], c);
     expect(await a.discoverSessionId(c)).toBeNull();
-    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "no_session_discovered" });
+    expect(a.transcriptSource(c)).toBeNull();
+    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+    expect(existsSync(mapPath())).toBe(false);
   });
 
-  it("two new root conversations → ambiguous, never a guess", async () => {
+  it("missing launch file → nothing uploaded, ownership_unconfirmed, plugin hint logged", async () => {
     writeConversation(CID, [userStep("2026-12-05T15:20:32Z")]);
-    writeConversation("054712f2-a9f9-40ee-bbdd-8c37283181cc", [userStep("2026-12-05T15:20:34Z")]);
     const a = adapter();
     const c = ctx();
+    a.prepareArgs([], c);
+    rmSync(c.env[AGY_LAUNCH_FILE_ENV]);
     expect(await a.discoverSessionId(c)).toBeNull();
-    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ambiguous_session" });
+    expect(a.transcriptSource(c)).toBeNull();
+    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+    expect(c.logger.lines.join("\n")).toMatch(/chorus agents add --agents agy/);
+    expect(existsSync(mapPath())).toBe(false);
   });
 
-  it("a user-supplied conversation flag is registered but not continuable", async () => {
+  it("launch file that could not be created → not continuable", async () => {
+    const a = createAgyAdapter({ mapDeps: { path: mapPath() }, launchDir: runDir(), fs: { open: () => { throw new Error("EACCES"); } } });
+    const c = ctx();
+    expect(a.prepareArgs([], c).continuable).toBe(false);
+    expect(c.env[AGY_LAUNCH_FILE_ENV]).toBeUndefined();
+    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+  });
+
+  it("an empty / invalid launch file → ownership_unconfirmed", async () => {
+    writeConversation(CID, [userStep("2026-12-05T15:20:32Z")]);
+    const a = adapter();
+    const c = ctx();
+    a.prepareArgs([], c);
+    appendFileSync(c.env[AGY_LAUNCH_FILE_ENV], "garbage\n40f1b7bb-2211-40de-a5d5-25ea1783fe7c\n"); // non-uuid + not a root
+    expect(await a.discoverSessionId(c)).toBeNull();
+    expect(await a.finalize(c)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+  });
+
+  it("several root ids in one launch (/new) → the LAST one is bound and uploaded", async () => {
+    writeConversation(CID, [userStep("2026-12-05T15:20:32Z", "first"), modelStep("2026-12-05T15:20:32Z", "one")]);
+    writeConversation(CID2, [userStep("2026-12-05T15:21:00Z", "second"), modelStep("2026-12-05T15:21:01Z", "two")]);
+    const a = adapter();
+    const c = ctx();
+    a.prepareArgs([], c);
+    hookRecords(c, CID);
+    expect(await a.discoverSessionId(c)).toBe(CID);
+    const src = a.transcriptSource(c);
+    hookRecords(c, CID2); // /new after the source was opened
+    expect(await src.next()).toEqual([{ role: "user", text: "second" }, { role: "assistant", text: "two" }]);
+    expect(await a.finalize(c)).toEqual({ continuable: true, reason: null });
+    expect(JSON.parse(readFileSync(mapPath(), "utf8"))).toEqual({ [backendSessionKey(ANCHOR, AGENT)]: CID2 });
+  });
+
+  it("an id claimed by a daemon wake (another key) is skipped", async () => {
+    writeConversation(CID, [userStep("2026-12-05T15:20:32Z")]);
+    writeConversation(CID2, [userStep("2026-12-05T15:20:33Z")]);
+    agySessionMap.set("daemon-wake-key", CID2, { path: mapPath() });
+    const a = adapter();
+    const c = ctx();
+    a.prepareArgs([], c);
+    hookRecords(c, CID);
+    hookRecords(c, CID2);
+    expect(await a.discoverSessionId(c)).toBe(CID);
+    expect(await a.finalize(c)).toEqual({ continuable: true, reason: null });
+    expect(JSON.parse(readFileSync(mapPath(), "utf8"))).toEqual({ "daemon-wake-key": CID2, [backendSessionKey(ANCHOR, AGENT)]: CID });
+
+    const only = adapter();
+    const c2 = ctx({ sessionId: ANCHOR2 });
+    only.prepareArgs([], c2);
+    hookRecords(c2, CID2);
+    expect(await only.discoverSessionId(c2)).toBeNull();
+    expect(await only.finalize(c2)).toEqual({ continuable: false, reason: "ownership_unconfirmed" });
+  });
+
+  it("a user-supplied conversation flag is registered but not continuable (no launch file)", async () => {
     const a = adapter();
     const c = ctx({ inspection: inspectAgyArgs({ args: ["--conversation", CID] }) });
     expect(a.prepareArgs(["--conversation", CID], c).continuable).toBe(false);
+    expect(c.env[AGY_LAUNCH_FILE_ENV]).toBeUndefined();
     expect(await a.discoverSessionId(c)).toBeNull();
     expect(await a.finalize(c)).toEqual({ continuable: false, reason: "user_session_flag" });
   });
 
   it("no agent uuid → cannot bind", () => {
     const a = adapter();
-    expect(a.prepareArgs([], ctx({ agentUuid: undefined })).continuable).toBe(false);
+    const c = ctx({ agentUuid: undefined });
+    expect(a.prepareArgs([], c).continuable).toBe(false);
+    expect(c.env[AGY_LAUNCH_FILE_ENV]).toBeUndefined();
   });
 });

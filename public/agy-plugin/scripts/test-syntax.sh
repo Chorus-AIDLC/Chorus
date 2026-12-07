@@ -294,6 +294,40 @@ jq -c '.toolCall.args.ServerName = "github"' "$MCP_PRE" >"$WORK/other-mcp.json"
 check "chorus posture: call_mcp_tool other server -> deny" [ "$(decision "$WORK/other-mcp.json" CHORUS_PERMISSION_MODE=chorus)" = "deny" ]
 run_hook on-pre-tool.sh "$RUN_PRE" CHORUS_PERMISSION_MODE=chorus >"$WORK/deny.json"
 check "chorus posture: deny carries a 'chorus posture:' reason" sh -c 'jq -e ".reason | startswith(\"chorus posture:\")" "$1" >/dev/null' _ "$WORK/deny.json"
+# 3e. launch binding (CHORUS_AGY_LAUNCH_FILE, `chorus agents run agy` session sync)
+LAUNCH_DIR="$WORK/launch"; mkdir -p "$LAUNCH_DIR"; chmod 700 "$LAUNCH_DIR"
+LF="$LAUNCH_DIR/agy-launch-root.ids"; : >"$LF"; chmod 600 "$LF"
+jq -c '.conversationId = "0b0b0b0b-1111-4222-8333-444444444444" | .rootConversationId = .conversationId' "$MAIN_START" >"$WORK/launch-main.json"
+run_hook on-session-start.sh "$WORK/launch-main.json" CHORUS_AGY_LAUNCH_FILE="$LF" >"$WORK/lf1.json"
+check "launch file: root SessionStart appends its conversationId" [ "$(cat "$LF")" = "0b0b0b0b-1111-4222-8333-444444444444" ]
+check "launch file: root SessionStart still emits one JSON object" is_one_json "$WORK/lf1.json"
+run_hook on-session-start.sh "$SUB_START" CHORUS_AGY_LAUNCH_FILE="$LF" >"$WORK/lf2.json"
+check "launch file: sub SessionStart does not append" [ "$(wc -l <"$LF" | tr -d ' ')" = "1" ]
+MISSING="$LAUNCH_DIR/agy-launch-missing.ids"
+run_hook on-session-start.sh "$WORK/launch-main.json" CHORUS_AGY_LAUNCH_FILE="$MISSING" >"$WORK/lf3.json"
+check "launch file: a missing file is never created" [ ! -e "$MISSING" ]
+check "launch file: missing file -> still one JSON object" is_one_json "$WORK/lf3.json"
+LDIR_AS_FILE="$LAUNCH_DIR/is-a-dir"; mkdir -p "$LDIR_AS_FILE"
+run_hook on-session-start.sh "$WORK/launch-main.json" CHORUS_AGY_LAUNCH_FILE="$LDIR_AS_FILE" >"$WORK/lf4.json"
+check "launch file: a non-regular path is ignored (valid JSON)" is_one_json "$WORK/lf4.json"
+jq -c '.conversationId = "not-a-uuid" | .rootConversationId = .conversationId' "$MAIN_START" >"$WORK/launch-bad.json"
+run_hook on-session-start.sh "$WORK/launch-bad.json" CHORUS_AGY_LAUNCH_FILE="$LF" >/dev/null
+check "launch file: a non-UUID conversationId is not appended" [ "$(wc -l <"$LF" | tr -d ' ')" = "1" ]
+# Chorus unreachable (no fake CLI; dead URL), jq and no-jq: still appends.
+LF2="$LAUNCH_DIR/agy-launch-down.ids"; : >"$LF2"
+env -i HOME="$WORK/home" PATH="$PATH" CHORUS_URL="http://127.0.0.1:9" CHORUS_API_KEY="cho_test" CHORUS_MCP_NO_CLI=1 \
+  PLUGIN_DATA="$WORK/state-down" CHORUS_AGY_LAUNCH_FILE="$LF2" "$BASH" "$DIR/on-session-start.sh" <"$MAIN_START" >"$WORK/lf5.json" 2>/dev/null
+check "launch file: Chorus unreachable -> still appends (jq)" [ "$(cat "$LF2")" = "02092f1f-13e3-4b17-8916-b4657e682ae6" ]
+check "launch file: Chorus unreachable -> one JSON object, exit 0" is_one_json "$WORK/lf5.json"
+LF3="$LAUNCH_DIR/agy-launch-down-nojq.ids"; : >"$LF3"
+env -i HOME="$WORK/home" PATH="$NOJQ_BIN" CHORUS_URL="http://127.0.0.1:9" CHORUS_API_KEY="cho_test" CHORUS_MCP_NO_CLI=1 \
+  PLUGIN_DATA="$WORK/state-down-nojq" CHORUS_AGY_LAUNCH_FILE="$LF3" "$BASH" "$DIR/on-session-start.sh" <"$MAIN_START" >"$WORK/lf6.json" 2>/dev/null
+check "launch file: Chorus unreachable -> still appends (no jq)" [ "$(cat "$LF3")" = "02092f1f-13e3-4b17-8916-b4657e682ae6" ]
+LF4="$LAUNCH_DIR/agy-launch-unconf.ids"; : >"$LF4"
+env -i HOME="$WORK/home" PATH="$PATH" PLUGIN_DATA="$WORK/state-unconf2" CHORUS_AGY_LAUNCH_FILE="$LF4" \
+  "$BASH" "$DIR/on-session-start.sh" <"$MAIN_START" >/dev/null 2>&1
+check "launch file: Chorus not configured -> still appends" [ "$(cat "$LF4")" = "02092f1f-13e3-4b17-8916-b4657e682ae6" ]
+
 check "no state written into the plugin root" sh -c '! ls -A "$1" | grep -q -E "^(conv|subs|kv)$"' _ "$DIR"
 
 echo ""

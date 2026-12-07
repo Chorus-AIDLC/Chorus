@@ -10,7 +10,8 @@
 // entry needs a separate ownership record), the agy id is captured from the stdout of
 // the very child this daemon spawned, under a key that already names the agent — the
 // same proof the Codex-family thread maps rely on. The `chorus agents run agy` sync
-// adapter writes the same key only after a unique post-launch discovery.
+// adapter writes the same key only for a conversation the agy plugin's SessionStart
+// hook recorded in that launch's private launch file (CHORUS_AGY_LAUNCH_FILE).
 //
 // Thin wrapper over the generic `createSessionMap` factory; the store is
 // ~/.chorus/agy-sessions.json. See session-map.mjs for the best-effort / never-throw

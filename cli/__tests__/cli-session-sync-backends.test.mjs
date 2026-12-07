@@ -19,6 +19,7 @@ import {
   createCodexFamilyAdapter, makeCodexInspector, scanRollouts, rolloutRoots, createRolloutMessageMapper, parseSessionMeta,
 } from "../cli-session-sync/codex.mjs";
 import { createKiroAdapter, inspectKiroArgs, scanKiroSessions } from "../cli-session-sync/kiro.mjs";
+import { AGY_LAUNCH_FILE_ENV, createAgyAdapter } from "../cli-session-sync/agy.mjs";
 import { backendSessionKey } from "../backend-session-identity.mjs";
 import { CODEX_FAMILY } from "../codex-family.mjs";
 import { familySessionMap } from "../codex-session-map.mjs";
@@ -320,6 +321,74 @@ describe("codex/trae launcher end-to-end", () => {
     expect(server.of("transcript").flatMap((t) => t.body.messages)).toEqual([{ role: "user", text: "hi" }, { role: "assistant", text: "yo" }]);
     expect(server.of("release")[0].body.continuable).toBe(true);
     expect(JSON.parse(readFileSync(mapPath, "utf8"))).toEqual({ [KEY]: T1 });
+  });
+});
+
+// ─── agy (launch-file ownership) ─────────────────────────────────────────────
+
+describe("agy launcher end-to-end (launch-file ownership)", () => {
+  const OWN = "a214136a-6cd2-442f-96e4-4e9364351f55";
+  const OTHER = "054712f2-a9f9-40ee-bbdd-8c37283181cc";
+  const writeConv = (home, id, user, reply, at) => {
+    const dir = join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs");
+    writeJsonl(join(dir, "transcript_full.jsonl"), [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at, content: `<USER_REQUEST>\n${user}\n</USER_REQUEST>` },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at, model: "m", content: reply },
+    ]);
+  };
+  const launch = async ({ hookRecords }) => {
+    const home = join(tmp, "home");
+    const mapPath = join(tmp, "chorus", "agy-sessions.json");
+    const server = fakeServer();
+    const seen = {};
+    const spawnImpl = vi.fn((command, argv, options) => {
+      const child = new EventEmitter();
+      child.kill = vi.fn();
+      seen.env = options.env;
+      seen.launchFile = options.env[AGY_LAUNCH_FILE_ENV];
+      setTimeout(() => {
+        const now = new Date().toISOString();
+        writeConv(home, OWN, "mine", "my reply", now);
+        // A concurrent agy in another terminal, created in the same window AFTER ours.
+        writeConv(home, OTHER, "someone else", "their reply", new Date(Date.now() + 1000).toISOString());
+        if (hookRecords && seen.launchFile) appendFileSync(seen.launchFile, `${OWN}\n`); // the plugin's root SessionStart
+      }, 5);
+      setTimeout(() => child.emit("close", 0, null), 60);
+      return child;
+    });
+    const adapter = normalizeAdapter(createAgyAdapter({ mapDeps: { path: mapPath }, launchDir: join(tmp, "chorus", "run") }));
+    const code = await runAgentLaunch(["--name", "work", "--", "--model", "m"], {
+      stdout: { write() {} }, stderr: { write() {} },
+      env: { PATH: "/usr/bin", HOME: home }, platform: "linux",
+      loginPath: "/x/daemon.json", isFile: () => true, cwd: join(tmp, "work"), spawnImpl,
+      readJson: () => ({ agents: [{ agentUuid: AGENT_UUID, agentName: "work", agentType: "agy", url: "https://c.example", apiKey: SECRET }] }),
+      sessionSync: { fetchImpl: server.fetchImpl, logger: memLogger(), processRef: new EventEmitter(), host: "h", pollIntervalMs: 10, flushBudgetMs: 800, adapter },
+    });
+    return { code, server, seen, mapPath };
+  };
+
+  it("uploads ONLY the conversation the plugin recorded; a concurrent root is never uploaded", async () => {
+    const { code, server, seen, mapPath } = await launch({ hookRecords: true });
+    expect(code).toBe(0);
+    expect(seen.launchFile).toMatch(/agy-launch-[0-9a-f]+\.ids$/); // reached the child's spawn env
+    expect(seen.env.CHORUS_API_KEY).toBe(SECRET);
+    const uploaded = server.of("transcript").flatMap((t) => t.body.messages);
+    expect(uploaded).toEqual([{ role: "user", text: "mine" }, { role: "assistant", text: "my reply" }]);
+    expect(JSON.stringify(uploaded)).not.toMatch(/someone else|their reply/);
+    expect(server.of("heartbeat").some((h) => h.body.backendSessionId === OWN)).toBe(true);
+    expect(server.of("release")[0].body.continuable).toBe(true);
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))).toEqual({ [KEY]: OWN });
+    expect(existsSync(seen.launchFile)).toBe(false);
+  });
+
+  it("plugin missing (nothing recorded) → nothing uploaded, released ownership_unconfirmed", async () => {
+    const { code, server, seen, mapPath } = await launch({ hookRecords: false });
+    expect(code).toBe(0);
+    expect(typeof seen.launchFile).toBe("string");
+    expect(server.of("transcript")).toHaveLength(0);
+    expect(server.of("release")[0].body).toMatchObject({ continuable: false });
+    expect(server.of("release")[0].body.reason).toMatch(/ownership_unconfirmed/);
+    expect(existsSync(mapPath)).toBe(false);
   });
 });
 

@@ -177,6 +177,23 @@ chorus_configured() {
   return 1
 }
 
+# record_launch_conversation <conversationId> <rootConversationId>
+# `chorus agents run agy` binds its Chorus session to THIS launch's conversation
+# through a per-launch file it creates (0600, empty) and names in
+# CHORUS_AGY_LAUNCH_FILE. Append the ROOT conversation id (never a subagent's) so
+# the CLI never has to guess from the brain dir (a concurrent agy in another
+# terminal would otherwise look the same). Only appends to an EXISTING regular
+# file — never creates one (no writes to arbitrary paths). Never fails the hook.
+record_launch_conversation() {
+  local conv="$1" root="$2" file="${CHORUS_AGY_LAUNCH_FILE:-}"
+  [ -n "$file" ] || return 0
+  [ -n "$conv" ] && [ "$conv" = "$root" ] || return 0
+  printf '%s' "$conv" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' 2>/dev/null || return 0
+  [ -f "$file" ] && [ ! -L "$file" ] || return 0
+  printf '%s\n' "$conv" >>"$file" 2>/dev/null || true
+  return 0
+}
+
 # json_escape <text> — JSON string body (no surrounding quotes), jq-free.
 json_escape() {
   printf '%s' "$1" \
