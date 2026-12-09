@@ -33,6 +33,7 @@ import {
   endCliTurn,
   publishSessionActivityEvent,
   publishTranscriptEvent,
+  type TokenUsage,
   type TurnView,
 } from "@/services/daemon-session.service";
 
@@ -377,7 +378,7 @@ async function recordBackendSessionId(
 export async function releaseCliSession(
   auth: AgentAuth,
   sessionUuid: string,
-  input: { leaseHolder: string; continuable: boolean; reason?: string | null; backendSessionId?: string | null },
+  input: { leaseHolder: string; continuable: boolean; reason?: string | null; backendSessionId?: string | null; usage?: TokenUsage | null },
 ): Promise<ReleaseCliSessionResult> {
   const now = new Date();
   // Session update FIRST (takes the row lock that serializes against a heartbeat's renewal +
@@ -412,7 +413,7 @@ export async function releaseCliSession(
   if (input.reason) {
     cliLogger.info({ sessionUuid, reason: input.reason }, "CLI session released");
   }
-  await endCliTurn(sessionUuid, now);
+  await endCliTurn(sessionUuid, now, input.usage ?? null);
   const deliveredTurnUuids = await drainQueuedTurns(auth.companyUuid, sessionUuid, now);
   const session = await findOwnSession(auth, sessionUuid);
   return {

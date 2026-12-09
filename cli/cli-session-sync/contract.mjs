@@ -61,6 +61,8 @@
  *   present and different from `ctx.backendSessionId` (or never reported), the core sends
  *   it in the release body — a string replaces the server's id, null clears it. Omit it
  *   (undefined) to leave the heartbeat-reported id untouched (claude/codex/kiro/pi/…).
+ * @property {(ctx: SyncContext) => (import("../upload-hooks.mjs").TokenUsage|null)} [turnUsage]
+ *   The run's token usage, with `model` set, read from the synced transcript; sent on release.
  */
 
 /** @returns {ArgInspection} */
@@ -84,6 +86,7 @@ export function normalizeAdapter(adapter) {
     discoverSessionId: adapter.discoverSessionId ?? (async (ctx) => ctx.backendSessionId ?? null),
     transcriptSource: adapter.transcriptSource ?? (() => null),
     finalize: adapter.finalize ?? (async () => ({ continuable: true, reason: null })),
+    turnUsage: adapter.turnUsage ?? (() => null),
   };
 }
 

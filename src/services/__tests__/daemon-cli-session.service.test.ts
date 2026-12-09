@@ -218,8 +218,17 @@ describe("releaseCliSession", () => {
       where: { uuid: "s", companyUuid: "company-1", agentUuid: "agent-1", cliLeaseHolder: "h" },
       data: { cliLeaseHolder: null, cliLeaseExpiresAt: null, continuable: false },
     });
-    expect(session.endCliTurn).toHaveBeenCalledWith("s", expect.any(Date));
+    expect(session.endCliTurn).toHaveBeenCalledWith("s", expect.any(Date), null);
     expect(session.drainQueuedTurns).toHaveBeenCalledWith("company-1", "s", expect.any(Date));
+  });
+
+  it("passes the run's usage to endCliTurn", async () => {
+    const usage = { inputTokens: 1, outputTokens: 2, cacheCreationTokens: 0, cacheReadTokens: 3, model: "claude-opus-5-5", source: "claude_code" };
+    mockPrisma.daemonSession.updateMany.mockResolvedValueOnce({ count: 1 });
+    session.drainQueuedTurns.mockResolvedValueOnce([]);
+    mockPrisma.daemonSession.findFirst.mockResolvedValueOnce({ uuid: "s", originConnectionUuid: null, continuable: true, cliLeaseHolder: null });
+    await releaseCliSession(auth, "s", { leaseHolder: "h", continuable: true, usage });
+    expect(session.endCliTurn).toHaveBeenCalledWith("s", expect.any(Date), usage);
   });
 
   it("reports the turns the drain delivered for a continuable release", async () => {

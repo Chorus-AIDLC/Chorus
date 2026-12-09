@@ -150,6 +150,32 @@ describe("CLI session sync on a real database", () => {
     expect(deliveries()).toEqual([sent.turn.uuid, live.turn.uuid]);
   });
 
+  it("release stores the run's usage on the CLI turn and adds it to the session totals", async () => {
+    const reg = await register();
+    const usage = { inputTokens: 13, outputTokens: 93, cacheCreationTokens: 1200, cacheReadTokens: 15400, model: "claude-opus-5-5", source: "claude_code" };
+    const rel = await releaseRoute.POST(post({ leaseHolder: reg.leaseHolder, continuable: true, usage }), ctx(reg.sessionUuid));
+    expect(rel.status).toBe(200);
+    const turn = await db.daemonSessionTurn.findUniqueOrThrow({ where: { uuid: reg.turnUuid } });
+    expect(turn).toMatchObject({ status: "ended", usage });
+    expect(await db.daemonSession.findUniqueOrThrow({ where: { uuid: reg.sessionUuid } })).toMatchObject({
+      totalInputTokens: 13, totalOutputTokens: 93, totalCacheCreationTokens: 1200, totalCacheReadTokens: 15400,
+    });
+  });
+
+  it("a session-total overflow ends the turn without usage and the release still returns 200", async () => {
+    const reg = await register();
+    await db.daemonSession.update({ where: { uuid: reg.sessionUuid }, data: { totalInputTokens: 2_147_483_000 } });
+    const usage = { inputTokens: 1_000_000, outputTokens: 5, model: "claude-opus-5-5", source: "claude_code" };
+    const rel = await releaseRoute.POST(post({ leaseHolder: reg.leaseHolder, continuable: true, usage }), ctx(reg.sessionUuid));
+    expect(rel.status).toBe(200);
+    const turn = await db.daemonSessionTurn.findUniqueOrThrow({ where: { uuid: reg.turnUuid } });
+    expect(turn.status).toBe("ended");
+    expect(turn.usage).toBeNull();
+    expect(await db.daemonSession.findUniqueOrThrow({ where: { uuid: reg.sessionUuid } })).toMatchObject({
+      totalInputTokens: 2_147_483_000, totalOutputTokens: 0,
+    });
+  });
+
   it("concurrent expiry triggers deliver queued turns exactly once; no queue → nothing woken", async () => {
     const reg = await register();
     const sent = await instructions.sendInstruction(auth(), { sessionUuid: reg.sessionUuid, instructionText: "queued" });

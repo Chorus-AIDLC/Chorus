@@ -27,6 +27,7 @@
 
 import { createDaemonRestClient } from "./daemon-rest-client.mjs";
 import { codexFamilyProfile } from "./codex-family.mjs";
+import { claudeStreamLimitsAdapter, codexLimitsAdapter } from "./plan-limit-adapters.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 
@@ -43,7 +44,7 @@ const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
  * @property {(info: { host: string, agentUuid?: string }) => Promise<void>} onConnect
  * @property {(info: { rootIdeaKey: string, sessionId: string, isNew: boolean }) => Promise<void>} onSessionStart
  * @property {(info: { rootIdeaKey: string, sessionId: string, message: any }) => Promise<void>} onTranscriptMessage
- * @property {(info: { sessionId: string }) => Promise<{ relayError: string|null, usage: TokenUsage|null }>} [onSessionEnd]
+ * @property {(info: { sessionId: string }) => Promise<{ relayError: string|null, usage: TokenUsage|null, rateLimits?: object[]|null }>} [onSessionEnd]
  *   Fire-and-forget + await-able: the wake's subprocess has exited. FLUSH any buffered
  *   (debounced) transcript for the session NOW and await it, so a turn's trailing
  *   user/assistant text is persisted BEFORE the waker advances the turn to a terminal
@@ -57,6 +58,7 @@ const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
  *     • `usage` — the turn's authoritative per-turn {@link TokenUsage} (daemon-token-usage),
  *       or `null` when the run emitted no `result` frame. The waker forwards it onto the
  *       same terminal turn-advance so the server persists it.
+ *     • `rateLimits` — `[C1]` plan-limit snapshot from the turn's latest limit frame, or null.
  *   No-op (`{ relayError: null, usage: null }`) in the noop hooks and the execution-only hooks.
  * @property {() => void} [onExecutionChange]  Fire-and-forget: upload a fresh
  *   execution snapshot. The waker calls this on every lifecycle transition
@@ -75,7 +77,7 @@ export function createNoopUploadHooks() {
     async onSessionStart() {},
     async onTranscriptMessage() {},
     async onSessionEnd() {
-      return { relayError: null, usage: null };
+      return { relayError: null, usage: null, rateLimits: null };
     },
     onExecutionChange() {},
   };
@@ -154,7 +156,8 @@ export function mergeUploadHooks(...args) {
       const relayError =
         results.find((r) => r && r.relayError)?.relayError ?? null;
       const usage = results.find((r) => r && r.usage)?.usage ?? null;
-      return { relayError, usage };
+      const rateLimits = results.find((r) => r && r.rateLimits)?.rateLimits ?? null;
+      return { relayError, usage, rateLimits };
     },
     onExecutionChange: () => {
       for (const s of sets) {
@@ -261,9 +264,20 @@ export function codexUsageSourceFor(agentType) {
  * @param {unknown} v
  * @returns {number|null}
  */
-function toTokenInt(v) {
+export function toTokenInt(v) {
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
   return Math.round(v);
+}
+
+/** Claude's snake_case `usage` counters as TokenUsage fields (no model), tagged claude_code. */
+export function claudeUsageFields(usage) {
+  return {
+    inputTokens: toTokenInt(usage.input_tokens),
+    outputTokens: toTokenInt(usage.output_tokens),
+    cacheCreationTokens: toTokenInt(usage.cache_creation_input_tokens),
+    cacheReadTokens: toTokenInt(usage.cache_read_input_tokens),
+    source: CLAUDE_CODE_USAGE_SOURCE,
+  };
 }
 
 /**
@@ -314,14 +328,7 @@ export function extractTurnUsage(obj) {
     }
   }
 
-  return {
-    inputTokens: toTokenInt(usage.input_tokens),
-    outputTokens: toTokenInt(usage.output_tokens),
-    cacheCreationTokens: toTokenInt(usage.cache_creation_input_tokens),
-    cacheReadTokens: toTokenInt(usage.cache_read_input_tokens),
-    model,
-    source: CLAUDE_CODE_USAGE_SOURCE,
-  };
+  return { ...claudeUsageFields(usage), model };
 }
 
 /**
@@ -381,9 +388,24 @@ export function extractCodexTurnUsage(obj, opts) {
     outputTokens: toTokenInt(usage.output_tokens),
     cacheCreationTokens: toTokenInt(usage.cache_write_input_tokens),
     cacheReadTokens: toTokenInt(usage.cached_input_tokens),
-    model: null, // Codex stream carries no model id on any event
+    // `codex exec --json` carries no model; the App Server adapter stamps it from thread setup.
+    model: typeof obj.model === "string" && obj.model.trim() ? obj.model : null,
     source,
   };
+}
+
+/** C1 from a Claude `rate_limit_event` or a Codex `turn.completed` rateLimitSnapshot, else null.
+ * Codex-family forks (TRAE) report their own vendor's limits, so only Codex frames count. */
+export function extractTurnRateLimits(obj, { codexUsageSource = CODEX_USAGE_SOURCE, now = () => new Date() } = {}) {
+  if (!obj || typeof obj !== "object") return null;
+  if (obj.type === "rate_limit_event") {
+    return claudeStreamLimitsAdapter(obj, { credentialKind: "daemon", observedAt: now() });
+  }
+  if (obj.type === "turn.completed" && obj.rateLimitSnapshot && codexUsageSource === CODEX_USAGE_SOURCE) {
+    const { snapshot, observedAt } = obj.rateLimitSnapshot;
+    return codexLimitsAdapter(snapshot, { observedAt: observedAt ?? now() });
+  }
+  return null;
 }
 
 /** Extract the normalized terminal usage frame emitted by DshSpawner. */
@@ -663,6 +685,9 @@ function createTurnTranscriptUploadHooks(opts) {
   // in `onSessionStart` so a new wake never inherits the prior turn's usage.
   /** @type {TokenUsage|null} */
   let lastUsage = null;
+  // Latest C1 plan-limit snapshot for this turn; reset per wake like lastUsage.
+  let lastRateLimits = null;
+  const now = opts.now ?? (() => new Date());
 
   /**
    * POST one batch for a session via the shared client, with bounded retry. Never throws.
@@ -756,6 +781,7 @@ function createTurnTranscriptUploadHooks(opts) {
       // Same hygiene for token usage (daemon-token-usage): a new wake must not inherit the
       // prior turn's usage. Cleared here so a turn that emits NO result frame reports null.
       lastUsage = null;
+      lastRateLimits = null;
     },
     /**
      * One stream-json object. Keep only user/assistant text; queue it for a batched
@@ -783,6 +809,8 @@ function createTurnTranscriptUploadHooks(opts) {
       } catch (err) {
         logger.warn(`[Chorus] token usage extract failed: ${err}`);
       }
+      const limits = extractTurnRateLimits(message, { codexUsageSource, now });
+      if (limits) lastRateLimits = limits;
       let extracted;
       try {
         extracted = extractTranscriptText(message);
@@ -829,7 +857,7 @@ function createTurnTranscriptUploadHooks(opts) {
       // `lastRelayError` reflects the outcome of the FINAL batch's upload (set on retry
       // exhaustion, cleared on success) — read it AFTER the chain settles. `lastUsage` is
       // the turn's authoritative token usage (null if the run emitted no result frame).
-      return { relayError: lastRelayError, usage: lastUsage };
+      return { relayError: lastRelayError, usage: lastUsage, rateLimits: lastRateLimits ? [lastRateLimits] : null };
     },
     onExecutionChange() {},
   };
