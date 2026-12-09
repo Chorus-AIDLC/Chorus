@@ -9,7 +9,7 @@
 //   turnAdvance      → POST /api/daemon/turn-advance
 //                      { connectionUuid, sessionId, status, turnUuid?,
 //                        backendSessionId?, entityType?, entityUuid?,
-//                        interruptedReason?, transcriptRelayError?, usage?,
+//                        interruptedReason?, transcriptRelayError?, usage?, rateLimits?,
 //                        coalescedCount?, wakeError? }
 //   transcript       → POST /api/daemon/transcript
 //                      { sessionId, messages: [{ role, text }] }
@@ -231,7 +231,7 @@ export function createDaemonRestClient(opts) {
      * only on interrupted crash/invalid_path reports. Requires the connectionUuid (the
      * server addresses the turn against a connection the agent owns).
      */
-    async turnAdvance({ connectionUuid = getConnectionUuid(), sessionId, turnUuid, turnUuids, admissionUuid, wakeRecoveryProtocol, signal, status, entityType, entityUuid, interruptedReason, transcriptRelayError, wakeError, usage, backendSessionId, coalescedCount }) {
+    async turnAdvance({ connectionUuid = getConnectionUuid(), sessionId, turnUuid, turnUuids, admissionUuid, wakeRecoveryProtocol, signal, status, entityType, entityUuid, interruptedReason, transcriptRelayError, wakeError, usage, rateLimits, backendSessionId, coalescedCount }) {
       if (!connectionUuid) {
         const error = `cannot advance turn for session ${sessionId} → ${status} — no connection uuid yet`;
         logger.warn(`[Chorus] ${error}`);
@@ -259,6 +259,8 @@ export function createDaemonRestClient(opts) {
         ...(transcriptRelayError ? { transcriptRelayError } : {}),
         // The whole normalized TokenUsage object, nested under `usage`, only on a terminal edge.
         ...(usage && isTerminal ? { usage } : {}),
+        // Plan-limit snapshots (Agents page v2), an array, terminal edge only like usage.
+        ...(rateLimits && isTerminal ? { rateLimits } : {}),
         ...(backendSessionId && isTerminal ? { backendSessionId } : {}),
         // Coalesced-wake count (add-daemon-wake-coalescing): meaningful ONLY on the → running
         // edge, where the server settles the next (count − 1) same-session pending turns to

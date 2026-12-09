@@ -1,0 +1,12 @@
+{
+  "provenance": "live-capture",
+  "capturedAt": "2026-12-09",
+  "description": "Claude Code stream-json rate_limit_event frames from daemon-token wakes and one stored seat, recorded on the fleet survey (Chorus task 995b697c comments e73e2654, 3cd7c10b, 1bf6bcf1, 65504e1d).",
+  "sanitization": "uuid and session_id removed at capture; frames otherwise verbatim. homer keeps its optional top-level written_at; homer and riker lack the optional overageEnabled.",
+  "frames": {
+    "bobSeat": {"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1797357600,"rateLimitType":"seven_day","utilization":0.34,"overageStatus":"rejected","overageDisabledReason":"member_zero_credit_limit","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.16,"resetsAt":1796850000,"status":"allowed"},"seven_day":{"utilization":0.34,"resetsAt":1797357600,"status":"allowed"}},"overageEnabled":true}},
+    "bobDaemon": {"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1797357600,"rateLimitType":"seven_day","utilization":0.34,"overageStatus":"rejected","overageDisabledReason":"member_zero_credit_limit","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.18,"resetsAt":1796850000,"status":"allowed"},"seven_day":{"utilization":0.34,"resetsAt":1797357600,"status":"allowed"}},"overageEnabled":true}},
+    "homerDaemon": {"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1797357600,"rateLimitType":"seven_day","utilization":0.34,"overageStatus":"rejected","overageDisabledReason":"member_zero_credit_limit","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.18,"resetsAt":1796850000,"status":"allowed"},"seven_day":{"utilization":0.34,"resetsAt":1797357600,"status":"allowed"}}},"written_at":"2026-12-09T16:18:42.089Z"},
+    "rikerDaemon": {"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1797357600,"rateLimitType":"seven_day","utilization":0.35,"overageStatus":"rejected","overageDisabledReason":"member_zero_credit_limit","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":1796850000,"status":"allowed"},"seven_day":{"utilization":0.35,"resetsAt":1797357600,"status":"allowed"}}}}
+  }
+}

@@ -21,7 +21,7 @@
 // Server contract (src/app/api/daemon-sessions/cli/**, src/app/api/daemon/transcript):
 //   POST /api/daemon-sessions/cli                      {agentType,host,cwd,ideaUuid?,backendSessionId?,title?,continuable?}
 //   POST /api/daemon-sessions/cli/:uuid/heartbeat      {leaseHolder, backendSessionId?}   409 stale holder
-//   POST /api/daemon-sessions/cli/:uuid/release        {leaseHolder, continuable, reason?} 409 already released
+//   POST /api/daemon-sessions/cli/:uuid/release        {leaseHolder, continuable, reason?, usage?} 409 already released
 //   POST /api/daemon/transcript                        {turnUuid, messages:[{role,text}]}
 // A 404 on registration means the server predates this feature → warn + launch unsynced.
 
@@ -483,6 +483,12 @@ export class CliSessionSync {
       const reported = this.backendIdReported ? this.ctx.backendSessionId : null;
       if (finalId !== this.ctx.backendSessionId || finalId !== reported) body.backendSessionId = finalId;
       this.ctx.backendSessionId = finalId;
+    }
+    try {
+      const usage = this.adapter.turnUsage(this.ctx);
+      if (usage) body.usage = usage;
+    } catch (err) {
+      this.logger.warn(`[sync] ${this.adapter.id} turnUsage threw: ${err?.message ?? err}`);
     }
     const res = await this.client.release(this.session.sessionUuid, body, Math.max(1, Math.min(this.requestTimeoutMs, remaining())));
     if (res.ok) this.logger.info(`[sync] released session ${this.session.sessionUuid} (continuable=${continuable}, delivered=${(res.data?.deliveredTurnUuids ?? []).length})`);

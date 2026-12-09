@@ -1,0 +1,10 @@
+{
+  "provenance": "live-capture",
+  "capturedAt": "2026-12-09",
+  "description": "Codex app-server account/rateLimits/updated notifications recorded on the fleet survey (Chorus task 995b697c comments 734555f7 and 974b359e). Codex 0.174.0 (mario) and 0.172.0 (bender).",
+  "sanitization": "Contains no account or thread ids; verbatim. bender's lacks planType and rateLimitReachedType (sparse update).",
+  "notifications": {
+    "mario": {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","planType":"self_serve_business_prolite","rateLimitReachedType":null,"primary":{"usedPercent":57,"windowDurationMins":10080,"resetsAt":1797279459},"secondary":null}}},
+    "bender": {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":57,"windowDurationMins":10080,"resetsAt":1797279460},"secondary":null}}}
+  }
+}
