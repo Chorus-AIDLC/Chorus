@@ -159,7 +159,8 @@
   },
   "pnpm": {
     "overrides": {
-      "dompurify@3": "3.4.17",
+      "dompurify@3": "3.5.1",
+      "cross-spawn@7": "^7.1.2",
       "docx": "9.6.1",
       "shiki": "^4.1.0",
       "postcss@8": "8.5.28",
