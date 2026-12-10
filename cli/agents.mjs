@@ -300,6 +300,17 @@ export function removeAgent(argv = [], opts = {}) {
         "(and the keyless [mcp_servers.chorus] block and chorus@chorus-plugins plugin entry in ~/.trae/traecli.toml) were left untouched — clear them manually if needed.\n",
     );
   }
+  // Antigravity CLI (agy): `chorus agents add` installed the `chorus` agy plugin and registered
+  // a GLOBAL `chorus` http MCP server whose literal Bearer key lives in
+  // ~/.gemini/config/mcp_config.json (0600). Both are shared by every agy agent on this
+  // machine, so they are left in place; tell the operator how to remove them.
+  if (nonEmpty(removed.agentType) === "agy") {
+    out.write(
+      "Note: the agy `chorus` plugin and the global `chorus` MCP server (its key is stored in ~/.gemini/config/mcp_config.json) " +
+        "were left untouched — run `agy plugin uninstall chorus` and `agy mcp remove chorus` to remove them " +
+        "(the MCP key belongs to the agent you just removed if it was the last agy agent).\n",
+    );
+  }
   return 0;
 }
 

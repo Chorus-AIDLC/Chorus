@@ -28,6 +28,14 @@ describe("bounded wake diagnostics", () => {
     })).toBe("Denied [redacted] [redacted] [redacted] [redacted]");
   });
 
+  it.each(["claude", "codex", "trae", "pi", "kiro", "dsh", "openclaw", "agy"])("accepts the %s backend source", (source) => {
+    expect(createWakeError({ source, message: "x" })).toMatchObject({ source, kind: "execution" });
+  });
+
+  it("rejects an unknown source", () => {
+    expect(() => createWakeError({ source: "nope", message: "x" })).toThrow(TypeError);
+  });
+
   it("uses stderr before a delivery fallback without losing the fallback detail", () => {
     const collector = createWakeErrorCollector({ source: "claude" });
     collector.failFallback("stdin closed", "protocol");

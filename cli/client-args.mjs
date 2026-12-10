@@ -20,7 +20,7 @@ export const DAEMON_ACTIONS = new Set(["stop", "status", "restart", "logs", "ins
  * pass on the command line. This copy is informational only: parsing here does not
  * validate the value (the resolver in daemon-agent.mjs is the single source of
  * truth for validation). */
-export const KNOWN_AGENTS = new Set(["claude-code", "codex", "kiro", "dsh", "pi", "trae"]);
+export const KNOWN_AGENTS = new Set(["claude-code", "codex", "kiro", "dsh", "pi", "trae", "agy"]);
 
 /**
  * Parse the client-subcommand flags out of an arg list. Recognizes the
@@ -128,7 +128,7 @@ OPTIONS
   --url <url>              Remote Chorus server URL            (env: CHORUS_URL)
   --api-key <cho_...>      Agent API key                       (env: CHORUS_API_KEY)
   --agent <type>           Local agent backend to wake         (env: CHORUS_AGENT)
-                           (claude-code | codex | kiro | pi | trae;
+                           (claude-code | codex | kiro | pi | trae | agy;
                            default: claude-code)
                            (Also configurable as "agent":"…" in ~/.chorus/daemon.json;
                            'chorus daemon install' and 'chorus login' (incl. --add)
@@ -179,7 +179,7 @@ SERVICE (install)
   on restart. Before writing the unit, install resolves + persists + validates
   your credentials into ~/.chorus/daemon.json (so the clean boot environment can
   authenticate), configures the served working directories there too, and prompts
-  for the agent backend to wake (claude-code | codex | kiro | pi | trae — Enter accepts the
+  for the agent backend to wake (claude-code | codex | kiro | pi | trae | agy — Enter accepts the
   claude-code default), then checks that backend's CLI is on PATH. Pass -y/--yes or
   run non-TTY to skip all prompts (credentials are still validated). The served
   cwds AND the chosen agent live in daemon.json — the unit captures only
@@ -221,7 +221,7 @@ OPTIONS
   --add                    Add this key as an ADDITIONAL agent (multi-agent daemon)
                            instead of overwriting the single credential
   --agent <type>           Agent backend for THIS agent         (env: CHORUS_AGENT)
-                           (claude-code | codex | kiro | pi | trae). On a TTY, login (and
+                           (claude-code | codex | kiro | pi | trae | agy). On a TTY, login (and
                            --add) prompt for it when omitted; Enter inherits the
                            daemon default (claude-code) and writes no backend.
   -h, --help               Show this help message

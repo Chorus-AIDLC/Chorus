@@ -236,6 +236,60 @@ describe("CLI session sync on a real database", () => {
     expect(pending.map((p) => p.turnUuid)).toEqual([sent.turn.uuid]);
   });
 
+  it("release backendSessionId is authoritative: overwrites the write-once heartbeat id, null clears, stale holder cannot", async () => {
+    const turnId = async (sessionUuid: string) =>
+      (await db.daemonSessionTurn.findFirstOrThrow({ where: { sessionUuid, trigger: "cli_session" } })).backendSessionId;
+    const sessionId = async (uuid: string) => (await db.daemonSession.findUniqueOrThrow({ where: { uuid } })).backendSessionId;
+
+    const a = await register({ agentType: "agy" });
+    expect((await heartbeatRoute.POST(post({ leaseHolder: a.leaseHolder, backendSessionId: "conv-A" }), ctx(a.sessionUuid))).status).toBe(200);
+    expect((await heartbeatRoute.POST(post({ leaseHolder: a.leaseHolder, backendSessionId: "conv-B" }), ctx(a.sessionUuid))).status).toBe(200);
+    expect(await sessionId(a.sessionUuid)).toBe("conv-A"); // heartbeat stays write-once
+    expect((await releaseRoute.POST(post({ leaseHolder: "stale", continuable: true, backendSessionId: "conv-X" }), ctx(a.sessionUuid))).status).toBe(409);
+    expect(await sessionId(a.sessionUuid)).toBe("conv-A");
+    expect((await releaseRoute.POST(post({ leaseHolder: a.leaseHolder, continuable: true, backendSessionId: "conv-B" }), ctx(a.sessionUuid))).status).toBe(200);
+    expect(await sessionId(a.sessionUuid)).toBe("conv-B");
+    expect(await turnId(a.sessionUuid)).toBe("conv-B");
+
+    const b = await register({ agentType: "agy" });
+    await heartbeatRoute.POST(post({ leaseHolder: b.leaseHolder, backendSessionId: "conv-A" }), ctx(b.sessionUuid));
+    expect((await releaseRoute.POST(post({ leaseHolder: b.leaseHolder, continuable: false, backendSessionId: null }), ctx(b.sessionUuid))).status).toBe(200);
+    expect(await sessionId(b.sessionUuid)).toBeNull();
+    expect(await turnId(b.sessionUuid)).toBeNull();
+
+    const c = await register({ agentType: "agy" });
+    await heartbeatRoute.POST(post({ leaseHolder: c.leaseHolder, backendSessionId: "conv-A" }), ctx(c.sessionUuid));
+    await releaseRoute.POST(post({ leaseHolder: c.leaseHolder, continuable: true }), ctx(c.sessionUuid));
+    expect(await sessionId(c.sessionUuid)).toBe("conv-A"); // omitted → untouched
+  });
+
+  it("an overlapping heartbeat (id A) cannot restore the id that release (null) cleared", async () => {
+    const ids = async (uuid: string) => ({
+      session: (await db.daemonSession.findUniqueOrThrow({ where: { uuid } })).backendSessionId,
+      turn: (await db.daemonSessionTurn.findFirstOrThrow({ where: { sessionUuid: uuid, trigger: "cli_session" } })).backendSessionId,
+    });
+    const heartbeat = (reg: { sessionUuid: string; leaseHolder: string }) =>
+      heartbeatRoute.POST(post({ leaseHolder: reg.leaseHolder, backendSessionId: "conv-A" }), ctx(reg.sessionUuid));
+    const release = (reg: { sessionUuid: string; leaseHolder: string }) =>
+      releaseRoute.POST(post({ leaseHolder: reg.leaseHolder, continuable: false, backendSessionId: null }), ctx(reg.sessionUuid));
+
+    // Concurrent submission in both orders, repeated.
+    for (let round = 0; round < 6; round += 1) {
+      const reg = await register({ agentType: "agy" });
+      const [first, second] = round % 2 === 0 ? [heartbeat, release] : [release, heartbeat];
+      const statuses = await Promise.all([first(reg), second(reg)]).then((rs) => rs.map((r) => r.status));
+      expect(statuses.every((status) => status === 200 || status === 409)).toBe(true);
+      expect(await ids(reg.sessionUuid)).toEqual({ session: null, turn: null });
+      expect((await db.daemonSession.findUniqueOrThrow({ where: { uuid: reg.sessionUuid } })).cliLeaseHolder).toBeNull();
+    }
+
+    // Release completes first; the stale heartbeat arrives afterwards → 409 and writes nothing.
+    const late = await register({ agentType: "agy" });
+    expect((await release(late)).status).toBe(200);
+    expect((await heartbeat(late)).status).toBe(409);
+    expect(await ids(late.sessionUuid)).toEqual({ session: null, turn: null });
+  });
+
   it("concurrent drains (lazy bind racing release) ping each queued turn once", async () => {
     const reg = await register();
     const sent = await instructions.sendInstruction(auth(), { sessionUuid: reg.sessionUuid, instructionText: "once" });

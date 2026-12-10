@@ -1,0 +1,60 @@
+# Chorus Antigravity CLI (agy) plugin asset manifest — the single source of
+# truth for which files make up the plugin tree served at /agy-plugin/.
+#
+# Consumer: the `chorus` CLI agy installer (`chorus agents add`, agy backend).
+# It fetches every listed file from <CHORUS_URL>/agy-plugin/<path>, writes it
+# to the same relative path inside a staging directory, marks `scripts/*.sh`
+# executable (0755), and runs `agy plugin install <staging-dir>`.
+#
+# Format: one "file <relative path>" entry per line, relative to
+# public/agy-plugin/. Blank lines and lines beginning with '#' are ignored.
+# Only the `file` kind exists; every asset is listed explicitly (no globs).
+# manifest.txt itself is not part of the installed plugin.
+#
+# Not shipped on purpose: mcp_config.json (agy does not expand env vars in MCP
+# configs, so the installer registers the global `chorus` server via
+# `agy mcp add` instead) and scripts/tests/ (repo-only test fixtures).
+
+file agents/chorus-code-reviewer.md
+file agents/chorus-proposal-reviewer.md
+file agents/chorus-task-reviewer.md
+
+file assets/logo.svg
+
+file hooks.json
+
+file plugin.json
+
+file rules/AGENTS.md
+
+file scripts/chorus-api.sh
+file scripts/hook-lib.sh
+file scripts/on-post-tool.sh
+file scripts/on-pre-invocation.sh
+file scripts/on-pre-tool.sh
+file scripts/on-session-start.sh
+file scripts/on-stop.sh
+file scripts/reminders.sh
+file scripts/resolve-spec-mode.sh
+file scripts/verify-document-roundtrip.sh
+
+file skills/chorus-brainstorm/SKILL.md
+file skills/chorus-cli/SKILL.md
+file skills/chorus/CONTINUED.md
+file skills/chorus-develop/CONTINUED.md
+file skills/chorus-develop/SKILL.md
+file skills/chorus-docs/SKILL.md
+file skills/chorus-idea/CONTINUED.md
+file skills/chorus-idea/SKILL.md
+file skills/chorus-openspec-aware/CONTINUED.md
+file skills/chorus-openspec-aware/SKILL.md
+file skills/chorus-orchestrate/CONTINUED.md
+file skills/chorus-orchestrate/SKILL.md
+file skills/chorus-proposal/SKILL.md
+file skills/chorus-quick-dev/SKILL.md
+file skills/chorus-research/SKILL.md
+file skills/chorus-review/SKILL.md
+file skills/chorus/SKILL.md
+file skills/chorus-spec-lite/SKILL.md
+file skills/chorus-yolo/CONTINUED.md
+file skills/chorus-yolo/SKILL.md

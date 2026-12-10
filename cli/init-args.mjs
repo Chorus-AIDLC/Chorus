@@ -110,7 +110,7 @@ OPTIONS
                            Default: the git repository you run this in
                            (confirmed on a TTY).
   --daemon-wake <a,b>      Enable daemon auto-waking for these selected agents
-                           (repeatable). Wakeable agents (claude/codex/kiro) default
+                           (repeatable). Wakeable agents (claude/codex/kiro/pi/trae/agy) default
                            to NOT woken; this opts specific ones in. On a TTY you are
                            prompted per agent instead.
   --daemon-wake-all        Enable daemon auto-waking for every selected wakeable agent.

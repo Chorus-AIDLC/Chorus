@@ -228,6 +228,7 @@ describe("synced Claude launch", () => {
     const rel = t.server.of("release");
     expect(rel).toHaveLength(1);
     expect(rel[0].body).toMatchObject({ leaseHolder: "holder-1", continuable: true });
+    expect(rel[0].body).not.toHaveProperty("backendSessionId"); // only opt-in adapters (agy) send a final id
     expect(t.server.calls.at(-1).path).toMatch(/\/release$/);
     expect(t.io.err()).toBe("");
   });
@@ -525,6 +526,7 @@ describe("adapter registry", () => {
     expect(t.spawn.calls[0].argv).toEqual(["run", "x"]);
     expect(t.server.of("register")[0].body).toMatchObject({ agentType: "opencode", continuable: false });
     expect(t.server.of("release")[0].body.continuable).toBe(false);
+    expect(t.server.of("release")[0].body).not.toHaveProperty("backendSessionId");
     expect(t.io.err()).toBe("");
   });
 
@@ -551,9 +553,37 @@ describe("adapter registry", () => {
     expect(next).toHaveBeenCalledTimes(1);
     expect(server.of("transcript")[0].body).toEqual({ turnUuid: TURN_UUID, messages: [{ role: "assistant", text: "done" }] });
     expect(server.of("release")[0].body.continuable).toBe(true);
+    expect(server.of("release")[0].body).not.toHaveProperty("backendSessionId"); // no finalize id → unchanged body
     // finish is idempotent
     await sync.finish();
     expect(server.of("release")).toHaveLength(1);
+  });
+
+  it.each([
+    ["a changed final id replaces the reported one", "thread-1", { continuable: true, backendSessionId: "thread-2" }, "thread-2"],
+    ["a null final id clears the reported one", "thread-1", { continuable: false, reason: "x", backendSessionId: null }, null],
+    ["an unchanged, already-reported final id is not re-sent", "thread-1", { continuable: true, backendSessionId: "thread-1" }, undefined],
+    ["a final id never reported (no discovery) is sent", null, { continuable: true, backendSessionId: "thread-9" }, "thread-9"],
+    ["null with nothing ever discovered is not sent", null, { continuable: false, backendSessionId: null }, undefined],
+  ])("finalize backendSessionId: %s", async (_label, discovered, verdict, expected) => {
+    const adapter = normalizeAdapter({
+      id: "fake",
+      prepareArgs: (args) => ({ args, backendSessionId: null, continuable: true }),
+      discoverSessionId: async () => discovered,
+      finalize: async () => verdict,
+    });
+    const server = fakeServer();
+    const sync = new CliSessionSync({
+      agent: { url: "https://c.example", apiKey: SECRET, agentUuid: AGENT_UUID }, agentType: "fake", cwd: "/w", childEnv: {},
+      fetchImpl: server.fetchImpl, logger: memLogger(), adapter, stderr: cap().stderr, pollIntervalMs: 5, heartbeatIntervalMs: 1000,
+    });
+    expect((await sync.register(["x"])).active).toBe(true);
+    sync.started();
+    if (discovered) await vi.waitFor(() => expect(server.of("heartbeat").some((h) => h.body.backendSessionId === discovered)).toBe(true));
+    await sync.finish();
+    const body = server.of("release")[0].body;
+    if (expected === undefined) expect(body).not.toHaveProperty("backendSessionId");
+    else expect(body).toHaveProperty("backendSessionId", expected);
   });
 });
 

@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { joinAgySkill } from "./helpers/agy-skill";
 
 const root = path.resolve(__dirname, "../..");
-const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+const read = (file: string) => joinAgySkill(root, file, readFileSync(path.join(root, file), "utf8"));
 const heading = "## Session scope for CLI daemon wakes";
 const surfaces = [
   { name: "Standalone", dir: "public/skill", prefix: "", suffix: "-chorus" },
@@ -15,6 +16,7 @@ const surfaces = [
   { name: "Pi", dir: "packages/chorus-pi/skills", prefix: "", suffix: "" },
   { name: "dsh", dir: "packages/chorus-dsh/skills", prefix: "", suffix: "-chorus" },
   { name: "Hermes", dir: "packages/chorus-hermes/chorus/skills", prefix: "", suffix: "" },
+  { name: "agy", dir: "public/agy-plugin/skills", prefix: "chorus-", suffix: "" },
 ];
 
 function sessionScope(text: string): string {
@@ -55,7 +57,7 @@ const rules = [
 const canonical = sessionScope(read("public/skill/develop-chorus/SKILL.md"));
 const missingRules = (text: string) => rules.filter((rule) => !text.includes(rule));
 
-describe("CLI session-anchor skill documentation across all eight surfaces", () => {
+describe("CLI session-anchor skill documentation across all nine surfaces", () => {
   for (const surface of surfaces) {
     for (const name of ["develop", "orchestrate", "review", "chorus"]) {
       const file = name === "chorus" && surface.overview

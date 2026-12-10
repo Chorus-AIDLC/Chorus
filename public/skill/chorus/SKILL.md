@@ -431,7 +431,7 @@ The table below shows default tool availability for each preset (no custom permi
 
 `chorus agents add` runs an ordered set of steps to wire this machine to Chorus. Its final step — **daemon-setup** — configures the local Chorus daemon and, opt-in, installs it as a boot-autostart service.
 
-- **What it configures.** Reusing the same preflight as `chorus daemon install`, it persists the served working directories (`cwds`) and the default backend agent (`claude-code`, `codex`, `trae` for TRAE CLI, `kiro` or `pi`) into `~/.chorus/daemon.json`. Credentials are the **connection credentials only** — the Chorus URL + API key (`cho_…`) seeded earlier in the run. `chorus agents add` never collects or stores model-provider secrets (see the limitation below).
+- **What it configures.** Reusing the same preflight as `chorus daemon install`, it persists the served working directories (`cwds`) and the default backend agent (`claude-code`, `codex`, `trae` for TRAE CLI, `kiro`, `pi` or `agy`) into `~/.chorus/daemon.json`. Credentials are the **connection credentials only** — the Chorus URL + API key (`cho_…`) seeded earlier in the run. `chorus agents add` never collects or stores model-provider secrets (see the limitation below).
 - **Opt-in auto-start.**
   - Interactive (TTY): it asks *"Install & enable the Chorus daemon to auto-start on boot?"* — **default No**. Answer yes to install.
   - Non-interactive (non-TTY, or `--yes`): it installs the boot service **only** when you pass `--daemon-autostart`; otherwise it writes `~/.chorus/daemon.json` and leaves starting the daemon to you (`chorus daemon`).
@@ -449,11 +449,11 @@ The table below shows default tool availability for each preset (no custom permi
 
 `chorus agents run --name <name|uuid> [--type <type>] [--idea <uuid>] [--no-sync] [--] [agent args…]` launches a configured agent's own CLI in the foreground with that agent's Chorus connection injected into the child only (the API key is never printed). Everything after `--` is passed to the agent verbatim.
 
-- **Session sync is on by default.** The run is registered as a Chorus daemon conversation for that agent. Its user/assistant text (no tool calls or thinking) appears live in Chorus (Kiro uploads it on exit).
+- **Session sync is on by default.** The run is registered as a Chorus daemon conversation for that agent. Its user/assistant text (no tool calls or thinking) appears live in Chorus (Kiro and agy upload it on exit).
 - **Messages from Chorus are queued while the terminal run is active.** The conversation shows "Running in terminal"; nothing is injected into the TUI. When the run exits (or dies — the server lease expires within about 60 s), the local `chorus daemon` serving the **same machine and directory** resumes the SAME backend conversation and answers the queued messages.
 - **No daemon there yet?** You get one warning line at launch. The session becomes continuable once a daemon starts in that directory.
 - `--idea <uuid>` anchors the conversation to an Idea (default: ad-hoc). `--no-sync` registers nothing — the plain foreground launch.
-- Claude Code / Pi get a derived session id injected. If you pass your own session flag after `--` (e.g. `--session-id`, `--resume`, `--continue`), the run stays visible but is not continuable. Codex / TRAE / Kiro ids are discovered after launch. opencode / openclaw / dsh runs are visible only.
+- Claude Code / Pi get a derived session id injected. If you pass your own session flag after `--` (e.g. `--session-id`, `--resume`, `--continue`), the run stays visible but is not continuable. Codex / TRAE / Kiro / agy ids are discovered after launch. opencode / openclaw / dsh runs are visible only.
 - Sync never blocks the agent: problems print at most one warning line, and details go to `~/.chorus/logs/cli-session-sync.log`.
 
 ---

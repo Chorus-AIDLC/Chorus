@@ -237,6 +237,9 @@ export const CLAUDE_CODE_USAGE_SOURCE = "claude_code";
  * so persisted usage is attributable to the right backend / connection. */
 export const CODEX_USAGE_SOURCE = "codex";
 export const DSH_USAGE_SOURCE = "dsh";
+/** The `source` tag for usage captured from an Antigravity CLI (`agy`) stream; equals
+ * the daemon's agy client type (cli/daemon-agent.mjs `backendClientType`). */
+export const AGY_USAGE_SOURCE = "agy";
 
 /**
  * The usage `source` for the Codex-dialect `turn.completed` frame emitted by the
@@ -395,6 +398,27 @@ export function extractDshTurnUsage(obj) {
     cacheReadTokens: toTokenInt(usage.cacheReadTokens),
     model: typeof usage.model === "string" && usage.model.trim() ? usage.model : null,
     source: DSH_USAGE_SOURCE,
+  };
+}
+
+/**
+ * Extract the normalized per-turn usage frame AgySpawner emits from agy's stream-json
+ * `result.usage` (see cli/agy-transcript.mjs for the field mapping), or null for any
+ * other frame. Never throws.
+ * @param {any} obj
+ * @returns {TokenUsage | null}
+ */
+export function extractAgyTurnUsage(obj) {
+  if (!obj || typeof obj !== "object" || obj.type !== "agy.turn.completed") return null;
+  const usage = obj.usage;
+  if (!usage || typeof usage !== "object") return null;
+  return {
+    inputTokens: toTokenInt(usage.inputTokens),
+    outputTokens: toTokenInt(usage.outputTokens),
+    cacheCreationTokens: toTokenInt(usage.cacheCreationTokens),
+    cacheReadTokens: toTokenInt(usage.cacheReadTokens),
+    model: typeof usage.model === "string" && usage.model.trim() ? usage.model : null,
+    source: AGY_USAGE_SOURCE,
   };
 }
 
@@ -753,7 +777,8 @@ function createTurnTranscriptUploadHooks(opts) {
         const usage =
           extractTurnUsage(message) ??
           extractCodexTurnUsage(message, { source: codexUsageSource }) ??
-          extractDshTurnUsage(message);
+          extractDshTurnUsage(message) ??
+          extractAgyTurnUsage(message);
         if (usage) lastUsage = usage;
       } catch (err) {
         logger.warn(`[Chorus] token usage extract failed: ${err}`);

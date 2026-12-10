@@ -9,6 +9,7 @@ import { claudeAdapter } from "./claude.mjs";
 import { codexAdapter, traeAdapter } from "./codex.mjs";
 import { piAdapter } from "./pi.mjs";
 import { kiroAdapter } from "./kiro.mjs";
+import { agyAdapter } from "./agy.mjs";
 
 export { normalizeAdapter, createNonResumableAdapter, defaultInspection } from "./contract.mjs";
 
@@ -20,6 +21,7 @@ export const SESSION_SYNC_ADAPTERS = Object.freeze({
   codex: codexAdapter,
   trae: traeAdapter,
   kiro: kiroAdapter,
+  agy: agyAdapter,
   // opencode / openclaw / dsh: no resumable identity → registration-only fallback.
 });
 

@@ -22,6 +22,7 @@ import { CODEX_FAMILY } from "./codex-family.mjs";
 import { DshSpawner } from "./dsh-spawner.mjs";
 import { KiroSpawner } from "./kiro-spawner.mjs";
 import { PiSpawner } from "./pi-spawner.mjs";
+import { AgySpawner } from "./agy-spawner.mjs";
 import { verifyKiroSessionOwnership, recordKiroSessionOwnership } from "./kiro-session-ownership.mjs";
 
 /**
@@ -55,7 +56,7 @@ export class OfflineSpawner {
 
 /**
  * Construct the spawner backend for `agentType`.
- * @param {string} agentType  "claude-code" | "codex" | "trae" | "kiro" | "dsh" | "pi" | "offline"
+ * @param {string} agentType  "claude-code" | "codex" | "trae" | "kiro" | "dsh" | "pi" | "agy" | "offline"
  *   (already validated upstream). "offline" → OfflineSpawner (fail-closed no-op).
  * @param {{ logger?: any, permissionMode?: "chorus"|"yolo", creds?: { url: string, apiKey: string } }} [opts]
  * @returns {import("./codex-spawner.mjs").Spawner}
@@ -93,6 +94,11 @@ export function selectSpawner(agentType, opts = {}) {
     // pi is a first-class wakeable backend — an explicit branch so it NEVER falls
     // through to the claude-code default below (nor is treated as offline).
     return new PiSpawner(opts);
+  }
+  if (agentType === "agy") {
+    // Google Antigravity CLI: headless stream-json turn; conversation ids are
+    // captured from its own stdout (agy-session-map.mjs), so no ownership store.
+    return new AgySpawner(opts);
   }
   return new ClaudeSpawner(opts);
 }
