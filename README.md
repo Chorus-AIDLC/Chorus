@@ -162,6 +162,7 @@ API keys are created under **Settings → Agents → Create API Key**. They star
 - [MCP tools reference](https://doc.chorus-ai.dev/reference/mcp-tools/)
 - [Deploy & self-host](https://doc.chorus-ai.dev/guides/deployment-overview/)
 - [Local self-hosting & Cloudflare Tunnel](https://doc.chorus-ai.dev/guides/deploy-local/)
+- [Deploy on Floo](docs/DEPLOY_FLOO.md)
 
 ---
 
