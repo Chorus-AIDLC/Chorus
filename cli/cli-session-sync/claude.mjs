@@ -31,7 +31,7 @@
 import { existsSync } from "node:fs";
 import { backendSessionKey } from "../backend-session-identity.mjs";
 import { transcriptPath, isValidSessionId } from "../claude-spawner.mjs";
-import { extractTranscriptText } from "../upload-hooks.mjs";
+import { extractTranscriptText, claudeUsageFields, CLAUDE_CODE_USAGE_SOURCE } from "../upload-hooks.mjs";
 import { createJsonlTail } from "./jsonl-tail.mjs";
 import { defaultInspection } from "./contract.mjs";
 
@@ -132,6 +132,12 @@ export function inspectClaudeArgs({ args, userArgs = [] }) {
   return result;
 }
 
+/** A user/assistant line of the main conversation: not a sidechain or compact summary. */
+function isMainConversationEntry(entry) {
+  return !!entry && typeof entry === "object" && (entry.type === "user" || entry.type === "assistant")
+    && entry.isSidechain !== true && entry.isCompactSummary !== true;
+}
+
 /**
  * Map one on-disk Claude JSONL entry to a transcript message (or null), reusing the
  * daemon's stream-json filter.
@@ -139,9 +145,7 @@ export function inspectClaudeArgs({ args, userArgs = [] }) {
  * @returns {import("./contract.mjs").SyncMessage|null}
  */
 export function claudeDiskEntryToMessage(entry) {
-  if (!entry || typeof entry !== "object") return null;
-  if (entry.type !== "user" && entry.type !== "assistant") return null;
-  if (entry.isSidechain === true || entry.isCompactSummary === true) return null;
+  if (!isMainConversationEntry(entry)) return null;
   if (entry.type === "user") {
     if (entry.promptSource === "system") return null;
     const originKind = entry.origin && typeof entry.origin === "object" ? entry.origin.kind : undefined;
@@ -159,6 +163,40 @@ export function claudeDiskEntryToMessage(entry) {
   return msg;
 }
 
+/**
+ * Per-message token usage from transcript lines. Streaming writes several lines per
+ * message id, so each id keeps only its last usage.
+ */
+export function createClaudeUsageAccumulator() {
+  const COUNTERS = ["inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens"];
+  const byId = new Map();
+  return {
+    add(entry) {
+      if (!isMainConversationEntry(entry) || entry.type !== "assistant") return;
+      const message = entry.message;
+      const id = message?.id;
+      if (typeof id !== "string" || !id || !message.usage || typeof message.usage !== "object") return;
+      const fields = claudeUsageFields(message.usage);
+      const row = Object.fromEntries(COUNTERS.map((key) => [key, fields[key] ?? 0]));
+      row.model = typeof message.model === "string" && message.model !== "<synthetic>" ? message.model : null;
+      row.weight = COUNTERS.reduce((sum, key) => sum + row[key], 0);
+      byId.set(id, row);
+    },
+    /** @returns {import("../upload-hooks.mjs").TokenUsage|null} */
+    total() {
+      const { totals, weights } = [...byId.values()].reduce((acc, row) => {
+        for (const key of COUNTERS) acc.totals[key] += row[key];
+        if (row.model) acc.weights.set(row.model, (acc.weights.get(row.model) ?? 0) + row.weight);
+        return acc;
+      }, { totals: Object.fromEntries(COUNTERS.map((key) => [key, 0])), weights: new Map() });
+      // TokenUsage holds one model: attribute the run to the model that used the most tokens.
+      const [model] = [...weights].reduce((best, entry) => (entry[1] > best[1] ? entry : best), [null, -1]);
+      if (!model) return null;
+      return { ...totals, model, source: CLAUDE_CODE_USAGE_SOURCE };
+    },
+  };
+}
+
 /** The session id this run's transcript is filed under (derived key or the user's own id). */
 function transcriptSessionId(ctx) {
   if (ctx.inspection?.inject) return ctx.backendSessionId;
@@ -172,6 +210,7 @@ function transcriptSessionId(ctx) {
 export function createClaudeAdapter(deps = {}) {
   const exists = deps.exists ?? existsSync;
   const tailFactory = deps.tailFactory ?? createJsonlTail;
+  const usageByCtx = new WeakMap();
   return {
     id: "claude-code",
     inspectArgs: inspectClaudeArgs,
@@ -198,17 +237,24 @@ export function createClaudeAdapter(deps = {}) {
       const path = transcriptPath(id, ctx.cwd, { env: ctx.env, platform: ctx.platform });
       // A user `--resume <id>` attaches to existing history: sync only what this run adds.
       const tail = tailFactory({ path, startAt: ctx.inspection?.userResume ? "end" : "beginning", logger: ctx.logger });
+      const usage = createClaudeUsageAccumulator();
+      usageByCtx.set(ctx, usage);
       return {
         mode: "live",
         async next() {
           const out = [];
           for (const entry of tail.readNew()) {
+            usage.add(entry);
             const msg = claudeDiskEntryToMessage(entry);
             if (msg) out.push(msg);
           }
           return out;
         },
       };
+    },
+
+    turnUsage(ctx) {
+      return usageByCtx.get(ctx)?.total() ?? null;
     },
 
     async finalize(ctx) {

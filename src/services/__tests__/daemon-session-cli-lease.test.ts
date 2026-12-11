@@ -233,6 +233,85 @@ describe("endCliTurn", () => {
   });
 });
 
+describe("endCliTurn with usage", () => {
+  const usage = { inputTokens: 13, outputTokens: 93, cacheCreationTokens: 1200, cacheReadTokens: 15400, model: "claude-opus-5-5", source: "claude_code" };
+
+  it("stores usage on the claimed turn and increments the session totals in its claim transaction", async () => {
+    mockPrisma.daemonSessionTurn.findMany.mockResolvedValueOnce([{ uuid: "turn-cli" }, { uuid: "turn-cli-2" }]);
+    mockPrisma.daemonSessionTurn.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.daemonSessionTurn.findUnique.mockResolvedValue(turnRow({ usage }));
+    mockPrisma.daemonSession.findUnique.mockResolvedValueOnce({
+      companyUuid, directIdeaUuid: null, agentUuid, originConnectionUuid: null, agent: { ownerUuid: "o" },
+    });
+    const ended = await endCliTurn(sessionUuid, now, usage);
+    expect(ended).toHaveLength(2);
+    expect(ended[0].usage).toEqual(usage);
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1); // only the turn that carries usage
+    expect(mockPrisma.daemonSessionTurn.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { uuid: "turn-cli", trigger: "cli_session", status: "running" },
+      data: { status: "ended", endedAt: now, usage },
+    });
+    // Only the first claimed turn carries usage.
+    expect(mockPrisma.daemonSessionTurn.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { uuid: "turn-cli-2", trigger: "cli_session", status: "running" },
+      data: { status: "ended", endedAt: now },
+    });
+    expect(mockPrisma.daemonSession.update).toHaveBeenCalledExactlyOnceWith({
+      where: { uuid: sessionUuid },
+      data: {
+        totalInputTokens: { increment: 13 }, totalOutputTokens: { increment: 93 },
+        totalCacheReadTokens: { increment: 15400 }, totalCacheCreationTokens: { increment: 1200 },
+      },
+    });
+  });
+
+  it("writes nothing when the turn was already ended (a repeat release)", async () => {
+    mockPrisma.daemonSessionTurn.findMany.mockResolvedValueOnce([{ uuid: "turn-cli" }]);
+    mockPrisma.daemonSessionTurn.updateMany.mockResolvedValueOnce({ count: 0 });
+    expect(await endCliTurn(sessionUuid, now, usage)).toEqual([]);
+    expect(mockPrisma.daemonSession.update).not.toHaveBeenCalled();
+    expect(mockEventBus.emit).not.toHaveBeenCalled();
+  });
+
+  it("ends the turn without usage when storing it fails, so the release still succeeds", async () => {
+    mockPrisma.daemonSessionTurn.findMany.mockResolvedValueOnce([{ uuid: "turn-cli" }]);
+    mockPrisma.daemonSessionTurn.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.daemonSession.update.mockRejectedValueOnce(new Error("integer out of range"));
+    mockPrisma.daemonSessionTurn.findUnique.mockResolvedValue(turnRow());
+    mockPrisma.daemonSession.findUnique.mockResolvedValueOnce(null);
+    const ended = await endCliTurn(sessionUuid, now, usage);
+    expect(ended.map((t) => t.uuid)).toEqual(["turn-cli"]);
+    expect(mockPrisma.daemonSessionTurn.updateMany).toHaveBeenLastCalledWith({
+      where: { uuid: "turn-cli", trigger: "cli_session", status: "running" },
+      data: { status: "ended", endedAt: now },
+    });
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      { sessionUuid, error: "integer out of range" }, expect.stringContaining("ending the CLI turn without it"));
+  });
+
+  it("claims without a transaction when there is no usage", async () => {
+    mockPrisma.daemonSessionTurn.findMany.mockResolvedValueOnce([{ uuid: "turn-cli" }]);
+    mockPrisma.daemonSessionTurn.updateMany.mockResolvedValueOnce({ count: 1 });
+    mockPrisma.daemonSessionTurn.findUnique.mockResolvedValueOnce(turnRow());
+    mockPrisma.daemonSession.findUnique.mockResolvedValueOnce(null);
+    await endCliTurn(sessionUuid, now);
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("gives usage to the next turn when the first claim is lost", async () => {
+    mockPrisma.daemonSessionTurn.findMany.mockResolvedValueOnce([{ uuid: "lost" }, { uuid: "turn-cli" }]);
+    mockPrisma.daemonSessionTurn.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+    mockPrisma.daemonSessionTurn.findUnique.mockResolvedValue(turnRow({ usage }));
+    mockPrisma.daemonSession.findUnique.mockResolvedValueOnce(null);
+    await endCliTurn(sessionUuid, now, usage);
+    expect(mockPrisma.daemonSessionTurn.updateMany).toHaveBeenLastCalledWith({
+      where: { uuid: "turn-cli", trigger: "cli_session", status: "running" },
+      data: { status: "ended", endedAt: now, usage },
+    });
+    expect(mockPrisma.daemonSession.update).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("drainQueuedTurns", () => {
   const live = { status: "online", lastSeenAt: now };
   it("pings every pending daemon-owned turn oldest-first to the online origin", async () => {
