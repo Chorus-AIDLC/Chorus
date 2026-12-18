@@ -235,8 +235,8 @@ The rerun skips exact versions already confirmed in npm and resumes in fixed
 order. A failed registry lookup is not a skip and must stop the run; the job
 summary identifies `failed` and `not-attempted` packages for diagnosis.
 
-### Standalone skills — independent versioning
-15. `public/skill/*/SKILL.md` — bump only the standalone skills that changed, using their own version sequence.
+### Standalone skills — track the app version
+15. `public/skill/*/SKILL.md` — every standalone skill's `metadata.version` tracks the **app version** (`X.Y.Z`, same as root `package.json`) and is bumped on every release, whether or not its content changed. (Before 0.25.0 these used an independent 0.17.x sequence.)
 
 Quick way to check all versions:
 ```bash
