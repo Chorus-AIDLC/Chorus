@@ -125,6 +125,7 @@ import {
   markAcceptanceCriteria,
   reportCriteriaSelfCheck,
   checkAcceptanceCriteriaGate,
+  listAcceptanceCriteriaStatus,
   createAcceptanceCriteria,
   replaceAcceptanceCriteria,
   AssigneeAccessError,
@@ -1214,6 +1215,19 @@ describe("reportCriteriaSelfCheck", () => {
 
     const updateData = mockPrisma.acceptanceCriterion.update.mock.calls[0][0].data;
     expect(updateData.devEvidence).toBeNull();
+  });
+});
+
+// ---------- listAcceptanceCriteriaStatus ----------
+
+describe("listAcceptanceCriteriaStatus", () => {
+  it("selects only required + status for the task", async () => {
+    mockPrisma.acceptanceCriterion.findMany.mockResolvedValue([{ required: true, status: "passed" }]);
+    expect(await listAcceptanceCriteriaStatus(TASK_UUID)).toEqual([{ required: true, status: "passed" }]);
+    expect(mockPrisma.acceptanceCriterion.findMany).toHaveBeenCalledWith({
+      where: { taskUuid: TASK_UUID },
+      select: { required: true, status: true },
+    });
   });
 });
 

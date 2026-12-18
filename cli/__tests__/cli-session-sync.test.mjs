@@ -18,7 +18,7 @@ import {
   redactSecrets,
   syncLogPath,
 } from "../cli-session-sync.mjs";
-import { inspectClaudeArgs, claudeDiskEntryToMessage, createClaudeAdapter } from "../cli-session-sync/claude.mjs";
+import { inspectClaudeArgs, claudeDiskEntryToMessage, createClaudeAdapter, createClaudeUsageAccumulator } from "../cli-session-sync/claude.mjs";
 import { getSessionSyncAdapter, normalizeAdapter } from "../cli-session-sync/index.mjs";
 import { createJsonlTail } from "../cli-session-sync/jsonl-tail.mjs";
 import { backendSessionKey } from "../backend-session-identity.mjs";
@@ -228,6 +228,7 @@ describe("synced Claude launch", () => {
     const rel = t.server.of("release");
     expect(rel).toHaveLength(1);
     expect(rel[0].body).toMatchObject({ leaseHolder: "holder-1", continuable: true });
+    expect(rel[0].body).not.toHaveProperty("backendSessionId"); // only opt-in adapters (agy) send a final id
     expect(t.server.calls.at(-1).path).toMatch(/\/release$/);
     expect(t.io.err()).toBe("");
   });
@@ -525,6 +526,7 @@ describe("adapter registry", () => {
     expect(t.spawn.calls[0].argv).toEqual(["run", "x"]);
     expect(t.server.of("register")[0].body).toMatchObject({ agentType: "opencode", continuable: false });
     expect(t.server.of("release")[0].body.continuable).toBe(false);
+    expect(t.server.of("release")[0].body).not.toHaveProperty("backendSessionId");
     expect(t.io.err()).toBe("");
   });
 
@@ -551,9 +553,37 @@ describe("adapter registry", () => {
     expect(next).toHaveBeenCalledTimes(1);
     expect(server.of("transcript")[0].body).toEqual({ turnUuid: TURN_UUID, messages: [{ role: "assistant", text: "done" }] });
     expect(server.of("release")[0].body.continuable).toBe(true);
+    expect(server.of("release")[0].body).not.toHaveProperty("backendSessionId"); // no finalize id → unchanged body
     // finish is idempotent
     await sync.finish();
     expect(server.of("release")).toHaveLength(1);
+  });
+
+  it.each([
+    ["a changed final id replaces the reported one", "thread-1", { continuable: true, backendSessionId: "thread-2" }, "thread-2"],
+    ["a null final id clears the reported one", "thread-1", { continuable: false, reason: "x", backendSessionId: null }, null],
+    ["an unchanged, already-reported final id is not re-sent", "thread-1", { continuable: true, backendSessionId: "thread-1" }, undefined],
+    ["a final id never reported (no discovery) is sent", null, { continuable: true, backendSessionId: "thread-9" }, "thread-9"],
+    ["null with nothing ever discovered is not sent", null, { continuable: false, backendSessionId: null }, undefined],
+  ])("finalize backendSessionId: %s", async (_label, discovered, verdict, expected) => {
+    const adapter = normalizeAdapter({
+      id: "fake",
+      prepareArgs: (args) => ({ args, backendSessionId: null, continuable: true }),
+      discoverSessionId: async () => discovered,
+      finalize: async () => verdict,
+    });
+    const server = fakeServer();
+    const sync = new CliSessionSync({
+      agent: { url: "https://c.example", apiKey: SECRET, agentUuid: AGENT_UUID }, agentType: "fake", cwd: "/w", childEnv: {},
+      fetchImpl: server.fetchImpl, logger: memLogger(), adapter, stderr: cap().stderr, pollIntervalMs: 5, heartbeatIntervalMs: 1000,
+    });
+    expect((await sync.register(["x"])).active).toBe(true);
+    sync.started();
+    if (discovered) await vi.waitFor(() => expect(server.of("heartbeat").some((h) => h.body.backendSessionId === discovered)).toBe(true));
+    await sync.finish();
+    const body = server.of("release")[0].body;
+    if (expected === undefined) expect(body).not.toHaveProperty("backendSessionId");
+    else expect(body).toHaveProperty("backendSessionId", expected);
   });
 });
 
@@ -601,5 +631,85 @@ describe("sync logger", () => {
   it("never throws when the log cannot be written", () => {
     const logger = createSyncLogger({ home: tmp, appendFile: () => { throw new Error("EACCES"); } });
     expect(() => logger.error("x")).not.toThrow();
+  });
+});
+
+// ─── cli_session token usage ─────────────────────────────────────────────────
+
+// Streaming writes one transcript line per content block; every line repeats the message
+// id and carries that moment's usage, the last line holding the final output count.
+const usageLine = (id, model, usage, content, extra = {}) => ({
+  type: "assistant", ...extra,
+  message: { id, model, role: "assistant", content, usage: { service_tier: "standard", ...usage } },
+});
+const OPUS_CHUNKS = [
+  usageLine("msg_A", "claude-opus-5-5", { input_tokens: 3, cache_creation_input_tokens: 1200, cache_read_input_tokens: 15000, output_tokens: 1 }, [{ type: "thinking", thinking: "" }]),
+  usageLine("msg_A", "claude-opus-5-5", { input_tokens: 3, cache_creation_input_tokens: 1200, cache_read_input_tokens: 15000, output_tokens: 1 }, [{ type: "text", text: "Looking" }]),
+  usageLine("msg_A", "claude-opus-5-5", { input_tokens: 3, cache_creation_input_tokens: 1200, cache_read_input_tokens: 15000, output_tokens: 88 }, [{ type: "tool_use", id: "t1", name: "Bash", input: {} }]),
+];
+const HAIKU_LINE = usageLine("msg_B", "claude-haiku-5-5", { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 400, output_tokens: 5 }, [{ type: "text", text: "Done." }]);
+const SYNTHETIC_LINE = usageLine("msg_C", "<synthetic>", { input_tokens: 0, output_tokens: 0 }, [{ type: "text", text: "No response requested." }]);
+const SIDECHAIN_LINE = usageLine("msg_D", "claude-haiku-5-5", { input_tokens: 999, output_tokens: 999 }, [{ type: "text", text: "sub" }], { isSidechain: true });
+const DEDUPED_TOTALS = {
+  inputTokens: 13, outputTokens: 93, cacheCreationTokens: 1200, cacheReadTokens: 15400,
+  model: "claude-opus-5-5", source: "claude_code",
+};
+
+describe("createClaudeUsageAccumulator", () => {
+  it("counts each message id once, from its last line, and attributes the run to the heaviest model", () => {
+    const acc = createClaudeUsageAccumulator();
+    for (const entry of [...OPUS_CHUNKS, HAIKU_LINE, SYNTHETIC_LINE, SIDECHAIN_LINE, { type: "user", message: { role: "user", content: "hi" } }]) acc.add(entry);
+    expect(acc.total()).toEqual(DEDUPED_TOTALS);
+  });
+
+  it("skips compact summaries and sidechains, like the transcript filter", () => {
+    const acc = createClaudeUsageAccumulator();
+    acc.add(HAIKU_LINE);
+    acc.add(usageLine("msg_S", "claude-opus-5-5", { input_tokens: 50_000, output_tokens: 2_000 }, [{ type: "text", text: "summary" }], { isCompactSummary: true }));
+    acc.add(SIDECHAIN_LINE);
+    expect(acc.total()).toEqual({ inputTokens: 10, outputTokens: 5, cacheCreationTokens: 0, cacheReadTokens: 400, model: "claude-haiku-5-5", source: "claude_code" });
+  });
+
+  it("returns null with no assistant usage, or only synthetic messages", () => {
+    const acc = createClaudeUsageAccumulator();
+    expect(acc.total()).toBeNull();
+    acc.add(SYNTHETIC_LINE);
+    acc.add({ type: "assistant", message: { role: "assistant", content: [] } });
+    expect(acc.total()).toBeNull();
+  });
+
+  it("treats malformed counts as 0 and rounds fractional ones, like the daemon path", () => {
+    const acc = createClaudeUsageAccumulator();
+    acc.add(usageLine("msg_X", "claude-sonnet-5-5", { input_tokens: "7", output_tokens: -1, cache_read_input_tokens: 2.5 }, []));
+    acc.add(usageLine("msg_Y", "claude-sonnet-5-5", { input_tokens: 4, output_tokens: 6 }, []));
+    expect(acc.total()).toEqual({ inputTokens: 4, outputTokens: 6, cacheCreationTokens: 0, cacheReadTokens: 3, model: "claude-sonnet-5-5", source: "claude_code" });
+  });
+});
+
+describe("cli_session release carries the run's TokenUsage", () => {
+  it("uploads de-duplicated transcript usage with model set on release", async () => {
+    const t = launchOpts({
+      spawn: makeSpawn((child, argv, options) => {
+        const file = claudeTranscriptFile(argv[1], options.cwd);
+        writeLines(file, [{ type: "user", message: { role: "user", content: "fix the bug" }, origin: { kind: "human" } }, ...OPUS_CHUNKS.slice(0, 2)]);
+        setTimeout(() => writeLines(file, [OPUS_CHUNKS[2], HAIKU_LINE, SYNTHETIC_LINE, SIDECHAIN_LINE]), 20);
+        setTimeout(() => child.emit("close", 0, null), 45);
+      }),
+    });
+    expect(await runAgentLaunch(["--name", "work"], t.o)).toBe(0);
+    const [release] = t.server.of("release");
+    expect(release.body.usage).toEqual(DEDUPED_TOTALS);
+    expect(release.body.usage.model).toBe("claude-opus-5-5");
+  });
+
+  it("omits usage when the transcript holds no assistant usage", async () => {
+    const t = launchOpts({
+      spawn: makeSpawn((child, argv, options) => {
+        writeLines(claudeTranscriptFile(argv[1], options.cwd), [{ type: "user", message: { role: "user", content: "hi" }, origin: { kind: "human" } }]);
+        setTimeout(() => child.emit("close", 0, null), 10);
+      }),
+    });
+    expect(await runAgentLaunch(["--name", "work"], t.o)).toBe(0);
+    expect(t.server.of("release")[0].body).not.toHaveProperty("usage");
   });
 });

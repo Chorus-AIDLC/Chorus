@@ -1285,6 +1285,16 @@ export async function getAcceptanceStatus(
 }
 
 // Check acceptance criteria gate for verify→done transition
+/** Lightweight AC rows (required + verification status) for scope summaries. */
+export async function listAcceptanceCriteriaStatus(
+  taskUuid: string,
+): Promise<Array<{ required: boolean; status: string }>> {
+  return prisma.acceptanceCriterion.findMany({
+    where: { taskUuid },
+    select: { required: true, status: true },
+  });
+}
+
 export async function checkAcceptanceCriteriaGate(
   taskUuid: string,
 ): Promise<{ allowed: boolean; reason?: string; summary?: AcceptanceSummary; unresolvedCriteria?: AcceptanceCriterionResponse[] }> {

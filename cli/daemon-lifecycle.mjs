@@ -13,6 +13,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   openSync,
@@ -26,6 +27,7 @@ import { dirname, join } from "node:path";
 /** Default IO bundle — overridable per-call for tests (no real disk/process). */
 function defaultIO() {
   return {
+    closeSync,
     existsSync,
     mkdirSync,
     openSync,
@@ -266,18 +268,31 @@ export function startBackground(spec, io = defaultIO()) {
   // Append so restarts keep history; the child owns the fd after spawn.
   const out = io.openSync(logFile, "a");
 
-  const child = io.spawn(spec.nodePath, spec.args, {
-    cwd: spec.cwd ?? process.cwd(),
-    env: { ...(spec.env ?? {}) },
-    // POSIX: detached:true makes the child a process-group leader so it survives
-    // the parent and the controlling terminal closing. Windows: detached spawns
-    // its own process group too; windowsHide prevents a new console window.
-    detached: true,
-    windowsHide: true,
-    // No stdin; stdout+stderr → the logfile fd. shell:false (default) — no shell
-    // word-splitting / injection surface (args is an array).
-    stdio: ["ignore", out, out],
-  });
+  let child;
+  try {
+    child = io.spawn(spec.nodePath, spec.args, {
+      cwd: spec.cwd ?? process.cwd(),
+      env: { ...(spec.env ?? {}) },
+      // POSIX: detached:true makes the child a process-group leader so it survives
+      // the parent and the controlling terminal closing. Windows: detached spawns
+      // its own process group too; windowsHide prevents a new console window.
+      detached: true,
+      windowsHide: true,
+      // No stdin; stdout+stderr → the logfile fd. shell:false (default) — no shell
+      // word-splitting / injection surface (args is an array).
+      stdio: ["ignore", out, out],
+    });
+  } finally {
+    // The child holds its own dup of the fd; keeping ours open leaks one per start.
+    io.closeSync(out);
+  }
+  // A failed spawn (bad cwd, EAGAIN) emits 'error' asynchronously; with no
+  // listener that is an uncaught exception.
+  child.on?.("error", () => {});
+  if (child.pid === undefined) {
+    // No pid means the spawn itself failed: do not record a pidfile for it.
+    throw new Error(`failed to spawn the background daemon (${spec.nodePath})`);
+  }
 
   // Let the parent exit without waiting on the child (POSIX + Windows).
   child.unref?.();

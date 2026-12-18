@@ -1317,17 +1317,18 @@ describe("submitProposal", () => {
     expect(mockEventBus.emitChange).toHaveBeenCalled();
   });
 
-  it.each([[false, 0], [true, 1]])("records the Team handoff activity only in projects with a Team (hasTeams=%s)", async (hasTeams, calls) => {
+  it("records the submitted activity in every project (drives proposal_submitted + any Team handoff)", async () => {
     const { createActivity } = await import("@/services/activity.service");
-    const { projectHasTeams } = await import("@/services/idea-team.service");
     vi.mocked(createActivity).mockClear();
-    vi.mocked(projectHasTeams).mockResolvedValueOnce(hasTeams);
     const proposal = dbProposal({ status: "draft", inputType: "idea", inputUuids: ["idea-1"], documentDrafts: [validDocDraft()], taskDrafts: [validTaskDraft()], description: "Good proposal" });
     mockPrisma.proposal.findFirst.mockResolvedValue(proposal);
     mockPrisma.idea.findMany.mockResolvedValue([{ uuid: "idea-1", title: "Idea", elaborationStatus: "resolved" }]);
     mockPrisma.proposal.update.mockResolvedValue(dbProposal({ ...proposal, status: "pending" }));
     await submitProposal(proposal.uuid, COMPANY_UUID, { actorType: "agent", actorUuid: "agent-1" });
-    expect(createActivity).toHaveBeenCalledTimes(calls);
+    expect(createActivity).toHaveBeenCalledTimes(1);
+    expect(createActivity).toHaveBeenCalledWith(expect.objectContaining({
+      targetType: "proposal", targetUuid: proposal.uuid, action: "submitted", actorType: "agent", actorUuid: "agent-1",
+    }));
   });
 
   it("should NOT auto-transition input ideas on submit (status derived from proposal/tasks)", async () => {

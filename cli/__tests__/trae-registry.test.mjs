@@ -51,8 +51,8 @@ describe("static registry literals match CODEX_FAMILY.trae", () => {
     expect(resolveBinaryName("trae")).toEqual({ type: "trae", binary: "traecli" });
   });
 
-  it("AGENT_MENU lists TRAE CLI (profile displayName) after claude-code, codex, kiro, pi", () => {
-    expect(AGENT_MENU.map((r) => r.value)).toEqual(["claude-code", "codex", "kiro", "pi", "trae"]);
+  it("AGENT_MENU lists TRAE CLI (profile displayName) after claude-code, codex, kiro, pi (agy last)", () => {
+    expect(AGENT_MENU.map((r) => r.value)).toEqual(["claude-code", "codex", "kiro", "pi", "trae", "agy"]);
     expect(AGENT_MENU.find((r) => r.value === "trae").label).toBe(TRAE.displayName);
   });
 
@@ -69,8 +69,8 @@ describe("agent-type acceptance", () => {
     expect(DAEMON_KNOWN_AGENTS).toContain("trae");
   });
 
-  it("client-args accepts exactly claude-code, codex, kiro, dsh, pi, trae (not offline)", () => {
-    expect([...CLIENT_KNOWN_AGENTS]).toEqual(["claude-code", "codex", "kiro", "dsh", "pi", "trae"]);
+  it("client-args accepts exactly claude-code, codex, kiro, dsh, pi, trae, agy (not offline)", () => {
+    expect([...CLIENT_KNOWN_AGENTS]).toEqual(["claude-code", "codex", "kiro", "dsh", "pi", "trae", "agy"]);
     expect(CLIENT_KNOWN_AGENTS.has("offline")).toBe(false);
     // Every client-accepted value is a daemon-known backend.
     for (const a of CLIENT_KNOWN_AGENTS) expect(DAEMON_KNOWN_AGENTS).toContain(a);

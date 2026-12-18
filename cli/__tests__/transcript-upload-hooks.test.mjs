@@ -691,6 +691,7 @@ describe("createTranscriptUploadHooks — flush-on-exit (onSessionEnd, fix #444)
     await expect(hooks.onSessionEnd({ sessionId: SID })).resolves.toEqual({
       relayError: null,
       usage: null,
+      rateLimits: null,
     });
     expect(fetchImpl).not.toHaveBeenCalled();
   });

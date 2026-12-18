@@ -18,6 +18,7 @@ const surfaces = [
   ["plugins/chorus/skills", "research", "", ""],
   ["packages/openclaw-plugin/skills", "research", "", ""],
   ["public/kiro-plugin/.kiro/skills", "chorus-research", "chorus-", ""],
+  ["public/agy-plugin/skills", "chorus-research", "chorus-", ""],
   ["packages/chorus-pi/skills", "research", "", ""],
   ["packages/chorus-dsh/skills", "research-chorus", "", "-chorus"],
   ["public/skill", "research-chorus", "", "-chorus"],

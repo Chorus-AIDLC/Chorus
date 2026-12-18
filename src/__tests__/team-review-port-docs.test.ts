@@ -1,9 +1,10 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { joinAgySkill } from "./helpers/agy-skill";
 
 const root = path.resolve(__dirname, "../..");
-const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+const read = (file: string) => joinAgySkill(root, file, readFileSync(path.join(root, file), "utf8"));
 const version = JSON.parse(read("package.json")).version;
 const skillVersion = JSON.parse(read("public/chorus-plugin/.claude-plugin/plugin.json")).version;
 const codexVersion = JSON.parse(read("plugins/chorus/.codex-plugin/plugin.json")).version;
@@ -17,6 +18,7 @@ const surfaceVersions: Record<string, string> = {
   OpenClaw: openclawVersion,
   Hermes: version,
   dsh: dshVersion,
+  agy: JSON.parse(read("public/agy-plugin/plugin.json")).version,
 };
 const surfaces = [
   { name: "Codex/TRAE", dir: "plugins/chorus/skills", prefix: "", suffix: "", mechanics: ["spawn_agent", "TRAE CLI uses `Agent`"], fallback: false,
@@ -31,6 +33,8 @@ const surfaces = [
     reviewer: (kind: string) => `packages/chorus-hermes/chorus/skills/chorus-${kind}-reviewer/SKILL.md` },
   { name: "dsh", dir: "packages/chorus-dsh/skills", prefix: "", suffix: "-chorus", mechanics: ["`subagent`", "run_in_background: false", "`skill` tool"], fallback: true,
     reviewer: (kind: string) => `packages/chorus-dsh/skills/${kind}-reviewer-chorus/SKILL.md` },
+  { name: "agy", dir: "public/agy-plugin/skills", prefix: "chorus-", suffix: "", mechanics: ["invoke_subagent", "agy selects"], fallback: false,
+    reviewer: (kind: string) => `public/agy-plugin/agents/chorus-${kind}-reviewer.md` },
 ];
 
 function section(text: string, heading: string): string {
@@ -123,12 +127,13 @@ describe("Team review protocol host parity", () => {
 
   it("aligns manifests, lockfile and hardcoded MCP client versions", () => {
     expect(codexVersion).toBe(skillVersion);
+    expect(surfaceVersions.agy).toBe(skillVersion);
     expect(JSON.parse(read("packages/chorus-hermes/chorus-mcp/plugin.json")).version).toBe(version);
     const lock = JSON.parse(read("packages/openclaw-plugin/package-lock.json"));
     expect(lock.version).toBe(openclawVersion);
     expect(lock.packages[""].version).toBe(openclawVersion);
     expect(read("packages/chorus-hermes/chorus/plugin.yaml")).toContain(`version: ${version}\n`);
-    for (const file of ["plugins/chorus/hooks/chorus-mcp-call.sh", "public/kiro-plugin/bin/chorus-api.sh"]) {
+    for (const file of ["plugins/chorus/hooks/chorus-mcp-call.sh", "public/kiro-plugin/bin/chorus-api.sh", "public/agy-plugin/scripts/chorus-api.sh"]) {
       expect(read(file)).toContain(`"version":"${skillVersion}"`);
     }
     expect(read("packages/chorus-pi/bin/chorus-mcp-call.sh")).toContain(`"version":"${piVersion}"`);

@@ -35,6 +35,12 @@ const PROTECTED = {
     long: "profile patch dump-config dump-default-config resume session session-id cwd rpc mode prompt",
     short: "",
   },
+  // Google Antigravity CLI (agy 1.5.25 `agy --help`): prompt/stream transport,
+  // conversation identity, permission posture and remote/sandbox modes are daemon-owned.
+  agy: {
+    long: "print prompt prompt-interactive input-format output-format json-schema print-timeout conversation resume continue dangerously-skip-permissions sandbox mode settings add-dir remote-agent remote-control new-project project",
+    short: "pcri",
+  },
   opencode: {
     long: "continue session fork prompt agent port hostname mdns mdns-domain cors",
     short: "cs",
@@ -74,6 +80,13 @@ const ARITIES = {
     aliases: { "-p": "--print", "-c": "--continue", "-r": "--resume", "-n": "--name", "-nt": "--no-tools", "-nbt": "--no-builtin-tools", "-t": "--tools", "-xt": "--exclude-tools", "-e": "--extension", "-ne": "--no-extensions", "-ns": "--no-skills", "-np": "--no-prompt-templates", "-nc": "--no-context-files", "-a": "--approve", "-na": "--no-approve" },
   },
   dsh: { zero: "dump-config dump-default-config", one: "profile patch" },
+  // agy uses Go's flag package: booleans never take the next token, every other
+  // flag takes exactly one value (`-p` takes the PROMPT as its value).
+  agy: {
+    zero: "continue dangerously-skip-permissions disable-slash-commands new-project remote-agent remote-control sandbox",
+    one: "add-dir agent conversation effort input-format json-schema log-file mode model output-format print print-timeout project prompt prompt-interactive resume settings",
+    aliases: { "-c": "--continue", "-i": "--prompt-interactive", "-p": "--print", "-r": "--conversation" },
+  },
   opencode: {
     zero: "print-logs pure continue fork mdns",
     one: "log-level model session prompt agent port hostname mdns-domain",
@@ -275,6 +288,7 @@ const SINGLETONS = {
   trae: { "--model": "model", "-m": "model" },
   kiro: { "--model": "model", "--effort": "effort" },
   pi: { "--model": "model", "--thinking": "thinking", "--provider": "provider" },
+  agy: { "--model": "model", "--effort": "effort" },
   opencode: { "--model": "model", "-m": "model" },
   openclaw: { "--model": "model", "--thinking": "thinking" },
 };

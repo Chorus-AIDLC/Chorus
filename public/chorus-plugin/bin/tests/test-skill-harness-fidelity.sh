@@ -147,13 +147,13 @@ echo ""
 # Literal phrases only. Do NOT add a proximity rule pairing `run_in_background`
 # with "foreground"/"synchronous"/"inline": dsh legitimately keeps
 # `run_in_background: false`, so such a rule would fail a correct tree.
-echo "Check 2 — no foreground/inline-VERDICT reviewer promise (chorus-plugin, kiro-plugin, chorus-dsh)"
+echo "Check 2 — no foreground/inline-VERDICT reviewer promise (chorus-plugin, kiro-plugin, agy-plugin, chorus-dsh)"
 # Three separate quoted arguments, NOT one space-joined string: a repo checked out
 # under a path containing a space (e.g. /Users/me/My Repos/Chorus) would have that
 # string word-split into non-existent paths, grep would error, and the guard would
 # have reported PASS having scanned nothing. Bash 3.2 has indexed arrays (only
 # associative ones are 4+), so an array is fine here.
-SCOPE2=("$ROOT/public/chorus-plugin" "$ROOT/public/kiro-plugin" "$ROOT/packages/chorus-dsh")
+SCOPE2=("$ROOT/public/chorus-plugin" "$ROOT/public/kiro-plugin" "$ROOT/public/agy-plugin" "$ROOT/packages/chorus-dsh")
 CHECK2_FAILED=0
 # Bash 3.2: no arrays / no readarray — one literal per line, split on newlines.
 PATTERNS_2='reviewer synchronously
@@ -200,6 +200,7 @@ echo ""
 PR_FILES='public/chorus-plugin/agents/proposal-reviewer.md
 plugins/chorus/skills/chorus-proposal-reviewer/SKILL.md
 public/kiro-plugin/.kiro/agents/chorus-proposal-reviewer.json
+public/agy-plugin/agents/chorus-proposal-reviewer.md
 packages/chorus-pi/agents/chorus-proposal-reviewer.md
 packages/chorus-dsh/skills/proposal-reviewer-chorus/SKILL.md
 packages/openclaw-plugin/skills/proposal-reviewer/SKILL.md

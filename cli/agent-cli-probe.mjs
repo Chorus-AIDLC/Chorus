@@ -14,6 +14,7 @@ import { CODEX_FAMILY, resolveFamilyPath } from "./codex-family.mjs";
 import { resolveDshPath } from "./dsh-spawner.mjs";
 import { resolveKiroPath } from "./kiro-spawner.mjs";
 import { resolvePiPath } from "./pi-spawner.mjs";
+import { resolveAgyPath } from "./agy-spawner.mjs";
 
 /** Resolve the TRAE CLI (`traecli`) executable; CHORUS_TRAE_PATH overrides. */
 export function resolveTraePath(deps = {}) {
@@ -32,6 +33,7 @@ const RESOLVER_KEY = Object.freeze({
   dsh: "resolveDshPath",
   pi: "resolvePiPath",
   trae: "resolveTraePath",
+  agy: "resolveAgyPath",
 });
 
 const DEFAULT_RESOLVERS = Object.freeze({
@@ -41,6 +43,7 @@ const DEFAULT_RESOLVERS = Object.freeze({
   resolveDshPath,
   resolvePiPath,
   resolveTraePath,
+  resolveAgyPath,
 });
 
 /**

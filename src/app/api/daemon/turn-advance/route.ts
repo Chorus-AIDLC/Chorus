@@ -30,6 +30,7 @@ import {
   DAEMON_REPORTABLE_INTERRUPT_REASONS,
   advanceTurnForWake,
 } from "@/services/daemon-session.service";
+import { normalizeTokenUsage, tokenUsageBodySchema } from "@/lib/token-usage-schema";
 
 // Body: the connection reporting the advance, the session business key, the target
 // status, and the OPTIONAL wake-triggering entity (for the weak executionUuid link).
@@ -72,18 +73,7 @@ const bodySchema = z
     // non-negative ints (nullable — a backend fills only what it can report); `model` is a
     // bounded string; `source` names the producing backend. Meaningful only on a terminal
     // edge — the service persists it on → ended/interrupted and ignores it on → running.
-    // `.strict()` rejects unknown keys so a malformed/oversized blob can't ride through.
-    usage: z
-      .object({
-        inputTokens: z.number().int().nonnegative().nullish(),
-        outputTokens: z.number().int().nonnegative().nullish(),
-        cacheCreationTokens: z.number().int().nonnegative().nullish(),
-        cacheReadTokens: z.number().int().nonnegative().nullish(),
-        model: z.string().max(200).nullish(),
-        source: z.string().min(1).max(60),
-      })
-      .strict()
-      .nullish(),
+    usage: tokenUsageBodySchema.nullish(),
   })
   .refine((b) => b.status === "interrupted" || b.interruptedReason == null, {
     message: "interruptedReason is only valid with status=interrupted",
@@ -171,19 +161,7 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     interruptedReason: interruptedReason ?? undefined,
     relayError: transcriptRelayError ?? undefined,
     wakeError: wakeError ?? undefined,
-    // Normalize the Zod-parsed usage (optional fields are number|null|undefined) into the
-    // clean TokenUsage shape (number|null) the service persists — undefined → null so the
-    // stored JSON has an explicit null for a field the backend didn't report.
-    usage: usage
-      ? {
-          inputTokens: usage.inputTokens ?? null,
-          outputTokens: usage.outputTokens ?? null,
-          cacheCreationTokens: usage.cacheCreationTokens ?? null,
-          cacheReadTokens: usage.cacheReadTokens ?? null,
-          model: usage.model ?? null,
-          source: usage.source,
-        }
-      : undefined,
+    usage: usage ? normalizeTokenUsage(usage) : undefined,
   });
 
   if (!result.ok) {

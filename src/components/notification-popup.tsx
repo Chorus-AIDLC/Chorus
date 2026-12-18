@@ -15,6 +15,7 @@ import {
   Flag,
   Lightbulb,
   Search,
+  Inbox,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { staggerItem } from "@/lib/animation";
@@ -41,6 +42,8 @@ interface Notification {
   actorName: string;
   readAt: string | null;
   createdAt: string;
+  // Derived on list (D8): present only for wait-type actions; false = wait resolved.
+  stillPending?: boolean;
 }
 
 // ===== Utility: hash-based color for project badges =====
@@ -91,6 +94,8 @@ function getTypeIcon(action: string) {
       return { Icon: RefreshCw, color: "text-blue-500" };
     case "report_created":
       return { Icon: Flag, color: "text-emerald-600" };
+    case "pending_digest":
+      return { Icon: Inbox, color: "text-primary" };
     default:
       return { Icon: Send, color: "text-muted-foreground" };
   }
@@ -122,6 +127,11 @@ function useRelativeTime(t: ReturnType<typeof useTranslations>) {
 function getEntityPath(notification: Notification): string {
   const { action, entityType, entityUuid, projectUuid } = notification;
   const base = `/projects/${projectUuid}`;
+  // Daily pending digest (entityType "project") opens the Pending page filtered
+  // to the digest's project.
+  if (action === "pending_digest") {
+    return `/pending?project=${encodeURIComponent(projectUuid)}`;
+  }
   // Reports notify on the parent Idea (entityType: "idea"). Deep-link to the
   // dashboard's Idea panel — `panel=<ideaUuid>` selects which Idea to open and
   // `tab=overview` opens the overview tab where ReportsList renders inline
@@ -293,6 +303,15 @@ export function NotificationPopup({ onClose }: NotificationPopupProps) {
           <div className="text-[12px] text-muted-foreground break-words">
             {t(`types.${notification.action}` as Parameters<typeof t>[0])}
           </div>
+          {notification.stillPending === false && (
+            <Badge
+              variant="outline"
+              data-testid="notification-no-longer-pending"
+              className="mt-1 h-auto px-1.5 py-0 text-[10px] font-normal text-muted-foreground border-border bg-muted"
+            >
+              {t("noLongerPending")}
+            </Badge>
+          )}
 
           {/* Actor + time — wrap so a long actor name does not overflow
               the dropdown horizontally */}

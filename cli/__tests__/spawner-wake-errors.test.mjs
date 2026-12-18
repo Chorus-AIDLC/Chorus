@@ -7,12 +7,13 @@ import { CodexSpawner } from "../codex-spawner.mjs";
 import { PiSpawner } from "../pi-spawner.mjs";
 import { KiroSpawner } from "../kiro-spawner.mjs";
 import { DshSpawner } from "../dsh-spawner.mjs";
+import { AgySpawner } from "../agy-spawner.mjs";
 import { appServerChild } from "./fixtures/codex-app-server-child.mjs";
 
 const ANCHOR = "11111111-1111-4111-8111-111111111111";
 const DSH_ID = "chorus-11111111111141118111111111111111";
 const QUIET = { info() {}, warn() {}, error() {} };
-const CLASSES = { claude: ClaudeSpawner, codex: CodexSpawner, pi: PiSpawner, kiro: KiroSpawner, dsh: DshSpawner };
+const CLASSES = { claude: ClaudeSpawner, codex: CodexSpawner, pi: PiSpawner, kiro: KiroSpawner, dsh: DshSpawner, agy: AgySpawner };
 const SOURCES = Object.keys(CLASSES);
 const REDACTION_FIXTURE = JSON.parse(readFileSync(
   new URL("./fixtures/wake-errors/recoverable-credentials.json", import.meta.url), "utf8",
@@ -47,7 +48,8 @@ function plainChild(source) {
     return true;
   });
   child.stdin.end = vi.fn(() => {
-    if (source !== "kiro") queueMicrotask(() => child.exit(0));
+    // kiro/agy read one stdin payload then keep running; EOF is not their exit.
+    if (source !== "kiro" && source !== "agy") queueMicrotask(() => child.exit(0));
   });
   return child;
 }
@@ -62,6 +64,7 @@ function makeSpawner(source, opts = {}) {
     reconstructTranscript: null,
     getThreadIdFn: () => null, setThreadIdFn: vi.fn(),
     getUsageSnapshotFn: () => null, setUsageSnapshotFn: vi.fn(), hasChorusMcpServerFn: () => true,
+    getConversationIdFn: () => null, setConversationIdFn: vi.fn(), readTranscriptFn: null,
     uuidFn: () => ANCHOR, shutdownTimeoutMs: 30, timeoutMs: 200,
     cleanupTimeoutMs: 30, stdioGraceMs: 5,
     rpcLimits: { initializeTimeoutMs: 100, threadSetupTimeoutMs: 100, turnStartTimeoutMs: 100 },
@@ -70,7 +73,7 @@ function makeSpawner(source, opts = {}) {
 }
 const wake = (spawner, extra = {}) => spawner.wake({ prompt: "go", sessionId: ANCHOR, isNew: true, ...extra });
 
-describe.each(["claude", "kiro", "dsh", "pi"])("%s early-exit diagnostics", (source) => {
+describe.each(["claude", "kiro", "dsh", "pi", "agy"])("%s early-exit diagnostics", (source) => {
   it.each(["short", "large"])("keeps the real stderr reason for a %s prompt and immediate process exit", async (size) => {
     const result = await wake(makeSpawner(source, {
       spawnImpl: (_command, _args, options) => spawn(process.execPath, ["-e", [
@@ -216,7 +219,10 @@ function complete(source, child) {
   else if (source === "dsh") child.send({ jsonrpc: "2.0", method: "session.status",
     params: { sessionId: DSH_ID, status: "idle" } });
   else if (source === "claude") child.send({ type: "result", subtype: "success", is_error: false });
-  else child.exit(0);
+  else if (source === "agy") {
+    child.send({ event: "result", result: { status: "SUCCESS", response: "", num_turns: 1 } });
+    child.exit(0);
+  } else child.exit(0);
 }
 
 describe.each(SOURCES)("%s wake error contract", (source) => {
@@ -287,7 +293,7 @@ describe.each(SOURCES)("%s wake error contract", (source) => {
   it("fails prompt/protocol delivery even if closing stdin yields raw exit zero", async () => {
     const child = source === "codex" ? appServerChild() : plainChild(source);
     child.stdin.write = vi.fn(() => { throw new Error("stdin write rejected"); });
-    if (source === "kiro") child.stdin.end = () => queueMicrotask(() => child.exit(0));
+    if (source === "kiro" || source === "agy") child.stdin.end = () => queueMicrotask(() => child.exit(0));
     const result = await wake(makeSpawner(source, { spawnImpl: () => child }));
     expect(result.exitCode).not.toBe(0);
     expect(result.wakeError).toMatchObject({ source, kind: "protocol", exitCode: 0 });

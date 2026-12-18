@@ -21,7 +21,7 @@
 // Server contract (src/app/api/daemon-sessions/cli/**, src/app/api/daemon/transcript):
 //   POST /api/daemon-sessions/cli                      {agentType,host,cwd,ideaUuid?,backendSessionId?,title?,continuable?}
 //   POST /api/daemon-sessions/cli/:uuid/heartbeat      {leaseHolder, backendSessionId?}   409 stale holder
-//   POST /api/daemon-sessions/cli/:uuid/release        {leaseHolder, continuable, reason?} 409 already released
+//   POST /api/daemon-sessions/cli/:uuid/release        {leaseHolder, continuable, reason?, usage?} 409 already released
 //   POST /api/daemon/transcript                        {turnUuid, messages:[{role,text}]}
 // A 404 on registration means the server predates this feature → warn + launch unsynced.
 
@@ -476,6 +476,20 @@ export class CliSessionSync {
     const continuable = this.continuable && verdict?.continuable === true;
     const releaseReason = reason ?? (this.signal ? `signal:${this.signal}` : "exit");
     const body = { leaseHolder: this.session.leaseHolder, continuable, reason: continuable ? releaseReason : `${releaseReason}; not continuable: ${verdict?.reason ?? this.ctx.inspection?.reason ?? "unknown"}` };
+    // Authoritative final backend id (adapter opt-in, e.g. agy after `/new` or a failed
+    // ownership recheck): replaces (string) / clears (null) the server's write-once id.
+    const finalId = verdict && Object.prototype.hasOwnProperty.call(verdict, "backendSessionId") ? verdict.backendSessionId : undefined;
+    if (finalId === null || (typeof finalId === "string" && finalId)) {
+      const reported = this.backendIdReported ? this.ctx.backendSessionId : null;
+      if (finalId !== this.ctx.backendSessionId || finalId !== reported) body.backendSessionId = finalId;
+      this.ctx.backendSessionId = finalId;
+    }
+    try {
+      const usage = this.adapter.turnUsage(this.ctx);
+      if (usage) body.usage = usage;
+    } catch (err) {
+      this.logger.warn(`[sync] ${this.adapter.id} turnUsage threw: ${err?.message ?? err}`);
+    }
     const res = await this.client.release(this.session.sessionUuid, body, Math.max(1, Math.min(this.requestTimeoutMs, remaining())));
     if (res.ok) this.logger.info(`[sync] released session ${this.session.sessionUuid} (continuable=${continuable}, delivered=${(res.data?.deliveredTurnUuids ?? []).length})`);
     if (!flushOk) {

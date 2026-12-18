@@ -10,6 +10,7 @@ import { CodexSpawner } from "../codex-spawner.mjs";
 import { DshSpawner } from "../dsh-spawner.mjs";
 import { KiroSpawner } from "../kiro-spawner.mjs";
 import { PiSpawner } from "../pi-spawner.mjs";
+import { AgySpawner } from "../agy-spawner.mjs";
 
 const logger = { info() {}, warn() {}, error() {} };
 const creds = { url: "https://example.test", apiKey: "cho_test" };
@@ -43,6 +44,15 @@ describe("selectSpawner", () => {
     expect(s).not.toBeInstanceOf(ClaudeSpawner);
     expect(s).not.toBeInstanceOf(OfflineSpawner);
     expect(s.creds).toEqual(creds);
+  });
+
+  it("returns an AgySpawner for agy — NOT the claude-code default", () => {
+    const s = selectSpawner("agy", { logger, permissionMode: "yolo", creds });
+    expect(s).toBeInstanceOf(AgySpawner);
+    expect(s).not.toBeInstanceOf(ClaudeSpawner);
+    expect(s.creds).toEqual(creds);
+    expect(s.permissionMode).toBe("yolo");
+    expect(selectSpawner("agy", { logger, permissionMode: "chorus", creds }).permissionMode).toBe("chorus");
   });
 
   it("threads permissionMode into the selected spawner", () => {

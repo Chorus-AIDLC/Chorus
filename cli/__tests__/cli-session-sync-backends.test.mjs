@@ -19,6 +19,8 @@ import {
   createCodexFamilyAdapter, makeCodexInspector, scanRollouts, rolloutRoots, createRolloutMessageMapper, parseSessionMeta,
 } from "../cli-session-sync/codex.mjs";
 import { createKiroAdapter, inspectKiroArgs, scanKiroSessions } from "../cli-session-sync/kiro.mjs";
+import { AGY_LAUNCH_FILE_ENV, createAgyAdapter } from "../cli-session-sync/agy.mjs";
+import { agySessionMap } from "../agy-session-map.mjs";
 import { backendSessionKey } from "../backend-session-identity.mjs";
 import { CODEX_FAMILY } from "../codex-family.mjs";
 import { familySessionMap } from "../codex-session-map.mjs";
@@ -323,6 +325,245 @@ describe("codex/trae launcher end-to-end", () => {
   });
 });
 
+// ─── agy (launch-file ownership) ─────────────────────────────────────────────
+
+describe("agy launcher end-to-end (launch-file ownership)", () => {
+  const OWN = "a214136a-6cd2-442f-96e4-4e9364351f55";
+  const OTHER = "054712f2-a9f9-40ee-bbdd-8c37283181cc";
+  const writeConv = (home, id, user, reply, at) => {
+    const dir = join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs");
+    writeJsonl(join(dir, "transcript_full.jsonl"), [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at, content: `<USER_REQUEST>\n${user}\n</USER_REQUEST>` },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at, model: "m", content: reply },
+    ]);
+  };
+  const launch = async ({ hookRecords }) => {
+    const home = join(tmp, "home");
+    const mapPath = join(tmp, "chorus", "agy-sessions.json");
+    const server = fakeServer();
+    const seen = {};
+    const spawnImpl = vi.fn((command, argv, options) => {
+      const child = new EventEmitter();
+      child.kill = vi.fn();
+      seen.env = options.env;
+      seen.launchFile = options.env[AGY_LAUNCH_FILE_ENV];
+      setTimeout(() => {
+        const now = new Date().toISOString();
+        writeConv(home, OWN, "mine", "my reply", now);
+        // A concurrent agy in another terminal, created in the same window AFTER ours.
+        writeConv(home, OTHER, "someone else", "their reply", new Date(Date.now() + 1000).toISOString());
+        if (hookRecords && seen.launchFile) appendFileSync(seen.launchFile, `${OWN}\n`); // the plugin's root SessionStart
+      }, 5);
+      setTimeout(() => child.emit("close", 0, null), 60);
+      return child;
+    });
+    const adapter = normalizeAdapter(createAgyAdapter({ mapDeps: { path: mapPath }, launchDir: join(tmp, "chorus", "run") }));
+    const code = await runAgentLaunch(["--name", "work", "--", "--model", "m"], {
+      stdout: { write() {} }, stderr: { write() {} },
+      env: { PATH: "/usr/bin", HOME: home }, platform: "linux",
+      loginPath: "/x/daemon.json", isFile: () => true, cwd: join(tmp, "work"), spawnImpl,
+      readJson: () => ({ agents: [{ agentUuid: AGENT_UUID, agentName: "work", agentType: "agy", url: "https://c.example", apiKey: SECRET }] }),
+      sessionSync: { fetchImpl: server.fetchImpl, logger: memLogger(), processRef: new EventEmitter(), host: "h", pollIntervalMs: 10, flushBudgetMs: 800, adapter },
+    });
+    return { code, server, seen, mapPath };
+  };
+
+  it("uploads ONLY the conversation the plugin recorded; a concurrent root is never uploaded", async () => {
+    const { code, server, seen, mapPath } = await launch({ hookRecords: true });
+    expect(code).toBe(0);
+    expect(seen.launchFile).toMatch(/agy-launch-[0-9a-f]+\.ids$/); // reached the child's spawn env
+    expect(seen.env.CHORUS_API_KEY).toBe(SECRET);
+    const uploaded = server.of("transcript").flatMap((t) => t.body.messages);
+    expect(uploaded).toEqual([{ role: "user", text: "mine" }, { role: "assistant", text: "my reply" }]);
+    expect(JSON.stringify(uploaded)).not.toMatch(/someone else|their reply/);
+    expect(server.of("heartbeat").some((h) => h.body.backendSessionId === OWN)).toBe(true);
+    expect(server.of("release")[0].body.continuable).toBe(true);
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))).toEqual({ [KEY]: OWN });
+    expect(existsSync(seen.launchFile)).toBe(false);
+  });
+
+  it("plugin missing (nothing recorded) → nothing uploaded, released ownership_unconfirmed", async () => {
+    const { code, server, seen, mapPath } = await launch({ hookRecords: false });
+    expect(code).toBe(0);
+    expect(typeof seen.launchFile).toBe("string");
+    expect(server.of("transcript")).toHaveLength(0);
+    expect(server.of("release")[0].body).toMatchObject({ continuable: false });
+    expect(server.of("release")[0].body.reason).toMatch(/ownership_unconfirmed/);
+    expect(existsSync(mapPath)).toBe(false);
+  });
+});
+
+// ─── agy through the real CliSessionSync (fake client + timers) ─────────────
+
+describe("agy CliSessionSync: ownership resolved before any transcript read/upload", () => {
+  const A = "aaaa0001-6cd2-442f-96e4-4e9364351f55";
+  const B = "bbbb0002-6cd2-442f-96e4-4e9364351f55";
+  const C = "cccc0003-6cd2-442f-96e4-4e9364351f55"; // concurrent terminal, never in the launch file
+  const SUB = "dddd0004-6cd2-442f-96e4-4e9364351f55"; // a sub-agent conversation
+  const home = () => join(tmp, "home");
+  const brain = () => join(home(), ".gemini", "antigravity-cli", "brain");
+  const writeConv = (id, user, reply, { root = true } = {}) => {
+    const at = new Date().toISOString();
+    writeJsonl(join(brain(), id, ".system_generated", "logs", "transcript_full.jsonl"), [
+      root
+        ? { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at, content: `<USER_REQUEST>\n${user}\n</USER_REQUEST>` }
+        : { step_index: 0, source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", status: "DONE", created_at: at, content: user },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at, model: "m", content: reply },
+    ]);
+  };
+  // Timers: intervals are captured but never fire on their own (only the exit flush and
+  // an explicit `poll()` from the test drive the pump).
+  const fakeTimers = () => {
+    const intervals = [];
+    return { intervals, setTimeout, clearTimeout, setInterval: vi.fn((fn) => { intervals.push(fn); return { unref() {} }; }), clearInterval: vi.fn() };
+  };
+
+  /** register → (child runs: `during(launchFile)`) → finish, like the launcher does. */
+  const runSync = async (during) => {
+    const mapPath = join(tmp, "chorus", "agy-sessions.json");
+    const mapDeps = { path: mapPath };
+    const sessionMap = {
+      entries: vi.fn((d) => agySessionMap.entries({ ...d, ...mapDeps })),
+      set: vi.fn((k, v, d) => agySessionMap.set(k, v, { ...d, ...mapDeps })),
+      remove: vi.fn((k, v, d) => agySessionMap.remove(k, v, { ...d, ...mapDeps })),
+    };
+    const reads = [];
+    const read = vi.fn((p) => { reads.push(p); return readFileSync(p, "utf8"); });
+    const fsSpy = { readdir: vi.fn(), readdirSync: vi.fn() };
+    const adapter = normalizeAdapter(createAgyAdapter({ sessionMap, read, launchDir: join(tmp, "chorus", "run"), fs: fsSpy }));
+    const server = fakeServer();
+    const childEnv = { HOME: home() };
+    const timers = fakeTimers();
+    const sync = new CliSessionSync({
+      agent: { url: "https://c.example", apiKey: SECRET, agentUuid: AGENT_UUID }, agentType: "agy", cwd: join(tmp, "work"), childEnv,
+      platform: "linux", fetchImpl: server.fetchImpl, logger: memLogger(), adapter, stderr: { write() {} },
+      timers, pollIntervalMs: 10, heartbeatIntervalMs: 60_000, flushBudgetMs: 800, requestTimeoutMs: 2_000,
+    });
+    expect((await sync.register([])).active).toBe(true);
+    const launchFile = childEnv[AGY_LAUNCH_FILE_ENV];
+    expect(launchFile).toMatch(/agy-launch-[0-9a-f]+\.ids$/);
+    sync.started();
+    // One poll-interval tick while the child runs (started() registers heartbeat, then poll).
+    const poll = async () => {
+      timers.intervals[1]();
+      await new Promise((r) => setTimeout(r, 30));
+    };
+    await during(launchFile, { poll, mapPath });
+    const res = await sync.finish();
+    const uploaded = server.of("transcript").flatMap((t) => t.body.messages);
+    return { res, server, uploaded, sessionMap, reads, fsSpy, launchFile, mapPath };
+  };
+
+  it("the agy adapter has no directory-scan code (never lists the brain dir)", () => {
+    const src = readFileSync(new URL("../cli-session-sync/agy.mjs", import.meta.url), "utf8");
+    expect(src).not.toMatch(/readdir|opendir|glob/i);
+    const lib = readFileSync(new URL("../agy-transcript.mjs", import.meta.url), "utf8");
+    expect(lib).not.toMatch(/readdir|opendir/);
+  });
+
+  it.each([
+    ["missing", (lf) => rmSync(lf, { force: true })],
+    ["empty", () => {}],
+    ["invalid", (lf) => writeFileSync(lf, `not-a-uuid\n../../etc/passwd\n${SUB}\n99999999-0000-4000-8000-00000000dead\n`)],
+  ])("%s launch record → 0 messages uploaded, session map never written, brain dir never listed", async (_label, mutate) => {
+    const { res, server, uploaded, sessionMap, reads, fsSpy } = await runSync(async (lf) => {
+      writeConv(C, "CHARLIE-3", "charlie reply"); // a concurrent root, created during this launch
+      writeConv(SUB, "sub system", "sub reply", { root: false });
+      mutate(lf);
+    });
+    expect(uploaded).toHaveLength(0); // (a)
+    expect(server.of("transcript")).toHaveLength(0);
+    expect(sessionMap.set).not.toHaveBeenCalled(); // (b)
+    expect(fsSpy.readdir).not.toHaveBeenCalled(); // (c) (and no scan code exists — see above)
+    expect(fsSpy.readdirSync).not.toHaveBeenCalled();
+    expect(reads.some((p) => p.includes(C))).toBe(false); // the unlisted conversation is never even read
+    expect(reads.some((p) => p === brain())).toBe(false);
+    expect(server.of("release")[0].body.continuable).toBe(false);
+    expect(server.of("release")[0].body.reason).toMatch(/ownership_unconfirmed/);
+    expect(res.continuable).toBe(false);
+  });
+
+  it("/new: every launch-owned root is uploaded in launch-file order (de-duplicated); map → the LAST; a concurrent root is never uploaded", async () => {
+    const { res, uploaded, sessionMap, launchFile, mapPath, reads } = await runSync(async (lf) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`); // root SessionStart of the first conversation
+      writeConv(C, "CHARLIE-3", "charlie reply"); // another terminal, same moment, never recorded
+      writeConv(B, "BRAVO-2", "bravo reply"); // `/new` in the TUI
+      appendFileSync(lf, `${B}\n${A}\n`); // B recorded; a repeated A is de-duplicated
+    });
+    expect(uploaded).toEqual([
+      { role: "user", text: "ALPHA-1" }, { role: "assistant", text: "alpha reply" },
+      { role: "user", text: "BRAVO-2" }, { role: "assistant", text: "bravo reply" },
+    ]);
+    expect(JSON.stringify(uploaded)).not.toContain("CHARLIE-3");
+    expect(reads.some((p) => p.includes(C))).toBe(false);
+    expect(sessionMap.set.mock.calls.at(-1).slice(0, 2)).toEqual([KEY, B]);
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))).toEqual({ [KEY]: B });
+    expect(res.continuable).toBe(true);
+    expect(existsSync(launchFile)).toBe(false);
+  });
+
+  it("B1-stale-ownership: a poll bound A, then the launch record is invalidated before exit → 0 uploaded, provisional map entry withdrawn, release clears the id", async () => {
+    const { res, server, uploaded, sessionMap, mapPath } = await runSync(async (lf, { poll, mapPath: mp }) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`);
+      await poll(); // discovery binds A and the heartbeat reports it
+      expect(JSON.parse(readFileSync(mp, "utf8"))).toEqual({ [KEY]: A });
+      writeFileSync(lf, "not-a-uuid\n"); // the record no longer confirms A at exit
+    });
+    expect(server.of("heartbeat").map((h) => h.body.backendSessionId).filter(Boolean)).toEqual([A]);
+    expect(uploaded).toHaveLength(0);
+    expect(server.of("transcript")).toHaveLength(0);
+    expect(sessionMap.remove).toHaveBeenCalledWith(KEY, A, expect.anything());
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))[KEY]).toBeUndefined();
+    expect(sessionMap.set.mock.calls.filter((c) => c[1] === A)).toHaveLength(1); // never re-asserted at exit
+    const rel = server.of("release")[0].body;
+    expect(rel.continuable).toBe(false);
+    expect(rel.reason).toMatch(/ownership_unconfirmed/);
+    expect(rel).toHaveProperty("backendSessionId", null);
+    expect(res.continuable).toBe(false);
+  });
+
+  it("B1-stale-ownership: withdrawal keeps a map value another writer set meanwhile", async () => {
+    const { mapPath } = await runSync(async (lf, { poll, mapPath: mp }) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`);
+      await poll();
+      agySessionMap.set(KEY, B, { path: mp }); // a concurrent writer repointed the key
+      rmSync(lf, { force: true });
+    });
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))[KEY]).toBe(B);
+  });
+
+  it("B1-stale-copy-resume-id: a poll bound A (heartbeat A), then /new adds B → A-then-B uploaded, map = B, release body backendSessionId = B", async () => {
+    const { res, server, uploaded, mapPath } = await runSync(async (lf, { poll }) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`);
+      await poll();
+      writeConv(B, "BRAVO-2", "bravo reply"); // `/new`
+      appendFileSync(lf, `${B}\n`);
+    });
+    expect(server.of("heartbeat").map((h) => h.body.backendSessionId).filter(Boolean)).toEqual([A]);
+    expect(uploaded).toEqual([
+      { role: "user", text: "ALPHA-1" }, { role: "assistant", text: "alpha reply" },
+      { role: "user", text: "BRAVO-2" }, { role: "assistant", text: "bravo reply" },
+    ]);
+    expect(JSON.parse(readFileSync(mapPath, "utf8"))).toEqual({ [KEY]: B });
+    const rel = server.of("release")[0].body;
+    expect(rel).toMatchObject({ continuable: true, backendSessionId: B });
+    expect(res.continuable).toBe(true);
+  });
+
+  it("an unchanged final id that the heartbeat already reported is not re-sent on release", async () => {
+    const { server } = await runSync(async (lf, { poll }) => {
+      writeConv(A, "ALPHA-1", "alpha reply");
+      appendFileSync(lf, `${A}\n`);
+      await poll();
+    });
+    expect(server.of("release")[0].body).not.toHaveProperty("backendSessionId");
+  });
+});
+
 // ─── Pi ──────────────────────────────────────────────────────────────────────
 
 describe("pi adapter", () => {
@@ -543,7 +784,7 @@ describe("kiro ownership + adapter", () => {
 // ─── Registry ────────────────────────────────────────────────────────────────
 
 describe("adapter registry (all resumable backends)", () => {
-  it.each([["pi", "pi"], ["codex", "codex"], ["trae", "trae"], ["kiro", "kiro"], ["claude-code", "claude-code"], ["dsh", "dsh"]])("%s → %s", (type, id) => {
+  it.each([["pi", "pi"], ["codex", "codex"], ["trae", "trae"], ["kiro", "kiro"], ["claude-code", "claude-code"], ["agy", "agy"], ["dsh", "dsh"]])("%s → %s", (type, id) => {
     expect(getSessionSyncAdapter(type).id).toBe(id);
   });
   it("transcript modes per verified behavior", () => {

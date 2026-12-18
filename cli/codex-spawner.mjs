@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { CODEX_FAMILY, CHORUS_MCP_APPROVAL_CONFIG, resolveFamilyPath } from "./codex-family.mjs";
 import { CodexAppServerClient, CodexAppServerError, isHistoryUnavailableError, isThreadWriterConflictError } from "./codex-app-server-client.mjs";
 import { CodexAppServerEvents } from "./codex-app-server-events.mjs";
+import { createCodexRateLimitTracker } from "./plan-limit-adapters.mjs";
 import { registerProcessStopHook } from "./process-stop-hooks.mjs";
 import { killProcessTree } from "./process-killer.mjs";
 import { awaitChildSettled } from "./child-exit.mjs";
@@ -155,6 +156,7 @@ export class CodexSpawner {
     this.rpcLimits = opts.rpcLimits;
     this.cleanupTimeoutMs = opts.cleanupTimeoutMs ?? 10_000;
     this.stdioGraceMs = opts.stdioGraceMs ?? 2_000;
+    this.now = opts.now ?? (() => new Date());
     this.maxBufferedBytes = opts.maxBufferedBytes;
     this.killProcessTreeFn = opts.killProcessTreeFn ?? killProcessTree;
     this.killOptions = opts.killOptions ?? {};
@@ -214,6 +216,9 @@ export class CodexSpawner {
       const previousThreadId = threadId;
       const previousUsage = threadId ? this.getUsageSnapshotFn(sessionKey, threadId) : null;
       let activeSetup = null;
+      let threadModel = null;
+      // Created before setup: limit updates can arrive before the event adapter exists.
+      const rateLimits = createCodexRateLimitTracker({ now: this.now });
       const captureThread = (id) => {
         activeSetup.observedId = id;
         isNew = activeSetup.method === "thread/start";
@@ -238,6 +243,7 @@ export class CodexSpawner {
           if (activeSetup.observedId && activeSetup.observedId !== id) throw fault("MISMATCHED_THREAD_ID");
           // Keep a response already received even if cancellation won this await.
           captureThread(id);
+          if (typeof established?.model === "string" && established.model.trim()) threadModel = established.model;
         } finally { activeSetup = null; }
       };
       const codexPath = this.codexPath ?? this.resolveCodexPathFn({ env: this.env, platform: this.platform });
@@ -308,6 +314,7 @@ export class CodexSpawner {
             && (activeSetup.method !== "thread/start" || id !== previousThreadId)
             && (!activeSetup.observedId || id === activeSetup.observedId)) captureThread(id);
         }
+        rateLimits.accept(message);
         adapter?.accept(message);
       });
       unregister = registerProcessStopHook(child, ({ deadline, protocolDeadline = deadline, reason, beforeClose }) => {
@@ -393,6 +400,7 @@ export class CodexSpawner {
       adapter = new CodexAppServerEvents({
         threadId, isNew, previousUsage: threadId === previousThreadId ? previousUsage : null,
         maxBufferedBytes: this.maxBufferedBytes,
+        model: threadModel, rateLimits,
         onMessage: (message) => {
           try { onMessage?.(message); } catch { log("warn", `[Chorus] ${name} onMessage callback failed`); }
         },

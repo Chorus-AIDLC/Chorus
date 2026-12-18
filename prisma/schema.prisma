@@ -1021,6 +1021,8 @@ model NotificationPreference {
   elaborationRequested Boolean  @default(true)
   elaborationAnswered  Boolean  @default(true)
   mentioned            Boolean  @default(true)
+  // Daily in-app digest of the owner's open pending items (users only; add-pending-actions-view D9)
+  pendingDigest        Boolean  @default(true)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 

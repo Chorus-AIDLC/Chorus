@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { joinAgySkill } from "./helpers/agy-skill";
 
 const root = path.resolve(__dirname, "../..");
 const surfaces = [
@@ -12,10 +13,11 @@ const surfaces = [
   { name: "dsh", dir: "packages/chorus-dsh/skills", prefix: "", suffix: "-chorus", specModes: true, reviewer: "packages/chorus-dsh/skills/proposal-reviewer-chorus/SKILL.md" },
   { name: "hermes", dir: "packages/chorus-hermes/chorus/skills", prefix: "", suffix: "", specModes: true, reviewer: "packages/chorus-hermes/chorus/skills/chorus-proposal-reviewer/SKILL.md" },
   { name: "pi", dir: "packages/chorus-pi/skills", prefix: "", suffix: "", specModes: true, reviewer: "packages/chorus-pi/agents/chorus-proposal-reviewer.md" },
+  { name: "agy", dir: "public/agy-plugin/skills", prefix: "chorus-", suffix: "", specModes: true, reviewer: "public/agy-plugin/agents/chorus-proposal-reviewer.md" },
 ] as const;
 
 function readDocument(file: string): string {
-  const text = readFileSync(path.join(root, file), "utf8");
+  const text = joinAgySkill(root, file, readFileSync(path.join(root, file), "utf8"));
   if (!file.endsWith(".json")) return text;
   const parsed = JSON.parse(text) as { prompt: unknown };
   if (typeof parsed.prompt !== "string") throw new Error(`${file}: missing reviewer prompt`);
@@ -96,9 +98,9 @@ function kindErrors(text: string): string[] {
 }
 
 describe("host skill workflow parity", () => {
-  it("pins all eight hosts and their existing authoring paths", () => {
-    expect(new Set(surfaces.map((surface) => surface.name)).size).toBe(8);
-    expect(surfaces.flatMap((surface) => surface.specModes ? ["proposal", "yolo", "openspec-aware", "spec-lite"] : ["proposal", "yolo"])).toHaveLength(30);
+  it("pins all nine hosts and their existing authoring paths", () => {
+    expect(new Set(surfaces.map((surface) => surface.name)).size).toBe(9);
+    expect(surfaces.flatMap((surface) => surface.specModes ? ["proposal", "yolo", "openspec-aware", "spec-lite"] : ["proposal", "yolo"])).toHaveLength(34);
   });
 
   for (const surface of surfaces) {

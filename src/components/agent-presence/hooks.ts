@@ -104,6 +104,8 @@ export function useClientTypeLabel() {
           return t("clientTrae");
         case "hermes":
           return t("clientHermes");
+        case "agy":
+          return t("clientAgy");
         default:
           return t("clientUnknown");
       }
