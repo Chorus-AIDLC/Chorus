@@ -60,7 +60,7 @@ describe("createAgyStreamTranscript (real fixtures)", () => {
     const out = texts(onMessage).map((m) => m.text);
     expect(out).toEqual([
       "(1) My context has a secret probe word: **zanzibar**. It came from a SessionStart hook message.\n",
-      "(2) Title: **Chorus plugin for Antigravity CLI (agy), developed and tested on the Bedrock gateway Opus model**\n",
+      "(2) Title: **Chorus plugin for Antigravity CLI (agy), developed and tested end to end**\n",
       "Waiting for the subagent's reply.\n",
       expect.stringContaining("**Subagent answer:** **sub-ok**"),
     ]);

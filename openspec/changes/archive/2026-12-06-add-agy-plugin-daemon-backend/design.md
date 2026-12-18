@@ -11,8 +11,7 @@ agy gets a first-class Chorus port, built the same way as the Kiro port:
   through the agy tool loop.
 
 Evidence: agy hooks, plugins and build-plugins docs; headless, CLI reference and MCP docs
-(antigravity.google/docs/{hooks,plugins,build-plugins,cli/headless,cli/reference,mcp}); and
-bedrock-access-gateway `docs/Usage.md` "Using the Antigravity CLI (agy)".
+(antigravity.google/docs/{hooks,plugins,build-plugins,cli/headless,cli/reference,mcp}).
 
 ## Packaging evaluation (T1 records the result here)
 
@@ -132,10 +131,8 @@ agy session ── hooks.json (cwd = plugin root) ─► scripts/*.sh ─► cho
   contract (agy generates the id).
 
 ### Model configuration (environment, not plugin)
-Model settings belong to the user. `docs/CONNECT_AGY.md` documents the
-`~/.gemini/config/config.json` `gateway` + `models` block for bedrock-access-gateway with
-`global.anthropic.claude-opus-5-5` (`supportsThinking`, `supportsThoughtCirculation`, `supportsImages`;
-`wireProtocol: genai`; https unless localhost). The installer does not touch the model config.
+Model settings belong to the user (`~/.gemini/config/config.json`). `docs/CONNECT_AGY.md` documents
+how to get a working model. The installer does not touch the model config.
 
 ## T1 verification probes (record outcomes in this section before T2–T4 start)
 1. Install and version: `agy --version`. Does headless work with the gateway and no Google sign-in?
@@ -152,7 +149,7 @@ Model settings belong to the user. `docs/CONNECT_AGY.md` documents the
 
 Environment: `agy` 1.5.25, installed from `https://antigravity.google/cli/install.sh`'s release manifest
 (`cli_linux_x64.tar.gz`, sha512 checked) into `~/.local/bin/agy`. `~/.gemini/config/config.json` (0600) holds
-`gateway {enabled, url: <bedrock-access-gateway>/api, apiKey, wireProtocol: "genai"}` and `models.defaultModelId:
+`gateway {enabled, url: <model gateway>/api, apiKey, wireProtocol: "genai"}` and `models.defaultModelId:
 global.anthropic.claude-opus-5-5`, plus a model list (Opus 5.5 and Sonnet 5.5, each with supportsThinking /
 supportsThoughtCirculation / supportsImages). No Google sign-in is needed when the gateway is enabled.
 

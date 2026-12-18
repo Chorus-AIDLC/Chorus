@@ -1535,7 +1535,7 @@
         "step1Title": "1단계: Antigravity CLI 설치",
         "step1Tip": "agy를 ~/.local/bin에 설치합니다. Chorus는 agy 1.5.25에서 테스트되었습니다. agy가 PATH에 있는지 확인하세요.",
         "step2Title": "2단계: 모델 구성",
-        "step2Desc": "Chorus에서 사용하기 전에 agy가 모델을 호출할 수 있어야 합니다. bedrock-access-gateway를 통해 Claude 모델을 사용하려면 ~/.gemini/config/config.json에 gateway 설정과 모델 목록을 추가하세요 — 자세한 내용은",
+        "step2Desc": "Chorus에서 사용하기 전에 agy가 모델을 호출할 수 있어야 합니다. agy를 처음 실행할 때 Google 계정으로 로그인하면 기본 Gemini 모델을 사용할 수 있습니다 — 자세한 내용은",
         "step2Link": "Antigravity CLI 연결 가이드(CONNECT_AGY.md)",
         "step3Title": "3단계: chorus agents add 실행",
         "step3Tip": "chorus agents add --agents agy는 agy plugin install로 Chorus 플러그인(skills, 읽기 전용 리뷰어, 세션 hooks)을 설치한 뒤 agy mcp add로 Chorus MCP 서버를 전역 등록합니다. agy는 MCP 설정의 환경 변수를 확장하지 않으므로 키는 ~/.gemini/config/mcp_config.json에 저장되며, 설치 프로그램이 이 파일의 권한을 0600으로 설정합니다. 모델 설정(config.json)은 수정하지 않습니다.",
