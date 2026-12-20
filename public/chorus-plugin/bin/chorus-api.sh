@@ -72,9 +72,10 @@ api_call() {
 
 # Ensure state directory and file exist
 ensure_state() {
-  mkdir -p "$STATE_DIR"
+  local err
+  err=$(mkdir -p "$STATE_DIR" 2>&1) || die "cannot create state directory ${STATE_DIR}: ${err}. Check that it is writable."
   if [ ! -f "$STATE_FILE" ]; then
-    echo '{}' > "$STATE_FILE"
+    err=$( { echo '{}' > "$STATE_FILE"; } 2>&1 ) || die "cannot write ${STATE_FILE}: ${err}. Check that it is writable."
   fi
 }
 
@@ -422,6 +423,7 @@ shift || true
 case "$cmd" in
   checkin)          cmd_checkin "$@" ;;
   mcp-tool)         cmd_mcp_tool "$@" ;;
+  state-check)      ensure_state ;;
   state-get)        state_get "${1:-}" ;;
   state-set)        state_set "${1:-}" "${2:-}" ;;
   state-delete)     state_delete "${1:-}" ;;
@@ -434,6 +436,7 @@ case "$cmd" in
     echo "Commands:"
     echo "  checkin                                Check connectivity with Chorus"
     echo "  mcp-tool <name> [args_json]            Call an MCP tool via JSON-RPC"
+    echo "  state-check                            Verify the local state dir is writable"
     echo "  state-get <key>                        Read from state.json"
     echo "  state-set <key> <value>                Write to state.json"
     echo "  state-delete <key>                     Delete key from state.json"

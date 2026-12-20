@@ -34,6 +34,14 @@ fi
 
 # Call chorus_checkin via MCP
 CHECKIN_RESULT=$("$API" mcp-tool "chorus_checkin" '{}' 2>/dev/null) || {
+  # A local state-dir failure (mkdir / permission) also fails mcp-tool; say so instead of blaming the network.
+  if ! STATE_ERR=$("$API" state-check 2>&1); then
+    "$API" hook-output \
+      "Chorus plugin: ${STATE_ERR#ERROR: }" \
+      "WARNING: Chorus is configured at ${CHORUS_URL} but the plugin cannot write its local state, so session lifecycle hooks will not function. This is a local filesystem problem, not a network problem: ${STATE_ERR#ERROR: }" \
+      "SessionStart"
+    exit 0
+  fi
   "$API" hook-output \
     "Chorus plugin: connection failed (${CHORUS_URL})" \
     "WARNING: Unable to reach Chorus at ${CHORUS_URL}. Session lifecycle hooks will not function." \

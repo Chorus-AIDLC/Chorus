@@ -89,6 +89,8 @@ jobs:
           # Sub-agent session naming: name comes from the SubagentStart event's
           # agent_type (never the pre-fix `unknown-<digits>` pending filename).
           bash public/chorus-plugin/bin/tests/test-subagent-session-name.sh
+          # SessionStart names an unwritable state directory instead of "connection failed".
+          bash public/chorus-plugin/bin/tests/test-session-start-state-dir.sh
           # Antigravity CLI (agy) plugin hooks: real agy payload fixtures + fake-CLI behaviour.
           bash public/agy-plugin/scripts/test-syntax.sh
 
