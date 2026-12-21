@@ -84,6 +84,9 @@ export const TURN_TRIGGERS = [
   "human_instruction",
   "idea_creation_requested",
   "research_requested",
+  // add-swarm-run-single-agent: ONE completion wake per SwarmRun, delivered to the
+  // main agent in the run's resolved anchor (task:<uuid> | <ideaUuid>).
+  "swarm_run_completed",
 ] as const;
 export type TurnTrigger = (typeof TURN_TRIGGERS)[number];
 

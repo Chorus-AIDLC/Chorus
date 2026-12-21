@@ -13,7 +13,7 @@ export interface RealtimeEvent {
   companyUuid: string;
   /** Empty for group metadata; subscribers must discovery-check entityUuid. */
   projectUuid: string;
-  entityType: "task" | "idea" | "proposal" | "document" | "project" | "project_group";
+  entityType: "task" | "idea" | "proposal" | "document" | "project" | "project_group" | "swarm_run";
   entityUuid: string;
   action: "created" | "updated" | "deleted";
   actorUuid?: string;

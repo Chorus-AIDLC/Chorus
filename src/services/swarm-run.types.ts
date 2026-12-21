@@ -1,0 +1,354 @@
+// src/services/swarm-run.types.ts
+// Shared contract of the swarm-run module (add-swarm-run-single-agent): error type,
+// state machine tables, plan schema and DTOs. Tasks 2, 3 and 6 build on these.
+
+import { z } from "zod";
+import { ApiError } from "@/lib/api-handler";
+
+// ===== Errors =====
+
+export const SWARM_ERROR_STATUS = {
+  invalid_plan: 400,
+  invalid_summary: 400,
+  credential_revoked: 401,
+  forbidden: 403,
+  user_only: 403,
+  not_main_agent: 403,
+  not_found: 404,
+  attempt_not_found: 404,
+  invalid_transition: 409,
+  stale_plan_version: 409,
+  target_not_actionable: 409,
+  idempotency_conflict: 409,
+  no_capable_daemon: 409,
+  no_agent_owner: 422,
+  no_root_idea: 422,
+} as const;
+
+export type SwarmErrorCode = keyof typeof SWARM_ERROR_STATUS;
+
+/** Every swarm failure is a `SwarmError(code)`; `withErrorHandler` maps it to its status. */
+export class SwarmError extends ApiError {
+  constructor(public readonly swarmCode: SwarmErrorCode, message: string = swarmCode, details?: unknown) {
+    super(swarmCode, message, SWARM_ERROR_STATUS[swarmCode], details);
+    this.name = "SwarmError";
+  }
+}
+
+// ===== State machine =====
+
+export const SWARM_TARGET_TYPES = ["task", "proposal", "idea"] as const;
+export type SwarmTargetType = (typeof SWARM_TARGET_TYPES)[number];
+
+export const SWARM_MODES = ["readonly", "writable"] as const;
+export type SwarmMode = (typeof SWARM_MODES)[number];
+
+export const RUN_STATUSES = [
+  "pending_confirmation", "running", "aggregating", "completed", "partially_failed", "failed", "cancelled",
+] as const;
+export type SwarmRunStatus = (typeof RUN_STATUSES)[number];
+
+export const WORKER_STATUSES = [
+  "pending", "dispatched", "running", "retrying", "succeeded", "failed", "cancelled",
+] as const;
+export type SwarmWorkerStatus = (typeof WORKER_STATUSES)[number];
+
+export const ATTEMPT_STATUSES = [
+  "dispatched", "received", "running", "succeeded", "failed", "timed_out", "lost", "cancelled", "superseded",
+] as const;
+export type SwarmAttemptStatus = (typeof ATTEMPT_STATUSES)[number];
+
+export const RUN_TRANSITIONS: Readonly<Record<SwarmRunStatus, readonly SwarmRunStatus[]>> = {
+  pending_confirmation: ["running", "cancelled"],
+  running: ["aggregating", "cancelled"],
+  aggregating: ["completed", "partially_failed", "failed"],
+  completed: [],
+  partially_failed: [],
+  failed: [],
+  cancelled: [],
+};
+
+export const WORKER_TRANSITIONS: Readonly<Record<SwarmWorkerStatus, readonly SwarmWorkerStatus[]>> = {
+  pending: ["dispatched", "failed", "cancelled"],
+  dispatched: ["running", "retrying", "failed", "cancelled"],
+  running: ["succeeded", "failed", "cancelled", "retrying"],
+  retrying: ["dispatched", "failed", "cancelled"],
+  succeeded: [],
+  failed: [],
+  cancelled: [],
+};
+
+/** Transitions that end a worker without it having delivered — a reason is mandatory. */
+const REASON_REQUIRED_FROM: readonly SwarmWorkerStatus[] = ["pending", "dispatched", "retrying"];
+
+export const TERMINAL_WORKER_STATUSES: readonly SwarmWorkerStatus[] = ["succeeded", "failed", "cancelled"];
+export const TERMINAL_RUN_STATUSES: readonly SwarmRunStatus[] = ["completed", "partially_failed", "failed", "cancelled"];
+export const ACTIVE_ATTEMPT_STATUSES: readonly SwarmAttemptStatus[] = ["dispatched", "received", "running"];
+
+/** Failure reasons for a worker that ends without ever delivering. */
+export const WORKER_END_REASONS = [
+  "budget_exhausted", "attempts_exhausted", "no_capable_daemon_timeout", "run_cancelled",
+] as const;
+
+export function isTerminalWorker(status: string): boolean {
+  return (TERMINAL_WORKER_STATUSES as readonly string[]).includes(status);
+}
+
+export function isTerminalRun(status: string): boolean {
+  return (TERMINAL_RUN_STATUSES as readonly string[]).includes(status);
+}
+
+/**
+ * The single gate for every swarm state change. Throws `invalid_transition` for any
+ * edge not in the tables above, and for `pending|dispatched|retrying → failed|cancelled`
+ * without a reason.
+ */
+export function assertTransition(kind: "run", from: string, to: string, reason?: string | null): void;
+export function assertTransition(kind: "worker", from: string, to: string, reason?: string | null): void;
+export function assertTransition(kind: "run" | "worker", from: string, to: string, reason?: string | null): void {
+  const table = (kind === "run" ? RUN_TRANSITIONS : WORKER_TRANSITIONS) as Record<string, readonly string[]>;
+  const allowed = table[from];
+  if (!allowed || !allowed.includes(to)) {
+    throw new SwarmError("invalid_transition", `Invalid ${kind} transition ${from} → ${to}`, { kind, from, to });
+  }
+  if (
+    kind === "worker" &&
+    (to === "failed" || to === "cancelled") &&
+    (REASON_REQUIRED_FROM as readonly string[]).includes(from) &&
+    !reason
+  ) {
+    throw new SwarmError("invalid_transition", `Worker transition ${from} → ${to} requires a reason`, { kind, from, to });
+  }
+}
+
+// ===== Plan =====
+
+export const SWARM_LIMITS = {
+  maxWorkers: 8,
+  minWorkerTimeoutSec: 60,
+  maxWorkerTimeoutSec: 4 * 60 * 60,
+  maxAttemptsPerWorker: 5,
+  minDispatchWaitSec: 60,
+  maxDispatchWaitSec: 24 * 60 * 60,
+} as const;
+
+export const BASE_SHA_RE = /^[0-9a-f]{7,40}$/;
+
+const text = (max: number) => z.string().trim().min(1).max(max);
+
+export const swarmWorkerPlanSchema = z.object({
+  goal: text(4000),
+  input: z.unknown().optional(),
+  expectedOutput: text(4000),
+  writeScope: z.array(text(500)).max(50).optional(),
+});
+
+/**
+ * A plan card. Unknown keys (e.g. a client-supplied `mainAgentUuid`, `mainSessionId`,
+ * `executionHost`) are stripped: those values are resolved server-side only.
+ */
+export const swarmPlanSchema = z.object({
+  goal: text(4000),
+  mode: z.enum(SWARM_MODES),
+  maxWorkers: z.number().int().min(1).max(SWARM_LIMITS.maxWorkers),
+  workerTimeoutSec: z.number().int().min(SWARM_LIMITS.minWorkerTimeoutSec).max(SWARM_LIMITS.maxWorkerTimeoutSec),
+  maxAttemptsPerWorker: z.number().int().min(1).max(SWARM_LIMITS.maxAttemptsPerWorker).default(2),
+  dispatchWaitSec: z.number().int().min(SWARM_LIMITS.minDispatchWaitSec).max(SWARM_LIMITS.maxDispatchWaitSec).default(1800),
+  budgetTokens: z.number().int().positive().nullable().optional(),
+  workerBudgetTokens: z.number().int().positive().nullable().optional(),
+  workerBudgetUsd: z.number().positive().max(10_000).nullable().optional(),
+  baseSha: z.string().trim().nullable().optional(),
+  workers: z.array(swarmWorkerPlanSchema).min(1).max(SWARM_LIMITS.maxWorkers),
+}).superRefine((plan, ctx) => {
+  if (plan.workers.length > plan.maxWorkers) {
+    ctx.addIssue({ code: "custom", path: ["workers"], message: `Plan declares ${plan.workers.length} workers but maxWorkers is ${plan.maxWorkers}` });
+  }
+  if (plan.mode === "writable") {
+    if (!plan.baseSha || !BASE_SHA_RE.test(plan.baseSha)) {
+      ctx.addIssue({ code: "custom", path: ["baseSha"], message: "A writable plan requires a base commit SHA (7-40 lowercase hex)" });
+    }
+    plan.workers.forEach((worker, i) => {
+      if (!worker.writeScope?.length) {
+        ctx.addIssue({ code: "custom", path: ["workers", i, "writeScope"], message: "Every writable worker requires a write scope" });
+      }
+    });
+  }
+});
+
+export type SwarmPlanInput = z.input<typeof swarmPlanSchema>;
+export type SwarmPlan = z.output<typeof swarmPlanSchema>;
+
+export function parsePlan(raw: unknown): SwarmPlan {
+  const parsed = swarmPlanSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new SwarmError(
+      "invalid_plan",
+      parsed.error.issues.map((issue) => `${issue.path.join(".") || "plan"}: ${issue.message}`).join("; "),
+      parsed.error.issues,
+    );
+  }
+  return parsed.data;
+}
+
+export const swarmSummaryItemSchema = z.object({
+  text: text(4000),
+  deliveryUuid: z.string().min(1),
+  attempt: z.number().int().min(1),
+  sha: z.string().trim().optional(),
+});
+
+export const finalizeSchema = z.object({
+  status: z.enum(["completed", "partially_failed", "failed"]),
+  summary: z.array(swarmSummaryItemSchema).max(100),
+  mergedWorkerUuids: z.array(z.string().min(1)).max(SWARM_LIMITS.maxWorkers).default([]),
+});
+export type SwarmFinalizeInput = z.input<typeof finalizeSchema>;
+
+export const deliverySchema = z.object({
+  outcome: z.enum(["succeeded", "failed"]),
+  summary: text(20_000),
+  detail: z.unknown().optional(),
+  commitSha: z.string().trim().regex(BASE_SHA_RE).nullable().optional(),
+  dedupeKey: text(200),
+});
+export type SwarmDeliveryInput = z.input<typeof deliverySchema>;
+
+// ===== Worker attempt context (filled by the chw_ credential, Task 2) =====
+
+export interface SwarmWorkerContext {
+  runUuid: string;
+  workerUuid: string;
+  attempt: number;
+  workerIndex?: number;
+  credentialUuid?: string;
+}
+
+export interface SwarmAttemptAuth {
+  companyUuid: string;
+  actorUuid: string;
+  agentName?: string;
+  swarmWorker: SwarmWorkerContext;
+}
+
+// ===== DTOs =====
+
+export interface SwarmUsageDTO {
+  knownInputTokens: number;
+  knownOutputTokens: number;
+  knownTotalTokens: number;
+  reportedTurns: number;
+  unreportedTurns: number;
+}
+
+export interface SwarmAttemptDTO {
+  uuid: string;
+  workerUuid: string;
+  attempt: number;
+  sessionId: string;
+  daemonSessionUuid: string | null;
+  connectionUuid: string | null;
+  status: string;
+  receivedAt: string | null;
+  ackAt: string | null;
+  lastHeartbeatAt: string | null;
+  deadlineAt: string | null;
+  exitConfirmedAt: string | null;
+  endedAt: string | null;
+  startHead: string | null;
+  readonlyEnforcement: string | null;
+  budgetEnforcement: string | null;
+  credentialIsolation: string | null;
+  failureReason: string | null;
+  createdAt: string;
+}
+
+export interface SwarmWorkerDTO {
+  uuid: string;
+  runUuid: string;
+  index: number;
+  goal: string;
+  input: unknown;
+  expectedOutput: string;
+  writeScope: string[];
+  status: string;
+  currentAttempt: number;
+  dispatchWaitStartedAt: string | null;
+  failureReason: string | null;
+  branch: string | null;
+  worktreePath: string | null;
+  worktreeState: string | null;
+  acceptedDeliveryUuid: string | null;
+  attempts: SwarmAttemptDTO[];
+}
+
+export interface SwarmDeliveryDTO {
+  uuid: string;
+  runUuid: string;
+  workerUuid: string;
+  attempt: number;
+  accepted: boolean;
+  outcome: string;
+  summary: string;
+  detail: unknown;
+  commitSha: string | null;
+  createdAt: string;
+}
+
+export interface SwarmRunEventDTO {
+  uuid: string;
+  runUuid: string;
+  seq: number;
+  type: string;
+  workerUuid: string | null;
+  attempt: number | null;
+  actorType: string;
+  actorUuid: string;
+  actorLabel: string;
+  payload: unknown;
+  wakeDeliveredAt: string | null;
+  createdAt: string;
+}
+
+export interface SwarmRunDTO {
+  uuid: string;
+  projectUuid: string;
+  targetType: string;
+  targetUuid: string;
+  rootIdeaUuid: string;
+  mainAgentUuid: string;
+  mainSessionId: string;
+  createdByType: string;
+  createdByUuid: string;
+  mode: string;
+  status: string;
+  goal: string;
+  planVersion: number;
+  confirmedVersion: number | null;
+  confirmedByUuid: string | null;
+  confirmedAt: string | null;
+  spawnDepth: number;
+  maxWorkers: number;
+  workerTimeoutSec: number;
+  maxAttemptsPerWorker: number;
+  dispatchWaitSec: number;
+  budgetTokens: number | null;
+  workerBudgetTokens: number | null;
+  workerBudgetUsd: number | null;
+  baseSha: string | null;
+  executionHost: string | null;
+  executionCwd: string | null;
+  summary: unknown;
+  cancelReason: string | null;
+  lastEventSeq: number;
+  startedAt: string | null;
+  endedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  workerCounts: Record<string, number>;
+}
+
+export interface SwarmRunDetailDTO extends SwarmRunDTO {
+  workers: SwarmWorkerDTO[];
+  deliveries: SwarmDeliveryDTO[];
+  usage: SwarmUsageDTO;
+}

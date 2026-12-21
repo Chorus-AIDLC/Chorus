@@ -294,6 +294,7 @@ model Project {
   agentCwdPreferences ProjectAgentCwdPreference[]
   agentTeams          ProjectAgentTeam[]
   members             ProjectMember[]
+  swarmRuns           SwarmRun[]
 
   @@index([companyUuid])
   @@index([groupUuid])
@@ -672,6 +673,11 @@ model DaemonConnection {
   // deleting an instance never deletes its connection history.
   agentInstanceUuid String?
   agentInstance     AgentInstance? @relation(fields: [agentInstanceUuid], references: [uuid], onDelete: SetNull)
+
+  // Self-reported daemon capabilities (e.g. "swarmWorker"). Persisted from the
+  // handshake self-report; untrusted except as a dispatch filter (the swarm
+  // dispatcher only targets connections that declare `swarmWorker`).
+  capabilities String[] @default([])
 
   status         String    @default("online") // online | offline
   connectedAt    DateTime  @default(now())
@@ -1117,4 +1123,190 @@ model ElaborationQuestion {
 
   @@unique([roundUuid, questionId])
   @@index([roundUuid])
+}
+
+// ===== Swarm (add-swarm-run-single-agent) =====
+// A SwarmRun fans one target entity (task | proposal | idea) out to N parallel
+// worker executions of the SAME main agent on the same host. All swarm state is
+// written by src/services/swarm-run.service.ts (single writer); every state change
+// appends a SwarmRunEvent in the same transaction (run-scoped gapless `seq`).
+// UUID-first + company-scoped; children cascade from the run (app-level,
+// relationMode = "prisma").
+model SwarmRun {
+  id                   Int       @id @default(autoincrement())
+  uuid                 String    @unique @default(uuid())
+  companyUuid          String
+  projectUuid          String
+  project              Project   @relation(fields: [projectUuid], references: [uuid], onDelete: Cascade)
+  targetType           String // task | proposal | idea
+  targetUuid           String
+  rootIdeaUuid         String // resolved at create (§3.0); drives drawer grouping + worker session directIdeaUuid
+  mainAgentUuid        String // resolved from the target (§3.0); never client input
+  mainSessionId        String // resolved completion wake anchor: task:<uuid> | <ideaUuid>
+  createdByType        String // user | agent
+  createdByUuid        String
+  mode                 String // readonly | writable
+  status               String // pending_confirmation | running | aggregating | completed | partially_failed | failed | cancelled
+  goal                 String
+  planVersion          Int       @default(1)
+  confirmedVersion     Int?
+  confirmedByUuid      String?
+  confirmedAt          DateTime?
+  startIdempotencyKey  String?   @unique
+  spawnDepth           Int       @default(0) // always 0 in v1 (workers never spawn workers)
+  maxWorkers           Int
+  workerTimeoutSec     Int
+  maxAttemptsPerWorker Int       @default(2)
+  dispatchWaitSec      Int       @default(1800)
+  budgetTokens         Int? // run-level, advisory (no pre-dispatch reservation)
+  workerBudgetTokens   Int?
+  workerBudgetUsd      Decimal?
+  baseSha              String?
+  // host + cwd of the capable main-agent connection, fixed when the run starts.
+  // Null while pending_confirmation, or when no capable connection existed at start.
+  executionHost        String?
+  executionCwd         String?
+  summary              Json? // [{text, deliveryUuid, attempt, sha?}]
+  cancelReason         String?
+  nextEventSeq         Int       @default(1)
+  startedAt            DateTime?
+  endedAt              DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  workers     SwarmWorker[]
+  attempts    SwarmAttempt[]
+  deliveries  SwarmDelivery[]
+  events      SwarmRunEvent[]
+  credentials SwarmWorkerCredential[]
+
+  @@index([companyUuid, rootIdeaUuid])
+  @@index([companyUuid, targetType, targetUuid])
+  @@index([projectUuid])
+  @@index([status])
+}
+
+model SwarmWorker {
+  id                    Int       @id @default(autoincrement())
+  uuid                  String    @unique @default(uuid())
+  companyUuid           String
+  runUuid               String
+  run                   SwarmRun  @relation(fields: [runUuid], references: [uuid], onDelete: Cascade)
+  index                 Int // 1-based, stable label "worker n"
+  goal                  String
+  input                 Json // shard input (text + entity/document refs)
+  expectedOutput        String
+  writeScope            String[]  @default([]) // writable only (globs)
+  status                String // pending | dispatched | running | retrying | succeeded | failed | cancelled
+  currentAttempt        Int       @default(0)
+  // Set when the run enters running (never while pending_confirmation); reset on each
+  // retry; cleared at dispatch.
+  dispatchWaitStartedAt DateTime?
+  failureReason         String?
+  branch                String?
+  worktreePath          String?
+  worktreeState         String? // active | merged | retained | removed
+  acceptedDeliveryUuid  String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([runUuid, index])
+  @@index([companyUuid])
+  @@index([status])
+}
+
+model SwarmAttempt {
+  id                  Int       @id @default(autoincrement())
+  uuid                String    @unique @default(uuid())
+  companyUuid         String
+  workerUuid          String
+  runUuid             String
+  run                 SwarmRun  @relation(fields: [runUuid], references: [uuid], onDelete: Cascade)
+  attempt             Int
+  sessionId           String // swarm:<workerUuid>:<attempt>
+  daemonSessionUuid   String?
+  connectionUuid      String?
+  status              String // dispatched | received | running | succeeded | failed | timed_out | lost | cancelled | superseded
+  receivedAt          DateTime?
+  ackAt               DateTime?
+  lastHeartbeatAt     DateTime?
+  deadlineAt          DateTime? // ackAt + workerTimeoutSec, set at ack
+  exitConfirmedAt     DateTime?
+  endedAt             DateTime?
+  startHead           String? // writable: HEAD recorded under the worktree lock at start
+  readonlyEnforcement String? // harness_sandbox | tool_denylist | credential_only
+  budgetEnforcement   String? // harness_native | probe | advisory
+  credentialIsolation String? // full | best_effort
+  failureReason       String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@unique([workerUuid, attempt])
+  @@index([runUuid])
+  @@index([companyUuid, status])
+  @@index([connectionUuid, status])
+}
+
+model SwarmDelivery {
+  id          Int      @id @default(autoincrement())
+  uuid        String   @unique @default(uuid())
+  companyUuid String
+  runUuid     String
+  run         SwarmRun @relation(fields: [runUuid], references: [uuid], onDelete: Cascade)
+  workerUuid  String
+  attempt     Int
+  dedupeKey   String   @unique // <attemptUuid>:<client dedupe>
+  accepted    Boolean // false = late / superseded
+  outcome     String // succeeded | failed
+  summary     String // redacted, shown to project members
+  detail      Json? // structured output; same visibility as summary
+  commitSha   String?
+  createdAt   DateTime @default(now())
+
+  @@index([runUuid])
+  @@index([workerUuid])
+}
+
+model SwarmRunEvent {
+  id              Int       @id @default(autoincrement())
+  uuid            String    @unique @default(uuid())
+  companyUuid     String
+  runUuid         String
+  run             SwarmRun  @relation(fields: [runUuid], references: [uuid], onDelete: Cascade)
+  seq             Int
+  dedupeKey       String    @unique
+  wakeDeliveredAt DateTime? // completion outbox marker (type=completed only)
+  type            String // plan_created | plan_updated | confirmed | dispatched | ack | ... | completed | finalized | cancelled
+  workerUuid      String?
+  attempt         Int?
+  actorType       String // user | agent | system | connection | worker
+  actorUuid       String
+  actorLabel      String
+  payload         Json
+  createdAt       DateTime  @default(now())
+
+  @@unique([runUuid, seq])
+  @@index([companyUuid, type, wakeDeliveredAt])
+}
+
+// Per-attempt worker credential (chw_ token). Table only in this change's first
+// task; issue / validate / revoke logic lives in swarm-credential.service.
+model SwarmWorkerCredential {
+  id          Int       @id @default(autoincrement())
+  uuid        String    @unique @default(uuid())
+  companyUuid String
+  projectUuid String
+  runUuid     String
+  run         SwarmRun  @relation(fields: [runUuid], references: [uuid], onDelete: Cascade)
+  workerUuid  String
+  attempt     Int
+  agentUuid   String
+  tokenHash   String    @unique
+  tokenPrefix String
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([runUuid])
+  @@index([workerUuid, attempt])
 }

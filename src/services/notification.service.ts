@@ -29,6 +29,10 @@ import {
 // ===== Type Definitions =====
 
 export interface NotificationCreateParams {
+  // Optional caller-chosen notification uuid. Used by idempotent producers (the swarm
+  // completion outbox) so a re-driven delivery collides on the unique uuid instead of
+  // creating a second notification / wake turn. Omitted → database default.
+  uuid?: string;
   companyUuid: string;
   projectUuid: string;
   recipientType: string;
@@ -513,6 +517,7 @@ export async function createReturningTurn(
   }
   const notification = await prisma.notification.create({
     data: {
+      ...(params.uuid ? { uuid: params.uuid } : {}),
       companyUuid: params.companyUuid,
       projectUuid: params.projectUuid,
       recipientType: params.recipientType,

@@ -1,0 +1,753 @@
+// add-swarm-run-single-agent — swarm-run.service on a real (PGlite) database with every
+// migration applied: owner resolution, plan authorisation, state machine, acceptance,
+// completion outbox and the run event log.
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import { PrismaPg } from "@prisma/adapter-pg";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { PrismaClient } from "../../generated/prisma/client";
+
+const state = vi.hoisted(() => ({ db: null as unknown }));
+vi.mock("@/lib/prisma", () => ({ get prisma() { return state.db; } }));
+
+type Svc = typeof import("../swarm-run.service");
+type Auth = import("@/types/auth").AuthContext;
+
+const PLAN = {
+  goal: "Investigate the flaky suite",
+  mode: "readonly",
+  maxWorkers: 2,
+  workerTimeoutSec: 600,
+  workers: [
+    { goal: "shard one", expectedOutput: "findings", input: { text: "a" } },
+    { goal: "shard two", expectedOutput: "findings" },
+  ],
+};
+
+describe("swarm-run.service on a real database", () => {
+  let database: PGlite;
+  let socket: PGLiteSocketServer;
+  let directory: string;
+  let pool: pg.Pool;
+  let db: typeof import("@/lib/prisma").prisma;
+  let svc: Svc;
+  let eventBus: typeof import("@/lib/event-bus").eventBus;
+
+  let companyUuid: string;
+  let userUuid: string;
+  let agentUuid: string;
+  let otherAgentUuid: string;
+  let projectUuid: string;
+  let ideaUuid: string;
+  let proposalUuid: string;
+  let taskUuid: string;
+  let connectionUuid: string;
+  let user: Auth;
+  let agent: Auth;
+  let dispatchCalls: string[];
+  const changes: Array<{ entityType: string; entityUuid: string }> = [];
+
+  beforeAll(async () => {
+    vi.stubEnv("REDIS_URL", "");
+    vi.stubEnv("REDIS_HOST", "");
+    database = new PGlite();
+    for (const migration of (await readdir("prisma/migrations")).filter((name) => /^\d/.test(name)).sort()) {
+      await database.exec(await readFile(join("prisma/migrations", migration, "migration.sql"), "utf8"));
+    }
+    directory = await mkdtemp(join(tmpdir(), "chorus-swarm-test-"));
+    socket = new PGLiteSocketServer({ db: database, path: join(directory, ".s.PGSQL.5432") });
+    await socket.start();
+    pool = new pg.Pool({ host: directory, port: 5432, database: "postgres", user: "postgres", max: 1 });
+    db = new PrismaClient({ adapter: new PrismaPg(pool) }) as unknown as typeof db;
+    state.db = db;
+    svc = await import("../swarm-run.service");
+    ({ eventBus } = await import("@/lib/event-bus"));
+    eventBus.on("change", (event: { entityType: string; entityUuid: string }) => { changes.push(event); });
+  }, 60_000);
+
+  afterAll(async () => {
+    try {
+      await db?.$disconnect();
+      await pool?.end();
+      await socket?.stop();
+      await database?.close();
+    } finally {
+      if (directory) await rm(directory, { recursive: true, force: true });
+      vi.unstubAllEnvs();
+    }
+  });
+
+  /** Test dispatcher (Task 3 stand-in): one attempt per pending/retrying worker. */
+  async function dispatch(company: string, runUuid: string) {
+    dispatchCalls.push(runUuid);
+    await db.$transaction(async (tx) => {
+      const run = await svc.lockRun(tx, company, runUuid);
+      const workers = await tx.swarmWorker.findMany({ where: { runUuid, status: { in: ["pending", "retrying"] } }, orderBy: { index: "asc" } });
+      for (const worker of workers) await svc.beginAttempt(tx, run, worker, { connectionUuid });
+    });
+  }
+
+  beforeEach(async () => {
+    svc.resetSwarmRunHooks();
+    dispatchCalls = [];
+    changes.length = 0;
+    svc.setSwarmRunHooks({ dispatchPending: dispatch });
+    companyUuid = (await db.company.create({ data: { name: "swarm co" } })).uuid;
+    userUuid = (await db.user.create({ data: { companyUuid, oidcSub: `sub-${Math.random()}`, name: "Ada", email: "ada@x.test" } })).uuid;
+    agentUuid = (await db.agent.create({ data: { companyUuid, name: "Clay", ownerUuid: userUuid } })).uuid;
+    otherAgentUuid = (await db.agent.create({ data: { companyUuid, name: "Other", ownerUuid: userUuid } })).uuid;
+    projectUuid = (await db.project.create({ data: { companyUuid, name: "P", visibility: "public" } })).uuid;
+    ideaUuid = (await db.idea.create({ data: {
+      companyUuid, projectUuid, title: "Idea", createdByUuid: userUuid, assigneeType: "agent", assigneeUuid: agentUuid,
+    } })).uuid;
+    proposalUuid = (await db.proposal.create({ data: {
+      companyUuid, projectUuid, title: "Prop", inputType: "idea", inputUuids: [ideaUuid], createdByUuid: agentUuid,
+    } })).uuid;
+    taskUuid = (await db.task.create({ data: {
+      companyUuid, projectUuid, title: "Task", proposalUuid, createdByUuid: agentUuid,
+      status: "in_progress", assigneeType: "agent", assigneeUuid: agentUuid,
+    } })).uuid;
+    connectionUuid = (await db.daemonConnection.create({ data: {
+      companyUuid, agentUuid, clientType: "claude_code", status: "online", host: "box", cwd: "/repo",
+      lastSeenAt: new Date(), capabilities: ["swarmWorker"],
+    } })).uuid;
+    user = { type: "user", companyUuid, actorUuid: userUuid, name: "Ada" } as Auth;
+    agent = { type: "agent", companyUuid, actorUuid: agentUuid, ownerUuid: userUuid, roles: [], permissions: [], agentName: "Clay" } as Auth;
+  });
+
+  const freshUser = () => ({ ...user });
+  const freshAgent = () => ({ ...agent });
+  const key = () => `key-${Math.random().toString(36).slice(2)}`;
+
+  async function startTaskRun(plan: Record<string, unknown> = PLAN) {
+    return svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan, idempotencyKey: key() });
+  }
+
+  async function workerAuth(runUuid: string, index: number) {
+    const worker = await db.swarmWorker.findFirstOrThrow({ where: { runUuid, index } });
+    return {
+      auth: { companyUuid, actorUuid: agentUuid, agentName: "Clay", swarmWorker: { runUuid, workerUuid: worker.uuid, attempt: worker.currentAttempt, workerIndex: index } },
+      worker,
+    };
+  }
+
+  async function events(runUuid: string) {
+    return db.swarmRunEvent.findMany({ where: { runUuid }, orderBy: { seq: "asc" } });
+  }
+
+  // ===== Schema =====
+
+  it("applies the migration: UUID-first company-scoped rows and DaemonConnection.capabilities default", async () => {
+    const plain = await db.daemonConnection.create({ data: { companyUuid, agentUuid: otherAgentUuid, clientType: "codex" } });
+    expect(plain.capabilities).toEqual([]);
+    const run = await startTaskRun();
+    expect(run.uuid).toMatch(/^[0-9a-f-]{36}$/);
+    const rows = await Promise.all([
+      db.swarmRun.findMany({ where: { companyUuid } }),
+      db.swarmWorker.findMany({ where: { companyUuid } }),
+      db.swarmAttempt.findMany({ where: { companyUuid } }),
+    ]);
+    expect(rows.map((r) => r.length)).toEqual([1, 2, 2]);
+    expect(run).toMatchObject({ spawnDepth: 0, executionHost: "box", executionCwd: "/repo", lastEventSeq: 4 });
+    await db.swarmWorkerCredential.create({ data: {
+      companyUuid, projectUuid, runUuid: run.uuid, workerUuid: run.workers[0].uuid, attempt: 1, agentUuid,
+      tokenHash: "h", tokenPrefix: "chw_ab", expiresAt: new Date(Date.now() + 60_000),
+    } });
+    await db.project.delete({ where: { uuid: projectUuid } });
+    expect(await db.swarmRun.count({ where: { companyUuid } })).toBe(0);
+    expect(await db.swarmWorkerCredential.count({ where: { companyUuid } })).toBe(0);
+  });
+
+  // ===== Owner resolution (§3.0) =====
+
+  describe("resolveSwarmOwner", () => {
+    it("maps task / idea / proposal targets to agent + anchor + root idea + capable connection", async () => {
+      expect(await svc.resolveSwarmOwner(companyUuid, "task", taskUuid)).toMatchObject({
+        mainAgentUuid: agentUuid, mainSessionId: `task:${taskUuid}`, rootIdeaUuid: ideaUuid, connection: { uuid: connectionUuid },
+      });
+      expect(await svc.resolveSwarmOwner(companyUuid, "idea", ideaUuid)).toMatchObject({
+        mainAgentUuid: agentUuid, mainSessionId: ideaUuid, rootIdeaUuid: ideaUuid,
+      });
+      expect(await svc.resolveSwarmOwner(companyUuid, "proposal", proposalUuid)).toMatchObject({
+        mainAgentUuid: agentUuid, mainSessionId: ideaUuid, rootIdeaUuid: ideaUuid,
+      });
+    });
+
+    it("resolves an agent_instance assignee to its agent and pins its place", async () => {
+      const instance = await db.agentInstance.create({ data: { companyUuid, agentUuid, host: "box", cwd: "/repo" } });
+      await db.task.update({ where: { uuid: taskUuid }, data: { assigneeType: "agent_instance", assigneeUuid: instance.uuid } });
+      expect(await svc.resolveSwarmOwner(companyUuid, "task", taskUuid)).toMatchObject({ mainAgentUuid: agentUuid, connection: { uuid: connectionUuid } });
+      // A pin to a place with no capable connection never re-routes.
+      const elsewhere = await db.agentInstance.create({ data: { companyUuid, agentUuid, host: "other", cwd: "/x" } });
+      await db.task.update({ where: { uuid: taskUuid }, data: { assigneeUuid: elsewhere.uuid } });
+      expect((await svc.resolveSwarmOwner(companyUuid, "task", taskUuid)).connection).toBeNull();
+      await db.task.update({ where: { uuid: taskUuid }, data: { assigneeUuid: "missing-instance" } });
+      await expect(svc.resolveSwarmOwner(companyUuid, "task", taskUuid)).rejects.toMatchObject({ swarmCode: "no_agent_owner" });
+    });
+
+    it("prefers the idea session origin, then the owner's project cwd, among capable connections", async () => {
+      const second = await db.daemonConnection.create({ data: {
+        companyUuid, agentUuid, clientType: "claude_code", status: "online", host: "box", cwd: "/repo2", lastSeenAt: new Date(), capabilities: ["swarmWorker"],
+      } });
+      await db.projectAgentCwdPreference.create({ data: { companyUuid, userUuid, projectUuid, agentUuid, host: "box", cwd: "/repo2" } });
+      expect((await svc.resolveSwarmOwner(companyUuid, "idea", ideaUuid)).connection?.uuid).toBe(second.uuid);
+      await db.daemonSession.create({ data: { companyUuid, agentUuid, sessionId: ideaUuid, directIdeaUuid: ideaUuid, originConnectionUuid: connectionUuid } });
+      expect((await svc.resolveSwarmOwner(companyUuid, "idea", ideaUuid)).connection?.uuid).toBe(connectionUuid);
+    });
+
+    it("throws no_agent_owner, not_main_agent, no_root_idea, not_found and (on demand) no_capable_daemon", async () => {
+      await db.task.update({ where: { uuid: taskUuid }, data: { assigneeType: null, assigneeUuid: null } });
+      await expect(svc.resolveSwarmOwner(companyUuid, "task", taskUuid)).rejects.toMatchObject({ swarmCode: "no_agent_owner" });
+      await db.idea.update({ where: { uuid: ideaUuid }, data: { assigneeType: "user", assigneeUuid: userUuid } });
+      await expect(svc.resolveSwarmOwner(companyUuid, "idea", ideaUuid)).rejects.toMatchObject({ swarmCode: "no_agent_owner" });
+      await expect(svc.resolveSwarmOwner(companyUuid, "proposal", proposalUuid)).rejects.toMatchObject({ swarmCode: "no_agent_owner" });
+      const docProposal = await db.proposal.create({ data: { companyUuid, projectUuid, title: "D", inputType: "document", inputUuids: ["d"], createdByUuid: agentUuid } });
+      await expect(svc.resolveSwarmOwner(companyUuid, "proposal", docProposal.uuid)).rejects.toMatchObject({ swarmCode: "no_agent_owner" });
+
+      const quick = await db.task.create({ data: { companyUuid, projectUuid, title: "Q", createdByUuid: userUuid, assigneeType: "agent", assigneeUuid: agentUuid } });
+      await expect(svc.resolveSwarmOwner(companyUuid, "task", quick.uuid)).rejects.toMatchObject({ swarmCode: "no_root_idea" });
+      await expect(svc.resolveSwarmOwner(companyUuid, "task", quick.uuid, { actor: { type: "agent", actorUuid: otherAgentUuid } }))
+        .rejects.toMatchObject({ swarmCode: "not_main_agent", status: 403 });
+      for (const type of ["task", "idea", "proposal"] as const) {
+        await expect(svc.resolveSwarmOwner(companyUuid, type, "nope")).rejects.toMatchObject({ swarmCode: "not_found" });
+      }
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: [] } });
+      await expect(svc.resolveSwarmOwner(companyUuid, "task", quick.uuid, { requireConnection: true })).rejects.toMatchObject({ swarmCode: "no_root_idea" });
+      await db.idea.update({ where: { uuid: ideaUuid }, data: { assigneeType: "agent", assigneeUuid: agentUuid } });
+      await expect(svc.resolveSwarmOwner(companyUuid, "idea", ideaUuid, { requireConnection: true })).rejects.toMatchObject({ swarmCode: "no_capable_daemon" });
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker"], status: "offline" } });
+      expect((await svc.resolveSwarmOwner(companyUuid, "idea", ideaUuid)).connection).toBeNull();
+    });
+
+    it("ignores client-supplied main agent / session / host fields and rejects a non-owner agent", async () => {
+      const run = await svc.proposePlan(freshAgent(), {
+        targetType: "task", targetUuid: taskUuid,
+        plan: { ...PLAN, mainAgentUuid: otherAgentUuid, mainSessionId: "evil", executionHost: "evil", rootIdeaUuid: "evil" },
+      });
+      expect(run).toMatchObject({ mainAgentUuid: agentUuid, mainSessionId: `task:${taskUuid}`, rootIdeaUuid: ideaUuid, executionHost: null });
+      const other = { ...agent, actorUuid: otherAgentUuid } as Auth;
+      await expect(svc.proposePlan(other, { targetType: "task", targetUuid: taskUuid, plan: PLAN })).rejects.toMatchObject({ swarmCode: "not_main_agent" });
+      await expect(svc.proposePlan(freshUser(), { targetType: "comment", targetUuid: taskUuid, plan: PLAN })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(svc.proposePlan({ type: "super_admin", companyUuid, actorUuid: "x" } as Auth, { targetType: "task", targetUuid: taskUuid, plan: PLAN }))
+        .rejects.toMatchObject({ swarmCode: "forbidden" });
+      await expect(svc.startPlan(freshUser(), { targetType: "task", targetUuid: (await db.task.create({ data: {
+        companyUuid, projectUuid, title: "U", proposalUuid, createdByUuid: userUuid,
+      } })).uuid, plan: PLAN, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "no_agent_owner" });
+      expect(await db.swarmRun.count({ where: { companyUuid, status: "running" } })).toBe(0);
+    });
+  });
+
+  // ===== Plan validation / authorisation =====
+
+  describe("plan authorisation", () => {
+    it("rejects invalid plans and creates no run", async () => {
+      await expect(startTaskRun({ ...PLAN, mode: "writable" })).rejects.toMatchObject({ swarmCode: "invalid_plan", status: 400 });
+      await expect(startTaskRun({ ...PLAN, mode: "writable", baseSha: "abcdef1" })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(startTaskRun({ ...PLAN, maxWorkers: 1 })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: "x" }))
+        .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(svc.startPlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: key() }))
+        .rejects.toMatchObject({ swarmCode: "user_only" });
+      expect(await db.swarmRun.count({ where: { companyUuid } })).toBe(0);
+    });
+
+    it("keeps an agent-proposed run pending with zero attempts until a user confirms", async () => {
+      const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      expect(run.status).toBe("pending_confirmation");
+      expect(run.workers.every((w) => w.status === "pending" && w.dispatchWaitStartedAt === null)).toBe(true);
+      expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(0);
+      expect(dispatchCalls).toEqual([]);
+      await expect(svc.confirmPlan(freshAgent(), run.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "user_only" });
+      const confirmed = await svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() });
+      expect(confirmed).toMatchObject({ status: "running", confirmedVersion: 1, confirmedByUuid: userUuid, executionCwd: "/repo" });
+      expect(confirmed.workers.every((w) => w.status === "dispatched" && w.currentAttempt === 1)).toBe(true);
+    });
+
+    it("bumps planVersion on escalation and rejects confirming the old version", async () => {
+      const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, budgetTokens: 1000 } });
+      const updated = await svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, budgetTokens: 5000 });
+      expect(updated).toMatchObject({ planVersion: 2, status: "pending_confirmation", budgetTokens: 5000 });
+      const writable = await svc.updatePlan(freshUser(), run.uuid, {
+        ...PLAN, mode: "writable", baseSha: "abcdef1", workers: PLAN.workers.map((w) => ({ ...w, writeScope: ["src/**"] })),
+      });
+      expect(writable).toMatchObject({ planVersion: 3, mode: "writable", baseSha: "abcdef1" });
+      expect(writable.workers[0].writeScope).toEqual(["src/**"]);
+      const evs = await events(run.uuid);
+      expect(evs.filter((e) => e.type === "plan_updated").map((e) => (e.payload as { escalated: boolean }).escalated)).toEqual([true, true]);
+      await expect(svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "stale_plan_version" });
+      expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(0);
+      const ok = await svc.confirmPlan(freshUser(), run.uuid, { planVersion: 3, idempotencyKey: key() });
+      expect(ok.status).toBe("running");
+      await expect(svc.updatePlan(freshAgent(), run.uuid, PLAN)).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+      await expect(svc.confirmPlan(freshUser(), run.uuid, { planVersion: 2, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+    });
+
+    it("isPlanEscalation detects every widening and ignores narrowing", () => {
+      const base = { mode: "readonly", maxWorkers: 2, workerTimeoutSec: 600, maxAttemptsPerWorker: 2, dispatchWaitSec: 1800, budgetTokens: 10, workerBudgetTokens: 10, workerBudgetUsd: 1 };
+      const plan = (over: Record<string, unknown>) => svc.parsePlan({ ...PLAN, budgetTokens: 10, workerBudgetTokens: 10, workerBudgetUsd: 1, ...over });
+      expect(svc.isPlanEscalation(base, plan({}))).toBe(false);
+      expect(svc.isPlanEscalation(base, plan({ budgetTokens: 5, workerBudgetUsd: 0.5 }))).toBe(false);
+      expect(svc.isPlanEscalation({ ...base, budgetTokens: null }, plan({}))).toBe(false);
+      expect(svc.isPlanEscalation(base, plan({ workerBudgetUsd: null }))).toBe(true);
+      expect(svc.isPlanEscalation(base, plan({ workerBudgetTokens: 11 }))).toBe(true);
+      expect(svc.isPlanEscalation(base, plan({ maxWorkers: 3 }))).toBe(true);
+      expect(svc.isPlanEscalation(base, plan({ workerTimeoutSec: 601 }))).toBe(true);
+      expect(svc.isPlanEscalation(base, plan({ maxAttemptsPerWorker: 3 }))).toBe(true);
+      expect(svc.isPlanEscalation(base, plan({ dispatchWaitSec: 1900 }))).toBe(true);
+      expect(svc.isPlanEscalation({ ...base, workerBudgetUsd: null }, plan({}))).toBe(false);
+    });
+
+    it("a double / concurrent confirm with the same key yields one run and one attempt per worker", async () => {
+      const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      const k = key();
+      const results = await Promise.all([
+        svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: k }),
+        svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: k }),
+        svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() }),
+      ]);
+      expect(results.map((r) => r.uuid)).toEqual([run.uuid, run.uuid, run.uuid]);
+      const again = await svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: k });
+      expect(again.status).toBe("running");
+      expect(dispatchCalls).toEqual([run.uuid]);
+      const attempts = await db.swarmAttempt.findMany({ where: { runUuid: run.uuid } });
+      expect(attempts.map((a) => a.attempt)).toEqual([1, 1]);
+      expect((await events(run.uuid)).filter((e) => e.type === "confirmed")).toHaveLength(1);
+      // A key that belongs to a different run conflicts.
+      const other = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
+      await expect(svc.confirmPlan(freshUser(), other.uuid, { planVersion: 1, idempotencyKey: k })).rejects.toMatchObject({ swarmCode: "idempotency_conflict" });
+    });
+
+    it("a repeated / concurrent start with the same key creates one run", async () => {
+      const k = key();
+      const input = { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k };
+      const [a, b] = await Promise.all([svc.startPlan(freshUser(), input), svc.startPlan(freshUser(), input)]);
+      expect(a.uuid).toBe(b.uuid);
+      expect((await svc.startPlan(freshUser(), input)).uuid).toBe(a.uuid);
+      expect(await db.swarmRun.count({ where: { companyUuid } })).toBe(1);
+      expect(await db.swarmAttempt.count({ where: { runUuid: a.uuid } })).toBe(2);
+      const stranger = (await db.user.create({ data: { companyUuid, oidcSub: "s2" } })).uuid;
+      await expect(svc.startPlan({ ...user, actorUuid: stranger } as Auth, input)).rejects.toMatchObject({ swarmCode: "idempotency_conflict" });
+    });
+
+    it("cancels with target_not_actionable when the target closes before confirmation", async () => {
+      const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      await db.task.update({ where: { uuid: taskUuid }, data: { status: "closed" } });
+      await expect(svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() }))
+        .rejects.toMatchObject({ swarmCode: "target_not_actionable", message: expect.stringContaining("closed") });
+      const after = await svc.getRun(freshUser(), run.uuid);
+      expect(after).toMatchObject({ status: "cancelled", cancelReason: "target_not_actionable" });
+      expect(after.workers.every((w) => w.status === "cancelled" && w.failureReason === "run_cancelled")).toBe(true);
+      expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(0);
+      expect((await events(run.uuid)).at(-1)).toMatchObject({ type: "cancelled", payload: { reason: "target_not_actionable" } });
+      expect(dispatchCalls).toEqual([]);
+      await expect(startTaskRun()).rejects.toMatchObject({ swarmCode: "target_not_actionable" });
+      await expect(svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN })).rejects.toMatchObject({ swarmCode: "target_not_actionable" });
+    });
+
+    it("cancels a proposal-targeted pending run whose proposal was deleted", async () => {
+      const run = await svc.proposePlan(freshAgent(), { targetType: "proposal", targetUuid: proposalUuid, plan: PLAN });
+      await db.proposal.update({ where: { uuid: proposalUuid }, data: { status: "closed" } });
+      await expect(svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "target_not_actionable" });
+      const idea = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
+      await db.idea.update({ where: { uuid: ideaUuid }, data: { assigneeType: "user", assigneeUuid: userUuid } });
+      await expect(svc.confirmPlan(freshUser(), idea.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "no_agent_owner" });
+      const gone = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      await db.task.delete({ where: { uuid: taskUuid } });
+      await expect(svc.confirmPlan(freshUser(), gone.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ message: expect.stringContaining("deleted") });
+    });
+
+    it("starts the dispatch-wait clock at confirmation and records no_capable_daemon when none is online", async () => {
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
+      const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      svc.setSwarmRunHooks({ dispatchPending: async () => { throw new Error("dispatch down"); } });
+      const confirmed = await svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() });
+      expect(confirmed).toMatchObject({ status: "running", executionHost: null });
+      expect(confirmed.workers.every((w) => w.status === "pending" && w.dispatchWaitStartedAt !== null)).toBe(true);
+      expect((await events(run.uuid)).map((e) => e.type)).toEqual(["plan_created", "confirmed", "no_capable_daemon"]);
+      const started = await startTaskRun();
+      expect((await events(started.uuid)).map((e) => e.type)).toEqual(["plan_created", "confirmed", "no_capable_daemon"]);
+    });
+
+    it("rejects a writable run whose stored base SHA became invalid", async () => {
+      const writablePlan = { ...PLAN, mode: "writable", baseSha: "abcdef1", workers: PLAN.workers.map((w) => ({ ...w, writeScope: ["a"] })) };
+      const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: writablePlan });
+      await db.swarmRun.update({ where: { uuid: run.uuid }, data: { baseSha: "NOT-A-SHA" } });
+      await expect(svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(svc.confirmPlan(freshUser(), "missing", { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "not_found" });
+    });
+  });
+
+  // ===== State machine =====
+
+  describe("state machine", () => {
+    const RUN = ["pending_confirmation", "running", "aggregating", "completed", "partially_failed", "failed", "cancelled"];
+    const WORKER = ["pending", "dispatched", "running", "retrying", "succeeded", "failed", "cancelled"];
+    const RUN_OK = new Set(["pending_confirmation>running", "pending_confirmation>cancelled", "running>aggregating", "running>cancelled",
+      "aggregating>completed", "aggregating>partially_failed", "aggregating>failed"]);
+    const WORKER_OK = new Set(["pending>dispatched", "dispatched>running", "running>succeeded", "running>failed", "running>cancelled",
+      "dispatched>retrying", "running>retrying", "retrying>dispatched",
+      "pending>failed", "pending>cancelled", "dispatched>failed", "dispatched>cancelled", "retrying>failed", "retrying>cancelled"]);
+
+    it("allows exactly the specified run and worker edges", () => {
+      for (const from of RUN) for (const to of RUN) {
+        const call = () => svc.assertTransition("run", from, to);
+        if (RUN_OK.has(`${from}>${to}`)) expect(call).not.toThrow();
+        else expect(call).toThrow(svc.SwarmError);
+      }
+      for (const from of WORKER) for (const to of WORKER) {
+        const call = () => svc.assertTransition("worker", from, to, "reason");
+        if (WORKER_OK.has(`${from}>${to}`)) expect(call).not.toThrow();
+        else expect(call).toThrow(/Invalid worker transition/);
+      }
+      for (const from of ["pending", "dispatched", "retrying"]) for (const to of ["failed", "cancelled"]) {
+        expect(() => svc.assertTransition("worker", from, to)).toThrow(/requires a reason/);
+      }
+      expect(() => svc.assertTransition("worker", "running", "failed")).not.toThrow();
+      expect(() => svc.assertTransition("run", "bogus", "running")).toThrow(svc.SwarmError);
+    });
+
+    it("applies every allowed worker edge on the database and rejects others without a state change", async () => {
+      const run = await startTaskRun();
+      const [w1, w2] = run.workers;
+      const tx = <T,>(fn: (t: Parameters<Parameters<typeof db.$transaction>[0]>[0]) => Promise<T>) =>
+        db.$transaction(async (t) => fn(t));
+      const move = (uuid: string, to: "running" | "retrying" | "succeeded" | "failed" | "cancelled" | "dispatched", reason?: string) => tx(async (t) => {
+        const locked = await svc.lockRun(t, companyUuid, run.uuid);
+        const w = await t.swarmWorker.findFirstOrThrow({ where: { uuid } });
+        if (to === "dispatched") return svc.beginAttempt(t, locked, w);
+        return svc.transitionWorker(t, locked, w, to, { actor: svc.SYSTEM_ACTOR, reason });
+      });
+      await move(w1.uuid, "running");
+      await move(w1.uuid, "retrying");
+      await move(w1.uuid, "dispatched");
+      await move(w2.uuid, "retrying");
+      await move(w2.uuid, "dispatched");
+      const before = (await events(run.uuid)).length;
+      await expect(move(w2.uuid, "succeeded")).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+      await expect(move(w2.uuid, "failed")).rejects.toThrow(/requires a reason/);
+      expect((await db.swarmWorker.findFirstOrThrow({ where: { uuid: w2.uuid } })).status).toBe("dispatched");
+      expect(await events(run.uuid)).toHaveLength(before);
+      const attempts = await db.swarmAttempt.findMany({ where: { workerUuid: w1.uuid }, orderBy: { attempt: "asc" } });
+      expect(attempts.map((a) => [a.attempt, a.status])).toEqual([[1, "superseded"], [2, "dispatched"]]);
+      await expect(move(w1.uuid, "retrying").then(() => move(w1.uuid, "dispatched"))).rejects.toThrow(/no attempts left/);
+      await expect(tx(async (t) => svc.transitionWorker(t, { uuid: run.uuid, companyUuid }, { ...w2, status: "pending" }, "dispatched", { actor: svc.SYSTEM_ACTOR })))
+        .rejects.toThrow(/no longer pending/);
+      // A cancelled run dispatches nothing.
+      await svc.cancelRun(freshUser(), run.uuid);
+      await expect(move(w2.uuid, "dispatched")).rejects.toThrow(/Only a running/);
+      await expect(tx((t) => svc.lockRun(t, companyUuid, "missing"))).rejects.toMatchObject({ swarmCode: "not_found" });
+    });
+
+    it("a retrying worker failed for budget creates no new attempt and the run aggregates once", async () => {
+      const run = await startTaskRun();
+      const w1 = await workerAuth(run.uuid, 1);
+      const w2 = run.workers[1];
+      await db.$transaction(async (t) => {
+        const locked = await svc.lockRun(t, companyUuid, run.uuid);
+        await svc.transitionWorker(t, locked, { ...w2, status: "dispatched" }, "retrying", { actor: svc.SYSTEM_ACTOR });
+      });
+      await svc.deliver(w1.auth, { outcome: "succeeded", summary: "done", dedupeKey: "d1" });
+      expect((await svc.getRun(freshUser(), run.uuid)).status).toBe("running");
+      expect(await svc.failUndispatchedWorkers(companyUuid, run.uuid, "budget_exhausted")).toEqual({ failed: 1, completed: true });
+      expect(await svc.failUndispatchedWorkers(companyUuid, run.uuid, "budget_exhausted")).toEqual({ failed: 0, completed: false });
+      const after = await svc.getRun(freshUser(), run.uuid);
+      expect(after.status).toBe("aggregating");
+      expect(after.workers[1]).toMatchObject({ status: "failed", failureReason: "budget_exhausted", currentAttempt: 1 });
+      expect(after.workers[0].acceptedDeliveryUuid).toBe(after.deliveries[0].uuid);
+      expect(await db.swarmAttempt.count({ where: { workerUuid: w2.uuid } })).toBe(1);
+      expect((await events(run.uuid)).filter((e) => e.type === "completed")).toHaveLength(1);
+      expect(dispatchCalls).toEqual([run.uuid]);
+    });
+
+    it("failWorker ends a live worker, is a no-op on a terminal one, and completes the run", async () => {
+      const run = await startTaskRun();
+      const revoked: string[] = [];
+      svc.setSwarmRunHooks({ revokeCredentials: async (_t, scope) => { revoked.push(scope.workerUuid ?? "run"); } });
+      expect(await svc.failWorker(companyUuid, run.workers[0].uuid, "attempts_exhausted")).toEqual({ changed: true, completed: false });
+      expect(await svc.failWorker(companyUuid, run.workers[0].uuid, "attempts_exhausted")).toEqual({ changed: false, completed: false });
+      expect(await svc.failWorker(companyUuid, run.workers[1].uuid, "no_capable_daemon_timeout")).toEqual({ changed: true, completed: true });
+      expect(revoked).toEqual([run.workers[0].uuid, run.workers[1].uuid]);
+      const attempts = await db.swarmAttempt.findMany({ where: { runUuid: run.uuid } });
+      expect(attempts.every((a) => a.status === "failed" && a.failureReason)).toBe(true);
+      await expect(svc.failWorker(companyUuid, "missing", "x")).rejects.toMatchObject({ swarmCode: "not_found" });
+    });
+  });
+
+  // ===== Acceptance + completion =====
+
+  describe("acceptance and completion", () => {
+    it("stores a delivery to a terminal worker as accepted=false and changes no state", async () => {
+      const run = await startTaskRun();
+      const interrupted: unknown[] = [];
+      svc.setSwarmRunHooks({ interruptAttempts: async (_s, attempts) => { interrupted.push(...attempts); } });
+      const w1 = await workerAuth(run.uuid, 1);
+      const afterCancel = await svc.cancelWorker(freshAgent(), w1.worker.uuid);
+      expect(afterCancel.workers[0]).toMatchObject({ status: "cancelled", failureReason: "worker_cancelled" });
+      expect(afterCancel.workers[1].status).toBe("dispatched");
+      expect(afterCancel.status).toBe("running");
+      expect(interrupted).toHaveLength(1);
+      expect((await svc.cancelWorker(freshAgent(), w1.worker.uuid)).workers[0].status).toBe("cancelled");
+      const late = await svc.deliver(w1.auth, { outcome: "succeeded", summary: "late result", dedupeKey: "k" });
+      expect(late).toMatchObject({ accepted: false, duplicate: false, delivery: { accepted: false } });
+      const after = await svc.getRun(freshUser(), run.uuid);
+      expect(after.workers[0]).toMatchObject({ status: "cancelled", acceptedDeliveryUuid: null });
+      expect((await events(run.uuid)).at(-1)).toMatchObject({ type: "delivery_late", payload: { workerStatus: "cancelled" } });
+      await expect(svc.cancelWorker(freshAgent(), "missing")).rejects.toMatchObject({ swarmCode: "not_found" });
+      await expect(svc.cancelWorker({ ...agent, actorUuid: otherAgentUuid } as Auth, run.workers[1].uuid)).rejects.toMatchObject({ swarmCode: "not_main_agent" });
+    });
+
+    it("counts a duplicate dedupeKey once and redacts credentials", async () => {
+      const run = await startTaskRun();
+      const w1 = await workerAuth(run.uuid, 1);
+      const body = { outcome: "succeeded" as const, summary: "found chw_ABCDEFGHIJKL secret", detail: { k: "cho_1234567890" }, dedupeKey: "same", commitSha: "abcdef12" };
+      const first = await svc.deliver(w1.auth, body);
+      const second = await svc.deliver(w1.auth, body);
+      expect(first.delivery.uuid).toBe(second.delivery.uuid);
+      expect(second).toMatchObject({ duplicate: true, accepted: true });
+      expect(first.delivery).toMatchObject({ summary: "found [redacted] secret", detail: { k: "[redacted]" } });
+      expect(await db.swarmDelivery.count({ where: { runUuid: run.uuid } })).toBe(1);
+      expect((await events(run.uuid)).filter((e) => e.type === "delivery_accepted")).toHaveLength(1);
+      await expect(svc.deliver(w1.auth, { ...body, outcome: "maybe" as never })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(svc.deliver({ ...w1.auth, swarmWorker: { ...w1.auth.swarmWorker, attempt: 9 } }, { ...body, dedupeKey: "z" }))
+        .rejects.toMatchObject({ swarmCode: "attempt_not_found" });
+      await expect(svc.deliver({ ...w1.auth, swarmWorker: { ...w1.auth.swarmWorker, workerUuid: "nope" } }, { ...body, dedupeKey: "z" }))
+        .rejects.toMatchObject({ swarmCode: "attempt_not_found" });
+    });
+
+    it("rejects a delivery whose credential is revoked and marks a superseded attempt late", async () => {
+      const run = await startTaskRun();
+      const w1 = await workerAuth(run.uuid, 1);
+      const cred = await db.swarmWorkerCredential.create({ data: {
+        companyUuid, projectUuid, runUuid: run.uuid, workerUuid: w1.worker.uuid, attempt: 1, agentUuid,
+        tokenHash: `h-${Math.random()}`, tokenPrefix: "chw_", expiresAt: new Date(Date.now() + 60_000), revokedAt: new Date(),
+      } });
+      await expect(svc.deliver({ ...w1.auth, swarmWorker: { ...w1.auth.swarmWorker, credentialUuid: cred.uuid } }, { outcome: "succeeded", summary: "s", dedupeKey: "r" }))
+        .rejects.toMatchObject({ swarmCode: "credential_revoked", status: 401 });
+      await db.swarmWorkerCredential.update({ where: { uuid: cred.uuid }, data: { revokedAt: null } });
+      await db.$transaction(async (t) => {
+        const locked = await svc.lockRun(t, companyUuid, run.uuid);
+        await svc.transitionWorker(t, locked, w1.worker, "retrying", { actor: svc.SYSTEM_ACTOR });
+        await svc.beginAttempt(t, locked, { ...w1.worker, status: "retrying" });
+      });
+      const late = await svc.deliver({ ...w1.auth, swarmWorker: { ...w1.auth.swarmWorker, credentialUuid: cred.uuid } }, { outcome: "succeeded", summary: "s", dedupeKey: "r" });
+      expect(late.accepted).toBe(false);
+      expect((await db.swarmWorker.findFirstOrThrow({ where: { uuid: w1.worker.uuid } })).status).toBe("dispatched");
+    });
+
+    it("one success + one failure completes once with exactly one wake turn and one creator notice", async () => {
+      const run = await startTaskRun();
+      const [w1, w2] = [await workerAuth(run.uuid, 1), await workerAuth(run.uuid, 2)];
+      await db.daemonSession.create({ data: { companyUuid, agentUuid, sessionId: `swarm:${w1.worker.uuid}:1`, originConnectionUuid: connectionUuid } });
+      const [r1, r2] = await Promise.all([
+        svc.deliver(w1.auth, { outcome: "succeeded", summary: "ok", dedupeKey: "a" }),
+        svc.deliver(w2.auth, { outcome: "failed", summary: "broke", dedupeKey: "b" }),
+      ]);
+      expect([r1.accepted, r2.accepted]).toEqual([true, true]);
+      // maybeComplete twice concurrently — only one can transition.
+      const again = await Promise.all([0, 1].map(() => db.$transaction((t) => svc.maybeComplete(t, { uuid: run.uuid, companyUuid }))));
+      expect(again).toEqual([false, false]);
+      const detail = await svc.getRun(freshUser(), run.uuid);
+      expect(detail.status).toBe("aggregating");
+      expect(detail.workers.map((w) => w.status)).toEqual(["succeeded", "failed"]);
+      const completed = (await events(run.uuid)).filter((e) => e.type === "completed");
+      expect(completed).toHaveLength(1);
+      expect(completed[0].wakeDeliveredAt).not.toBeNull();
+      const wakeUuid = svc.deterministicUuid(svc.completionDedupeKey(run.uuid));
+      expect(wakeUuid).not.toBe(svc.deterministicUuid(`${svc.completionDedupeKey(run.uuid)}:wake`));
+      const wakes = await db.notification.findMany({ where: { companyUuid, action: "swarm_run_completed" } });
+      expect(wakes.map((n) => n.recipientType).sort()).toEqual(["agent", "user"]);
+      expect(wakes[0].message).toContain("1 succeeded, 1 failed, 0 cancelled");
+      const turns = await db.daemonSessionTurn.findMany({ where: { trigger: "swarm_run_completed", session: { companyUuid } }, include: { session: true } });
+      expect(turns).toHaveLength(1);
+      expect(turns[0].session.sessionId).toBe(`task:${taskUuid}`);
+      expect(await svc.deliverCompletion(companyUuid, run.uuid)).toMatchObject({ delivered: false });
+      expect(changes.some((c) => c.entityType === "swarm_run" && c.entityUuid === run.uuid)).toBe(true);
+    });
+
+    it("recovers a crash between the aggregating commit and the wake via the outbox re-drive", async () => {
+      const run = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
+      await svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() });
+      await db.swarmWorker.updateMany({ where: { runUuid: run.uuid }, data: { status: "succeeded" } });
+      // The "crash": the aggregating transaction commits, deliverCompletion never runs.
+      expect(await db.$transaction((t) => svc.maybeComplete(t, { uuid: run.uuid, companyUuid }))).toBe(true);
+      expect(await db.notification.count({ where: { companyUuid, action: "swarm_run_completed" } })).toBe(0);
+      expect(await svc.redriveCompletions({ olderThanMs: 60_000 })).toBe(0);
+      expect(await svc.redriveCompletions({ olderThanMs: 0, now: new Date(Date.now() + 1000) })).toBe(1);
+      expect(await svc.redriveCompletions({ olderThanMs: 0, now: new Date(Date.now() + 1000) })).toBe(0);
+      const turns = await db.daemonSessionTurn.findMany({ where: { trigger: "swarm_run_completed", session: { companyUuid } }, include: { session: true } });
+      expect(turns).toHaveLength(1);
+      expect(turns[0].session.sessionId).toBe(ideaUuid);
+      // A crash after the notification insert but before its turn: only the turn is re-made.
+      await db.daemonSessionTurn.deleteMany({ where: { uuid: turns[0].uuid } });
+      await db.swarmRunEvent.updateMany({ where: { runUuid: run.uuid, type: "completed" }, data: { wakeDeliveredAt: null } });
+      await Promise.all([svc.deliverCompletion(companyUuid, run.uuid), svc.deliverCompletion(companyUuid, run.uuid)]);
+      expect(await db.daemonSessionTurn.count({ where: { trigger: "swarm_run_completed", session: { companyUuid } } })).toBe(1);
+      expect(await db.notification.count({ where: { companyUuid, action: "swarm_run_completed", recipientType: "agent" } })).toBe(1);
+      // The agent (creator) gets no separate summary notice.
+      expect(await db.notification.count({ where: { companyUuid, action: "swarm_run_completed", recipientType: "user" } })).toBe(0);
+      expect(await svc.deliverCompletion(companyUuid, "no-such-run")).toMatchObject({ delivered: false });
+    });
+
+    it("tolerates a completion recipient that lost project access", async () => {
+      const run = await startTaskRun();
+      const admin = (await db.user.create({ data: { companyUuid, oidcSub: `admin-${Math.random()}` } })).uuid;
+      await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: admin, role: "admin" } });
+      await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "private", createdByUuid: admin } });
+      await db.swarmWorker.updateMany({ where: { runUuid: run.uuid }, data: { status: "failed" } });
+      await db.$transaction((t) => svc.maybeComplete(t, { uuid: run.uuid, companyUuid }));
+      expect(await svc.deliverCompletion(companyUuid, run.uuid)).toMatchObject({ delivered: true });
+      expect(await db.notification.count({ where: { companyUuid } })).toBe(0);
+      await db.swarmRunEvent.deleteMany({ where: { runUuid: run.uuid, type: "completed" } });
+      await db.swarmRunEvent.create({ data: { companyUuid, runUuid: run.uuid, seq: 99, dedupeKey: svc.completionDedupeKey(run.uuid), type: "completed", actorType: "system", actorUuid: "s", actorLabel: "s", payload: {} } });
+      vi.spyOn(db.project, "findFirst").mockRejectedValueOnce(new Error("db down"));
+      expect(await svc.redriveCompletions({ olderThanMs: 0, now: new Date(Date.now() + 1000) })).toBe(0);
+    });
+
+    it("a late report after cancel never moves the run to success", async () => {
+      const run = await startTaskRun();
+      const interrupts: unknown[][] = [];
+      const revokes: unknown[] = [];
+      svc.setSwarmRunHooks({
+        interruptAttempts: async (_s, attempts) => { interrupts.push(attempts); throw new Error("control down"); },
+        revokeCredentials: async (t, scope) => { revokes.push(scope); expect(typeof t.swarmRun.findFirst).toBe("function"); },
+      });
+      const cancelled = await svc.cancelRun(freshUser(), run.uuid, { reason: "  changed my mind " });
+      expect(cancelled).toMatchObject({ status: "cancelled", cancelReason: "changed my mind" });
+      expect(interrupts[0]).toHaveLength(2);
+      expect(revokes).toEqual([{ companyUuid, runUuid: run.uuid }]);
+      expect((await svc.cancelRun(freshUser(), run.uuid)).status).toBe("cancelled");
+      const w1 = await workerAuth(run.uuid, 1);
+      expect((await svc.deliver(w1.auth, { outcome: "succeeded", summary: "late", dedupeKey: "x" })).accepted).toBe(false);
+      const after = await svc.getRun(freshUser(), run.uuid);
+      expect(after.status).toBe("cancelled");
+      expect(after.workers.every((w) => w.status === "cancelled")).toBe(true);
+      expect((await db.swarmAttempt.findMany({ where: { runUuid: run.uuid } })).every((a) => a.status === "cancelled")).toBe(true);
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [] })).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+      await expect(svc.cancelWorker(freshAgent(), run.workers[1].uuid)).resolves.toMatchObject({ status: "cancelled" });
+      const fresh = await startTaskRun();
+      await svc.failUndispatchedWorkers(companyUuid, fresh.uuid, "x");
+      await svc.cancelRun(freshAgent(), fresh.uuid);
+      await expect(svc.cancelWorker(freshAgent(), (await db.swarmWorker.create({ data: {
+        companyUuid, runUuid: fresh.uuid, index: 9, goal: "g", input: {}, expectedOutput: "e", status: "pending",
+      } })).uuid)).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+      await expect(svc.cancelRun({ type: "super_admin", companyUuid, actorUuid: "x" } as Auth, fresh.uuid)).rejects.toMatchObject({ swarmCode: "forbidden" });
+    });
+  });
+
+  // ===== Finalize =====
+
+  describe("finalizeRun", () => {
+    it("lets only the main agent finalize an aggregating run with linked conclusions", async () => {
+      const writablePlan = { ...PLAN, mode: "writable", baseSha: "abcdef1", workers: PLAN.workers.map((w) => ({ ...w, writeScope: ["src/**"] })) };
+      const run = await svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: writablePlan, idempotencyKey: key() });
+      const [w1, w2] = [await workerAuth(run.uuid, 1), await workerAuth(run.uuid, 2)];
+      await db.swarmWorker.updateMany({ where: { runUuid: run.uuid }, data: { worktreePath: "/wt", worktreeState: "active" } });
+      const d1 = (await svc.deliver(w1.auth, { outcome: "succeeded", summary: "a", commitSha: "abcdef12", dedupeKey: "1" })).delivery;
+      await svc.deliver(w2.auth, { outcome: "succeeded", summary: "b", dedupeKey: "2" });
+      await expect(svc.finalizeRun(freshUser(), run.uuid, { status: "completed", summary: [] })).rejects.toMatchObject({ swarmCode: "not_main_agent" });
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "done" as never, summary: [] })).rejects.toMatchObject({ swarmCode: "invalid_summary" });
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [{ text: "t", deliveryUuid: d1.uuid, attempt: 2 }] }))
+        .rejects.toThrow(/accepted delivery/);
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [{ text: "t", deliveryUuid: d1.uuid, attempt: 1 }] }))
+        .rejects.toThrow(/commit SHA/);
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [{ text: "t", deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef13" }] }))
+        .rejects.toThrow(/commit SHA/);
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], mergedWorkerUuids: ["stranger"] }))
+        .rejects.toThrow(/not part of this run/);
+      const done = await svc.finalizeRun(freshAgent(), run.uuid, {
+        status: "partially_failed", summary: [{ text: "merged w1", deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }], mergedWorkerUuids: [w1.worker.uuid],
+      });
+      expect(done).toMatchObject({ status: "partially_failed", summary: [{ deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }] });
+      expect(done.workers.map((w) => w.worktreeState)).toEqual(["merged", "retained"]);
+      expect((await events(run.uuid)).at(-1)).toMatchObject({ type: "finalized", payload: { retainedWorkerUuids: [w2.worker.uuid] } });
+      const replay = await svc.finalizeRun(freshAgent(), run.uuid, { status: "partially_failed", summary: [] });
+      expect(replay.endedAt).toBe(done.endedAt);
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "failed", summary: [] })).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+    });
+
+    it("finalizes a readonly run without SHAs and without worktrees", async () => {
+      const run = await startTaskRun();
+      await svc.failUndispatchedWorkers(companyUuid, run.uuid, "budget_exhausted");
+      await db.swarmWorker.updateMany({ where: { runUuid: run.uuid }, data: { status: "failed" } });
+      await db.$transaction((t) => svc.maybeComplete(t, { uuid: run.uuid, companyUuid }));
+      expect((await svc.finalizeRun(freshAgent(), run.uuid, { status: "failed", summary: [] })).status).toBe("failed");
+    });
+  });
+
+  // ===== Event log + readers =====
+
+  describe("event log and readers", () => {
+    it("writes an event per state change with gapless seq under concurrent writes, and replays afterSeq", async () => {
+      const run = await svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, maxWorkers: 4, workers: [...PLAN.workers, ...PLAN.workers] }, idempotencyKey: key() });
+      const auths = await Promise.all([1, 2, 3, 4].map((i) => workerAuth(run.uuid, i)));
+      await Promise.all([
+        svc.deliver(auths[0].auth, { outcome: "succeeded", summary: "1", dedupeKey: "1" }),
+        svc.deliver(auths[1].auth, { outcome: "failed", summary: "2", dedupeKey: "2" }),
+        svc.cancelWorker(freshUser(), auths[2].worker.uuid),
+        svc.failWorker(companyUuid, auths[3].worker.uuid, "attempts_exhausted"),
+        svc.deliver(auths[0].auth, { outcome: "succeeded", summary: "1", dedupeKey: "1" }),
+      ]);
+      const all = await events(run.uuid);
+      expect(all.map((e) => e.seq)).toEqual(all.map((_, i) => i + 1));
+      const types = all.map((e) => e.type);
+      expect(types.filter((t) => t === "dispatched")).toHaveLength(4);
+      expect(types.filter((t) => t === "ack")).toHaveLength(2); // implicit start on delivery
+      expect(types.filter((t) => t === "completed")).toHaveLength(1);
+      const detail = await svc.getRun(freshUser(), run.uuid);
+      expect(detail.lastEventSeq).toBe(all.length);
+
+      const page = await svc.listEvents(freshUser(), run.uuid, 7);
+      expect(page.map((e) => e.seq)).toEqual(all.slice(7).map((e) => e.seq));
+      expect(await svc.listEvents(freshUser(), run.uuid, 7, 3)).toHaveLength(3);
+      expect((await svc.listEvents(freshUser(), run.uuid, Number.NaN, Number.NaN)).map((e) => e.seq)).toEqual([1]);
+      expect(await svc.listDeliveries(freshAgent(), run.uuid)).toHaveLength(2);
+      const outsider = { type: "user", companyUuid: (await db.company.create({ data: { name: "x" } })).uuid, actorUuid: "u" } as Auth;
+      await expect(svc.getRun(outsider, run.uuid)).rejects.toMatchObject({ swarmCode: "not_found" });
+    });
+
+    it("lists runs on the Idea and its Proposals / Tasks, and rolls up known vs unreported usage", async () => {
+      const onTask = await startTaskRun();
+      await svc.proposePlan(freshAgent(), { targetType: "proposal", targetUuid: proposalUuid, plan: PLAN });
+      await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
+      const runs = await svc.listRunsForIdea(freshUser(), ideaUuid);
+      expect(runs.map((r) => r.targetType).sort()).toEqual(["idea", "proposal", "task"]);
+      expect(runs.find((r) => r.targetType === "task")?.workerCounts).toEqual({ dispatched: 2 });
+
+      const [s1, s2] = await Promise.all(onTask.workers.map((w) => db.daemonSession.create({ data: {
+        companyUuid, agentUuid, sessionId: `swarm:${w.uuid}:1`, originConnectionUuid: connectionUuid,
+      } })));
+      const turn = (sessionUuid: string, seq: number, status: string, usage?: unknown) => db.daemonSessionTurn.create({ data: {
+        sessionUuid, seq, trigger: "task_assigned", status, ...(usage === undefined ? {} : { usage: usage as object }),
+      } });
+      await turn(s1.uuid, 1, "ended", { inputTokens: 100, outputTokens: 10, source: "claude" });
+      await turn(s1.uuid, 2, "interrupted", { inputTokens: 5, source: "claude" });
+      await turn(s1.uuid, 3, "ended");
+      await turn(s2.uuid, 1, "ended", { outputTokens: 7 });
+      await turn(s2.uuid, 2, "ended", { source: "codex" });
+      await turn(s2.uuid, 3, "running", { inputTokens: 1000 });
+      expect((await svc.getRun(freshUser(), onTask.uuid)).usage).toEqual({
+        knownInputTokens: 105, knownOutputTokens: 17, knownTotalTokens: 122, reportedTurns: 3, unreportedTurns: 2,
+      });
+      expect(svc.buildCompletionMessage({ succeeded: 1 }, { knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 5, reportedTurns: 3, unreportedTurns: 2 }))
+        .toContain("5 tokens across 3 turns, 2 turns not reported");
+      const lonely = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
+      await db.$transaction(async (t) => {
+        await t.swarmRun.update({ where: { uuid: lonely.uuid }, data: { status: "running" } });
+        await svc.beginAttempt(t, { ...(await svc.lockRun(t, companyUuid, lonely.uuid)) }, lonely.workers[0]);
+      });
+      expect((await svc.getRun(freshUser(), lonely.uuid)).usage.reportedTurns).toBe(0);
+    });
+
+    it("exposes helpers: deterministic uuids, redaction and hooks reset", () => {
+      expect(svc.deterministicUuid("a")).toBe(svc.deterministicUuid("a"));
+      expect(svc.deterministicUuid("a")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      expect(svc.redactSecrets(null)).toBeNull();
+      expect(svc.redactSecrets(undefined)).toBeUndefined();
+      expect(svc.redactSecrets(["cho_abcdefghij"])).toEqual(["[redacted]"]);
+    });
+  });
+});
