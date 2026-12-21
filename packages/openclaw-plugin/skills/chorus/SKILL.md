@@ -204,6 +204,21 @@ Chorus renders the link as a compact citation: hover or keyboard focus reveals t
 
 **Proposal filtering** — `chorus_list_tasks`, `chorus_get_available_tasks`, and `chorus_get_unblocked_tasks` all accept an optional `proposalUuids` parameter (array of proposal UUID strings).
 
+### Swarm Runs
+
+A swarm run fans a Task, Idea or Proposal you own out to parallel worker processes of your own agent (readonly or writable, at most 8). A human confirms every agent-proposed plan; you are woken once with `swarm_run_completed` and then aggregate and finalize. Full flow and the worker contract: the develop skill, section "Swarm Runs".
+
+| Tool | Who | Purpose |
+|------|-----|---------|
+| `chorus_swarm_propose_plan` | main agent (`task:write`) | Propose a plan; the run waits for human confirmation |
+| `chorus_swarm_update_plan` | main agent (`task:write`) | Edit a plan still awaiting confirmation |
+| `chorus_swarm_get_run` | main agent or reader (`task:read`) | Run, workers, attempts, deliveries, usage |
+| `chorus_swarm_list_events` | main agent or reader (`task:read`) | Ordered run events after `afterSeq` |
+| `chorus_swarm_get_deliveries` | main agent or reader (`task:read`) | Accepted and late deliveries |
+| `chorus_swarm_cancel` | main agent (`task:write`) | Cancel the run or one worker |
+| `chorus_swarm_finalize` | main agent (`task:write`) | Finalize an `aggregating` run with a linked summary |
+| `chorus_swarm_worker_context` / `_progress` / `_heartbeat` / `_deliver` | worker token (`chw_`) only | The worker's assignment, notes, liveness and its single delivery |
+
 ### Assignments
 
 | Tool | Purpose |
