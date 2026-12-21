@@ -221,7 +221,7 @@ beforeEach(() => {
 
 // ===== Constants =====
 describe("constants", () => {
-  it("TURN_TRIGGERS covers the eleven wake kinds (incl. the distinct elaboration_verified, start_development, yolo_requested, and swarm_run_completed)", () => {
+  it("TURN_TRIGGERS covers the twelve wake kinds (incl. the distinct elaboration_verified, start_development, yolo_requested, swarm_run_completed and swarm_worker)", () => {
     expect([...TURN_TRIGGERS].sort()).toEqual(
       [
         "elaboration",
@@ -235,6 +235,7 @@ describe("constants", () => {
         "yolo_requested",
         "task_assigned",
         "swarm_run_completed",
+        "swarm_worker",
       ].sort(),
     );
   });
@@ -3750,6 +3751,8 @@ describe("getPendingTurnsForConnection", () => {
         { wakeTargetConnectionUuid: connectionUuid },
         { wakeTargetConnectionUuid: null, session: { originConnectionUuid: connectionUuid } },
       ],
+      // A client without the payload protocol never receives a swarm attempt.
+      AND: [{ trigger: { not: "swarm_worker" } }],
     });
 
     expect(turns).toEqual([

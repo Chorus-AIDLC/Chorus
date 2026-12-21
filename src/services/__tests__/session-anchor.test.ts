@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { formatSessionAnchor, parseSessionAnchor } from "@/lib/session-anchor";
+import { formatSessionAnchor, formatSwarmAnchor, parseSessionAnchor } from "@/lib/session-anchor";
 
 const mocks = vi.hoisted(() => ({
   task: vi.fn(), idea: vi.fn(), instance: vi.fn(), lineage: vi.fn(), warn: vi.fn(),
@@ -38,6 +38,20 @@ describe("session anchor codec", () => {
     "task: ", "task:T X", "task:T\tX", "review:task: ", "review:task:T X", "review:task:T\tX",
   ])("leaves malformed/non-anchor %s ad hoc", (id) => {
     expect(parseSessionAnchor(id, "I").kind).toBe("adhoc");
+  });
+});
+
+describe("swarm attempt anchor", () => {
+  it("parses swarm:<worker>:<attempt> as kind swarm (not adhoc), whatever the direct Idea", () => {
+    expect(parseSessionAnchor("swarm:3f2a-w:2", "I")).toEqual({ kind: "swarm", sessionId: "swarm:3f2a-w:2", workerUuid: "3f2a-w", attempt: 2 });
+    expect(parseSessionAnchor(formatSwarmAnchor("W", 1))).toMatchObject({ kind: "swarm", workerUuid: "W", attempt: 1 });
+    expect(formatSwarmAnchor("W", 1)).not.toBe(formatSwarmAnchor("W", 2));
+  });
+  it.each(["swarm:W:0", "swarm:W:01", "swarm:W", "swarm::1", "swarm:W X:1", "swarm:W:1:x", "swarm:W:-1"])("leaves malformed %s ad hoc", (id) => {
+    expect(parseSessionAnchor(id, "I").kind).toBe("adhoc");
+  });
+  it("a swarm hint is never a task / review rewrite: the wake falls back to the Idea", async () => {
+    expect(await resolveWakeSessionAnchor({ ...ctx, sessionAnchorHint: "swarm:W:1" }, "I")).toBe("I");
   });
 });
 

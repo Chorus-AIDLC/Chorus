@@ -37,6 +37,7 @@ import { Button } from "@/components/ui/button";
 import { authFetch } from "@/lib/auth-client";
 import { clientLogger } from "@/lib/logger-client";
 import { parseSessionAnchor } from "@/lib/session-anchor";
+import { swarmSessionLabel } from "./conversation-groups";
 import { useAgentPresence } from "@/contexts/agent-presence-context";
 import type { ExecutionView } from "../types";
 import type { SessionTarget } from "../send-instruction-box";
@@ -450,6 +451,10 @@ export function DaemonChat() {
       ideaTitle?: string | null;
     }): string => {
       const anchor = parseSessionAnchor(s.sessionId, s.directIdeaUuid);
+      if (anchor.kind === "swarm") {
+        const label = swarmSessionLabel(s);
+        return t("childSession.swarm", { worker: label?.worker ?? "?", attempt: anchor.attempt });
+      }
       if (anchor.kind === "task" || anchor.kind === "review") {
         const title = s.title?.trim().replace(/^(Task|Review):\s*/, "") || anchor.entityUuid.slice(0, 8);
         return t(`childSession.${anchor.kind}`, { title });
@@ -477,7 +482,7 @@ export function DaemonChat() {
         // An idea-anchored conversation gets a resource badge before its name; an ad-hoc
         // one (named by the human's opening message) does not.
         ideaAnchored: session.directIdeaUuid != null &&
-          !["task", "review"].includes(parseSessionAnchor(session.sessionId, session.directIdeaUuid).kind),
+          !["task", "review", "swarm"].includes(parseSessionAnchor(session.sessionId, session.directIdeaUuid).kind),
         // This conversation's own live status — resolved from the SAME cross-connection
         // match the composer's Interrupt uses (origin slice preferred, all-slice fallback),
         // so the row's dot and the composer's Interrupt button can never disagree after a

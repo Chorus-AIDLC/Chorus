@@ -491,6 +491,16 @@ function buildPromptBody(n) {
         `chorus_get_idea / chorus_get_comments) if you need context.${actorHint}`
       );
     }
+    case "swarm_run_completed":
+      // add-swarm-run-single-agent §3.8: every worker of a swarm run you own is terminal.
+      return (
+        `[Chorus] A swarm run you own on ${n.entityType} '${n.entityTitle}' finished ` +
+        `(entityUuid: ${n.entityUuid}, projectUuid: ${n.projectUuid}): ${n.message}\n` +
+        `Read the results with chorus_swarm_get_deliveries (and chorus_swarm_get_run), merge writable ` +
+        `worker branches into your working branch with git merge --no-ff (stop and report any conflict), ` +
+        `then call chorus_swarm_finalize with a summary whose every item links its delivery + attempt ` +
+        `(+ sha), and continue the normal flow (report work, submit for verify).`
+      );
     case "idea_creation_requested":
     case "research_requested":
       return buildOperationPrompt(n);
@@ -556,4 +566,6 @@ export const WAKE_ACTIONS = new Set([
   "human_instruction",
   "idea_creation_requested",
   "research_requested",
+  // add-swarm-run-single-agent: the main agent's ONE completion wake per swarm run.
+  "swarm_run_completed",
 ]);

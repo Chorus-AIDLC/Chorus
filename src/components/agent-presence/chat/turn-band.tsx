@@ -33,11 +33,13 @@ import {
   ListChecks,
   Lightbulb,
   Loader2,
+  Network,
   PenLine,
   Rocket,
   RotateCw,
   Search,
   SquareTerminal,
+  Workflow,
   Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -76,6 +78,9 @@ const TRIGGER_META: Record<string, { icon: LucideIcon; labelKey: string }> = {
   idea_creation_requested: { icon: Lightbulb, labelKey: "triggerIdeaCreation" },
   research_requested: { icon: Search, labelKey: "triggerResearch" },
   resume: { icon: RotateCw, labelKey: "triggerResume" },
+  // add-swarm-run-single-agent: one worker attempt, and the main agent's completion wake.
+  swarm_worker: { icon: Network, labelKey: "triggerSwarmWorker" },
+  swarm_run_completed: { icon: Workflow, labelKey: "triggerSwarmRunCompleted" },
   // cli-agent-session-sync: the terminal's own run (`chorus agents run`), synced from the CLI.
   cli_session: { icon: SquareTerminal, labelKey: "triggerCliSession" },
 };

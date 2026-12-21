@@ -7,6 +7,7 @@ import { registerPmTools } from "./tools/pm";
 import { registerDeveloperTools } from "./tools/developer";
 import { registerAdminTools } from "./tools/admin";
 import { registerSessionTools } from "./tools/session";
+import { registerSwarmTools } from "./tools/swarm";
 import { enableToolCallLogging } from "./tools/tool-logger";
 import { enablePresence } from "./tools/presence";
 import { enableSwarmWorkerGuard } from "./tools/swarm-worker-guard";
@@ -40,6 +41,8 @@ export function createMcpServer(auth: AgentAuthContext): McpServer {
   registerPmTools(server, auth);
   registerDeveloperTools(server, auth);
   registerAdminTools(server, auth);
+  // Swarm tools: gated main-agent tools, plus the worker tools for a chw_ context.
+  registerSwarmTools(server, auth);
 
   return server;
 }

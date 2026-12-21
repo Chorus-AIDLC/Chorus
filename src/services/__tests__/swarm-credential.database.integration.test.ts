@@ -451,7 +451,10 @@ describe("swarm-credential.service on a real database", () => {
     const raw = token(1);
     const list = await rpcResult(await mcp(raw, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }));
     const names = (list.result!.tools as Array<{ name: string }>).map((t) => t.name).sort();
-    expect(names).toEqual(["chorus_get_document", "chorus_get_idea", "chorus_get_proposal", "chorus_get_task"]);
+    expect(names).toEqual([
+      "chorus_get_document", "chorus_get_idea", "chorus_get_proposal", "chorus_get_task",
+      "chorus_swarm_deliver", "chorus_swarm_heartbeat", "chorus_swarm_progress", "chorus_swarm_worker_context",
+    ]);
 
     const read = await rpcResult(await callTool(raw, "chorus_get_task", { taskUuid }));
     expect(read.result!.isError).toBeFalsy();

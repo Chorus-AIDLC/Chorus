@@ -1988,6 +1988,7 @@
     "childSession": {
       "task": "Task: {title}",
       "review": "Review: {title}",
+      "swarm": "Worker {worker} · attempt {attempt}",
       "instructionNote": "Send instructions from the Idea conversation. This child conversation is for task work or review."
     },
     "badgeIdea": "Idea",
@@ -2012,6 +2013,8 @@
     "triggerElaborationVerified": "Verified",
     "triggerStartDevelopment": "Develop",
     "triggerYoloRequested": "Yolo",
+    "triggerSwarmWorker": "Swarm worker",
+    "triggerSwarmRunCompleted": "Swarm completed",
     "triggerUnknown": "Turn",
     "turnLabel": "Turn {seq}",
     "usageBadgeLabel": "{total} tok",

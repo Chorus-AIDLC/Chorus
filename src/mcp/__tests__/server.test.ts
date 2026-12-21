@@ -34,6 +34,7 @@ import { registerDeveloperTools } from "@/mcp/tools/developer";
 import { registerAdminTools } from "@/mcp/tools/admin";
 import { registerPublicTools } from "@/mcp/tools/public";
 import { registerSessionTools } from "@/mcp/tools/session";
+import { registerSwarmTools } from "@/mcp/tools/swarm";
 import {
   TOOL_PERMISSIONS,
   TOOL_PROJECT_ACCESS_OVERRIDES,
@@ -78,9 +79,18 @@ function registeredTools(): Array<{ name: string; collection: boolean }> {
   registerDeveloperTools(server as any, auth);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   registerAdminTools(server as any, auth);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  registerSwarmTools(server as any, auth);
+  // The swarm worker tools exist only for a chw_ worker context.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  registerSwarmTools(server as any, { ...auth, swarmWorker: WORKER_DESCRIPTOR });
 
   return tools;
 }
+
+const WORKER_DESCRIPTOR = {
+  runUuid: "r", workerUuid: "w", attempt: 1, workerIndex: 1, credentialUuid: "c", rootIdeaUuid: "i", projectUuid: "p",
+};
 
 function makeAuth(permissions: Permission[]): AgentAuthContext {
   return {
@@ -110,6 +120,8 @@ function registeredFor(permissions: Permission[]): Set<string> {
   registerAdminTools(server as any, auth);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   registerPublicTools(server as any, auth);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  registerSwarmTools(server as any, auth);
   const gated = new Set(Object.keys(TOOL_PERMISSIONS));
   return new Set(names.filter((n) => gated.has(n)));
 }
@@ -233,6 +245,11 @@ const OLD_DEVELOPER_TOOLS = [
   "chorus_report_work",
 ];
 
+// add-swarm-run-single-agent: main-agent swarm tools (task:read / task:write). There is
+// deliberately no agent-side start or confirm tool.
+const SWARM_READ_TOOLS = ["chorus_swarm_get_run", "chorus_swarm_list_events", "chorus_swarm_get_deliveries"];
+const SWARM_WRITE_TOOLS = ["chorus_swarm_propose_plan", "chorus_swarm_update_plan", "chorus_swarm_cancel", "chorus_swarm_finalize"];
+
 const OLD_ADMIN_TOOLS = [
   "chorus_admin_create_project",
   "chorus_admin_approve_proposal",
@@ -268,7 +285,7 @@ describe("MCP tool permission wiring", () => {
   describe("backward-compat: developer_agent preset (AC4)", () => {
     it("developer_agent with empty custom permissions sees exactly the 0.6.x developer tool set", () => {
       const registered = registeredFor([...ROLE_PRESETS.developer_agent]);
-      expect(registered).toEqual(new Set(OLD_DEVELOPER_TOOLS));
+      expect(registered).toEqual(new Set([...OLD_DEVELOPER_TOOLS, ...SWARM_READ_TOOLS, ...SWARM_WRITE_TOOLS]));
     });
   });
 
@@ -340,20 +357,30 @@ describe("MCP tool permission wiring", () => {
         // idea:admin-gated (a directed reassignment/takeover). admin_agent
         // carries idea:admin; pm_agent (idea:write only) does not.
         "chorus_pm_assign_idea",
+        // add-swarm-run-single-agent: task:read / task:write-gated main-agent swarm tools.
+        ...SWARM_READ_TOOLS,
+        ...SWARM_WRITE_TOOLS,
       ]);
       expect(registered).toEqual(expected);
     });
   });
 
   describe("fine-grained custom permissions (AC7)", () => {
-    it("a permissions:['task:read'] agent sees no gated tool (read-only tools live in public.ts)", () => {
+    it("a permissions:['task:read'] agent sees only the swarm read tools (other read-only tools live in public.ts)", () => {
       const registered = registeredFor(["task:read"]);
-      expect(registered.size).toBe(0);
+      expect(registered).toEqual(new Set(SWARM_READ_TOOLS));
     });
 
-    it("adding task:write exposes exactly the 5 developer.ts tools", () => {
+    it("adding task:write exposes exactly the 5 developer.ts tools plus the swarm write tools", () => {
       const registered = registeredFor(["task:read", "task:write"]);
-      expect(registered).toEqual(new Set(OLD_DEVELOPER_TOOLS));
+      expect(registered).toEqual(new Set([...OLD_DEVELOPER_TOOLS, ...SWARM_READ_TOOLS, ...SWARM_WRITE_TOOLS]));
+    });
+
+    it("registers no agent-side swarm start / confirm tool for any permission set", () => {
+      const registered = registeredFor([...ROLE_PRESETS.admin_agent]);
+      expect([...registered].filter((name) => /swarm_(start|confirm)/.test(name))).toEqual([]);
+      expect(TOOL_PERMISSIONS.chorus_swarm_propose_plan).toBe("task:write");
+      expect(TOOL_PERMISSIONS.chorus_swarm_get_run).toBe("task:read");
     });
   });
 

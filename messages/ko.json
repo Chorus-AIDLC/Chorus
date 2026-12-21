@@ -1988,6 +1988,7 @@
     "childSession": {
       "task": "작업: {title}",
       "review": "검토: {title}",
+      "swarm": "워커 {worker} · 시도 {attempt}",
       "instructionNote": "아이디어 대화에서 지시를 보내세요. 이 하위 대화는 작업 또는 검토용입니다."
     },
     "badgeIdea": "아이디어",
@@ -2012,6 +2013,8 @@
     "triggerElaborationVerified": "확인됨",
     "triggerStartDevelopment": "개발",
     "triggerYoloRequested": "Yolo",
+    "triggerSwarmWorker": "Swarm 워커",
+    "triggerSwarmRunCompleted": "Swarm 완료",
     "triggerUnknown": "턴",
     "turnLabel": "{seq}번째 턴",
     "usageBadgeLabel": "{total} tok",

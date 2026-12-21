@@ -14,7 +14,7 @@
 // (Task 2, wired by default to swarm-credential.service), interrupt control + dispatch
 // (Task 3, no-ops by default).
 
-import { createHash } from "node:crypto";
+import crypto, { createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import type { Prisma } from "@/generated/prisma/client";
 import { eventBus } from "@/lib/event-bus";
@@ -22,13 +22,17 @@ import logger from "@/lib/logger";
 import type { AuthContext } from "@/types/auth";
 import {
   ProjectAccessDeniedError,
+  canActorAccessProject,
   requireEntityAccess,
   requireProjectAccess,
 } from "@/services/project-access.service";
+import { STALE_THRESHOLD_MS } from "@/services/daemon-connection.service";
 import * as notificationService from "@/services/notification.service";
 import { createTurnAndResolveTarget } from "@/services/notification-turn";
 import { createWakeContext } from "@/services/daemon-wake-context";
-import { revokeForRun, swarmWorkerLabel } from "@/services/swarm-credential.service";
+import { revokeForRun, swarmWorkerAudit, swarmWorkerLabel } from "@/services/swarm-credential.service";
+import { createActivity } from "@/services/activity.service";
+import type { SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
 import {
   isTargetActionable,
   readTargetStatus,
@@ -91,15 +95,22 @@ export interface SwarmRunHooks {
   dispatchPending(companyUuid: string, runUuid: string): Promise<void>;
 }
 
-// Credential revocation is wired to swarm-credential.service by default (Task 2), so
-// every process that mutates a run revokes tokens without any start-up registration.
-// Interrupt + dispatch stay no-ops until Task 3 injects them.
+// Credential revocation is wired to swarm-credential.service by default (Task 2), and
+// interrupt + dispatch to swarm-dispatch.service (Task 3), so every process that mutates
+// a run revokes tokens, interrupts and dispatches without any start-up registration.
 const DEFAULT_HOOKS: SwarmRunHooks = {
   revokeCredentials: async (tx, scope) => {
     await revokeForRun(tx, scope);
   },
-  interruptAttempts: async () => {},
-  dispatchPending: async () => {},
+  // Task 3: the dispatcher (lazily imported — it imports this module).
+  interruptAttempts: async (scope, attempts) => {
+    const { interruptAttempts } = await import("@/services/swarm-dispatch.service");
+    interruptAttempts(scope, attempts);
+  },
+  dispatchPending: async (companyUuid, runUuid) => {
+    const { dispatchPending } = await import("@/services/swarm-dispatch.service");
+    await dispatchPending(companyUuid, runUuid);
+  },
 };
 
 let hooks: SwarmRunHooks = { ...DEFAULT_HOOKS };
@@ -189,7 +200,7 @@ function requireUserOrAgent(auth: AuthContext): void {
   if (auth.type !== "user" && auth.type !== "agent") throw new SwarmError("forbidden", "Unsupported actor");
 }
 
-function emitRunChanged(run: { companyUuid: string; projectUuid: string; uuid: string }, action: "created" | "updated", actorUuid?: string): void {
+export function emitRunChanged(run: { companyUuid: string; projectUuid: string; uuid: string }, action: "created" | "updated", actorUuid?: string): void {
   eventBus.emitChange({
     companyUuid: run.companyUuid,
     projectUuid: run.projectUuid,
@@ -883,16 +894,23 @@ export async function failUndispatchedWorkers(
 ): Promise<{ failed: number; completed: boolean }> {
   const result = await runTx(async (tx) => {
     const run = await lockRun(tx, companyUuid, runUuid);
-    if (run.status !== "running") return { run, failed: 0, completed: false };
+    if (run.status !== "running") return { run, failed: 0, completed: false, attempts: [] as SwarmAttemptRef[] };
     const workers = await tx.swarmWorker.findMany({
       where: { runUuid, companyUuid, status: { in: ["pending", "retrying"] } },
     });
+    const attempts: SwarmAttemptRef[] = [];
     for (const worker of workers) {
       await transitionWorker(tx, run, worker, "failed", { actor, reason });
+      // A retrying worker may still own a live earlier attempt (e.g. a writable retry
+      // waiting for exit confirmation): end it and revoke its token with the worker.
+      attempts.push(...await endActiveAttempts(tx, run, "failed", worker.uuid, reason));
+      await hooks.revokeCredentials(tx, { companyUuid, runUuid, workerUuid: worker.uuid });
     }
-    return { run, failed: workers.length, completed: await maybeComplete(tx, run) };
+    return { run, failed: workers.length, completed: await maybeComplete(tx, run), attempts };
   });
-  if (result.failed) await afterCommit(result.run, { completed: result.completed });
+  if (result.failed) {
+    await afterCommit(result.run, { completed: result.completed, interrupt: result.attempts });
+  }
   return { failed: result.failed, completed: result.completed };
 }
 
@@ -901,9 +919,16 @@ export async function failUndispatchedWorkers(
 /**
  * Accept a worker's result only from the CURRENT attempt of a live (dispatched/running)
  * worker of a running run. Anything else — the worker is already terminal (e.g.
- * cancelled while finishing), superseded, retrying, or the run was cancelled — is stored
+ * cancelled while finishing), superseded, or the run was cancelled — is stored
  * `accepted=false` with a `delivery_late` event and changes no state. A repeated
  * `dedupeKey` returns the stored delivery.
+ *
+ * `retrying` (the spec's "current attempt and not terminal" edge case): every path INTO
+ * `retrying` (sweeper lost / timed out, daemon exit report) ends the current attempt and
+ * revokes its credential in the SAME transaction (swarm-dispatch.service
+ * `retryOrFailInTx`), and the next attempt bumps `currentAttempt`. So a delivery can never
+ * come from the current attempt with a valid token while the worker is `retrying`: it is
+ * rejected as `credential_revoked` (401 + `delivery_rejected_stale` at the auth layer).
  */
 export async function deliver(
   auth: SwarmAttemptAuth,
@@ -1034,11 +1059,17 @@ function tolerated(error: unknown): boolean {
  * the dedupe key (so a retry collides instead of creating a second turn), notify a human
  * creator with the summary, then stamp `wakeDeliveredAt`. Safe to call repeatedly and
  * concurrently; the sweeper re-drives undelivered completions.
+ *
+ * `wakeDeliveredAt` is stamped only once the wake TURN exists (or the main agent can never
+ * receive it: no project access). While the main agent's daemon is offline the wake
+ * notification exists but no turn does (online-only wake), so the event stays undelivered
+ * and the sweeper re-drives it; once a daemon reconnects the re-drive creates exactly one
+ * turn (unique on the deterministic `wakeNotificationUuid`).
  */
 export async function deliverCompletion(
   companyUuid: string,
   runUuid: string,
-): Promise<{ delivered: boolean; wakeNotificationUuid: string }> {
+): Promise<{ delivered: boolean; wakeNotificationUuid: string; awaitingDaemon?: boolean }> {
   const dedupeKey = completionDedupeKey(runUuid);
   const wakeNotificationUuid = deterministicUuid(`${dedupeKey}:wake`);
   const event = await prisma.swarmRunEvent.findFirst({ where: { companyUuid, dedupeKey } });
@@ -1065,13 +1096,15 @@ export async function deliverCompletion(
     actorName: name,
   };
   const wake = { ...base, recipientType: "agent", recipientUuid: run.mainAgentUuid, sessionAnchorHint: completionAnchorHint(run) };
+  const canReceive = await canActorAccessProject(companyUuid, { type: "agent", uuid: run.mainAgentUuid }, run.projectUuid, "viewer");
   try {
     const existing = await prisma.notification.findFirst({ where: { uuid: wakeNotificationUuid, companyUuid } });
     if (!existing) {
       await notificationService.createReturningTurn({ ...wake, uuid: wakeNotificationUuid });
     } else {
-      // Crash between the notification insert and its turn: re-run only the turn step.
-      // The turn is unique on wakeNotificationUuid, so this can never create a second one.
+      // The notification exists but its turn does not: a crash between the two writes,
+      // or the main agent's daemon was offline. Re-run only the turn step; the turn is
+      // unique on wakeNotificationUuid, so this can never create a second one.
       const turn = await prisma.daemonSessionTurn.findUnique({ where: { wakeNotificationUuid }, select: { uuid: true } });
       if (!turn) await createTurnAndResolveTarget({ ...wake, wakeContext: createWakeContext(existing) });
     }
@@ -1091,6 +1124,14 @@ export async function deliverCompletion(
       swarmLogger.warn({ err: error, runUuid }, "Swarm creator summary already delivered or creator lost access");
     }
   }
+  const turn = canReceive
+    ? await prisma.daemonSessionTurn.findUnique({ where: { wakeNotificationUuid }, select: { uuid: true } })
+    : null;
+  if (canReceive && !turn) {
+    // Online-only wake: no daemon of the main agent is reachable. Keep the outbox entry
+    // open; the sweeper re-drives it once a daemon reconnects.
+    return { delivered: false, wakeNotificationUuid, awaitingDaemon: true };
+  }
   const { count } = await prisma.swarmRunEvent.updateMany({
     where: { uuid: event.uuid, companyUuid, wakeDeliveredAt: null },
     data: { wakeDeliveredAt: new Date() },
@@ -1099,7 +1140,18 @@ export async function deliverCompletion(
   return { delivered: count > 0, wakeNotificationUuid };
 }
 
-/** Sweeper entry point: re-drive completion events still lacking `wakeDeliveredAt`. */
+async function hasOnlineConnection(companyUuid: string, agentUuid: string, now: Date): Promise<boolean> {
+  const count = await prisma.daemonConnection.count({
+    where: { companyUuid, agentUuid, status: "online", lastSeenAt: { gte: new Date(now.getTime() - STALE_THRESHOLD_MS) } },
+  });
+  return count > 0;
+}
+
+/**
+ * Sweeper entry point: re-drive completion events still lacking `wakeDeliveredAt`. An
+ * event whose wake notification already exists but whose main agent has no online
+ * daemon is skipped cheaply (nothing can change until a daemon reconnects).
+ */
 export async function redriveCompletions(options: { olderThanMs?: number; limit?: number; now?: Date } = {}): Promise<number> {
   const now = options.now ?? new Date();
   const events = await prisma.swarmRunEvent.findMany({
@@ -1108,13 +1160,16 @@ export async function redriveCompletions(options: { olderThanMs?: number; limit?
       wakeDeliveredAt: null,
       createdAt: { lt: new Date(now.getTime() - (options.olderThanMs ?? 5_000)) },
     },
-    select: { companyUuid: true, runUuid: true },
+    select: { companyUuid: true, runUuid: true, run: { select: { mainAgentUuid: true } } },
     orderBy: { createdAt: "asc" },
-    take: options.limit ?? 50,
+    take: options.limit ?? 200,
   });
   let delivered = 0;
   for (const event of events) {
     try {
+      const wakeUuid = deterministicUuid(`${completionDedupeKey(event.runUuid)}:wake`);
+      const notified = await prisma.notification.findFirst({ where: { uuid: wakeUuid, companyUuid: event.companyUuid }, select: { uuid: true } });
+      if (notified && !(await hasOnlineConnection(event.companyUuid, event.run.mainAgentUuid, now))) continue;
       if ((await deliverCompletion(event.companyUuid, event.runUuid)).delivered) delivered++;
     } catch (error) {
       swarmLogger.error({ err: error, runUuid: event.runUuid }, "Swarm completion re-drive failed");
@@ -1186,7 +1241,8 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
 
 // ===== Readers =====
 
-async function computeUsage(companyUuid: string, run: Pick<RunRow, "uuid" | "mainAgentUuid">): Promise<SwarmUsageDTO> {
+/** Known vs unreported token usage over every attempt session of the run (deduped per turn). */
+export async function computeUsage(companyUuid: string, run: Pick<RunRow, "uuid" | "mainAgentUuid">): Promise<SwarmUsageDTO> {
   const usage: SwarmUsageDTO = { knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0 };
   const attempts = await prisma.swarmAttempt.findMany({ where: { runUuid: run.uuid, companyUuid }, select: { sessionId: true } });
   if (attempts.length === 0) return usage;
@@ -1258,7 +1314,7 @@ function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO 
   };
 }
 
-function toAttemptDTO(attempt: AttemptRow): SwarmAttemptDTO {
+export function toAttemptDTO(attempt: AttemptRow): SwarmAttemptDTO {
   return {
     uuid: attempt.uuid,
     workerUuid: attempt.workerUuid,
@@ -1318,7 +1374,7 @@ function toDeliveryDTO(delivery: DeliveryRow): SwarmDeliveryDTO {
   };
 }
 
-function toEventDTO(event: EventRow): SwarmRunEventDTO {
+export function toEventDTO(event: EventRow): SwarmRunEventDTO {
   return {
     uuid: event.uuid,
     runUuid: event.runUuid,
@@ -1399,4 +1455,218 @@ export async function listDeliveries(auth: AuthContext, runUuid: string): Promis
     orderBy: { createdAt: "asc" },
   });
   return deliveries.map(toDeliveryDTO);
+}
+
+// ===== Worker side (a `chw_` attempt context) =====
+
+export interface SwarmWorkerContextDTO {
+  runUuid: string;
+  runGoal: string;
+  mode: string;
+  targetType: string;
+  targetUuid: string;
+  rootIdeaUuid: string;
+  projectUuid: string;
+  baseSha: string | null;
+  workerTimeoutSec: number;
+  budget: { workerBudgetTokens: number | null; workerBudgetUsd: number | null };
+  worker: {
+    uuid: string;
+    index: number;
+    goal: string;
+    input: unknown;
+    expectedOutput: string;
+    writeScope: string[];
+    branch: string | null;
+    worktreePath: string | null;
+  };
+  attempt: { uuid: string; attempt: number; status: string; ackAt: string | null; deadlineAt: string | null };
+}
+
+async function loadWorkerAttempt(client: Tx, auth: SwarmAttemptAuth) {
+  const ctx = auth.swarmWorker;
+  const [run, worker, attempt] = await Promise.all([
+    client.swarmRun.findFirst({ where: { uuid: ctx.runUuid, companyUuid: auth.companyUuid } }),
+    client.swarmWorker.findFirst({ where: { uuid: ctx.workerUuid, runUuid: ctx.runUuid, companyUuid: auth.companyUuid } }),
+    client.swarmAttempt.findFirst({ where: { workerUuid: ctx.workerUuid, attempt: ctx.attempt, companyUuid: auth.companyUuid } }),
+  ]);
+  if (!run || !worker || !attempt) throw new SwarmError("attempt_not_found", "Swarm attempt not found");
+  return { run, worker, attempt };
+}
+
+/** The worker's own assignment (no secrets): run goal, shard, mode, scope, limits. */
+export async function getWorkerContext(auth: SwarmAttemptAuth): Promise<SwarmWorkerContextDTO> {
+  const { run, worker, attempt } = await loadWorkerAttempt(prisma, auth);
+  return {
+    runUuid: run.uuid,
+    runGoal: run.goal,
+    mode: run.mode,
+    targetType: run.targetType,
+    targetUuid: run.targetUuid,
+    rootIdeaUuid: run.rootIdeaUuid,
+    projectUuid: run.projectUuid,
+    baseSha: run.baseSha,
+    workerTimeoutSec: run.workerTimeoutSec,
+    budget: {
+      workerBudgetTokens: run.workerBudgetTokens,
+      workerBudgetUsd: run.workerBudgetUsd === null ? null : Number(run.workerBudgetUsd),
+    },
+    worker: {
+      uuid: worker.uuid,
+      index: worker.index,
+      goal: worker.goal,
+      input: worker.input,
+      expectedOutput: worker.expectedOutput,
+      writeScope: worker.writeScope,
+      branch: worker.branch,
+      worktreePath: worker.worktreePath,
+    },
+    attempt: {
+      uuid: attempt.uuid,
+      attempt: attempt.attempt,
+      status: attempt.status,
+      ackAt: iso(attempt.ackAt),
+      deadlineAt: iso(attempt.deadlineAt),
+    },
+  };
+}
+
+/**
+ * Liveness ping of the worker's attempt: updates `lastHeartbeatAt` only (heartbeats are
+ * deliberately not events). `accepted: false` once the attempt is no longer live.
+ */
+export async function heartbeat(auth: SwarmAttemptAuth, now: Date = new Date()): Promise<{ accepted: boolean; lastHeartbeatAt: string | null }> {
+  const ctx = auth.swarmWorker;
+  const { count } = await prisma.swarmAttempt.updateMany({
+    where: {
+      companyUuid: auth.companyUuid,
+      runUuid: ctx.runUuid,
+      workerUuid: ctx.workerUuid,
+      attempt: ctx.attempt,
+      status: { in: [...ACTIVE_ATTEMPT_STATUSES] },
+    },
+    data: { lastHeartbeatAt: now },
+  });
+  return { accepted: count > 0, lastHeartbeatAt: count > 0 ? now.toISOString() : null };
+}
+
+export const MAX_PROGRESS_CHARS = 4000;
+
+/** A short progress note from the worker's live attempt — one `progress` event (under the run lock). */
+export async function progressNote(
+  auth: SwarmAttemptAuth,
+  input: { text: unknown; dedupeKey?: unknown },
+): Promise<SwarmRunEventDTO> {
+  const text = typeof input.text === "string" ? input.text.trim() : "";
+  if (!text) throw new SwarmError("invalid_plan", "A progress note needs text");
+  const clientKey = typeof input.dedupeKey === "string" && input.dedupeKey.trim()
+    ? input.dedupeKey.trim().slice(0, 200)
+    : crypto.randomUUID();
+  const actor = workerActor(auth);
+  const result = await runTx(async (tx) => {
+    const run = await lockRun(tx, auth.companyUuid, auth.swarmWorker.runUuid);
+    const { worker, attempt } = await loadWorkerAttempt(tx, auth);
+    if (run.status !== "running" || worker.currentAttempt !== attempt.attempt || isTerminalWorker(worker.status)) {
+      throw new SwarmError("invalid_transition", "This attempt is no longer live");
+    }
+    const appended = await appendEvent(tx, run, {
+      type: "progress",
+      dedupeKey: `progress:${attempt.uuid}:${clientKey}`,
+      actor,
+      workerUuid: worker.uuid,
+      attempt: attempt.attempt,
+      payload: { text: redactSecrets(text).slice(0, MAX_PROGRESS_CHARS) },
+    });
+    return { run, ...appended };
+  });
+  if (!result.duplicate) emitRunChanged(result.run, "updated");
+  return toEventDTO(result.event);
+}
+
+/**
+ * `deliver` for a request authenticated with the worker credential, plus the audit
+ * Activity on the run target. Its `sessionName` is the credential-bound
+ * `<agent> · worker <n>` label (`swarmWorkerAudit`), never client input.
+ */
+export async function deliverAsWorker(
+  auth: SwarmWorkerAuthContext,
+  input: SwarmDeliveryInput,
+): Promise<{ delivery: SwarmDeliveryDTO; accepted: boolean; duplicate: boolean }> {
+  const result = await deliver(auth, input);
+  if (result.accepted && !result.duplicate) {
+    try {
+      const run = await loadRun(auth.companyUuid, auth.swarmWorker.runUuid);
+      const audit = swarmWorkerAudit(auth);
+      await createActivity({
+        companyUuid: auth.companyUuid,
+        projectUuid: run.projectUuid,
+        targetType: run.targetType as "task" | "idea" | "proposal",
+        targetUuid: run.targetUuid,
+        actorType: audit.actorType,
+        actorUuid: audit.actorUuid,
+        action: "swarm_worker_delivered",
+        value: { runUuid: run.uuid, workerUuid: audit.workerUuid, attempt: audit.attempt, outcome: result.delivery.outcome, deliveryUuid: result.delivery.uuid },
+        sessionName: audit.sessionName,
+      });
+    } catch (error) {
+      // The delivery is committed; a lost audit row is logged, never undone.
+      swarmLogger.error({ err: error, runUuid: auth.swarmWorker.runUuid }, "Swarm delivery activity failed");
+    }
+  }
+  return result;
+}
+
+// ===== Eligibility (UI "Use swarm" gate) =====
+
+export type SwarmIneligibleReason =
+  | "not_found" | "forbidden" | "no_agent_owner" | "no_root_idea" | "not_main_agent" | "target_not_actionable";
+
+export interface SwarmEligibilityDTO {
+  eligible: boolean;
+  reason: SwarmIneligibleReason | null;
+  mainAgentUuid: string | null;
+  /** False while the main agent has no online `swarmWorker` connection: a run may still start, its workers wait. */
+  capableDaemon: boolean;
+  connection: { uuid: string; host: string; cwd: string | null; clientType: string } | null;
+}
+
+/** Why "Use swarm" is (un)available on a target, for the caller. Never throws for a missing / foreign target. */
+export async function getSwarmEligibility(
+  auth: AuthContext,
+  rawTargetType: string,
+  targetUuid: string,
+): Promise<SwarmEligibilityDTO> {
+  const targetType = parseTargetType(rawTargetType);
+  const none = (reason: SwarmIneligibleReason, mainAgentUuid: string | null = null): SwarmEligibilityDTO => ({
+    eligible: false, reason, mainAgentUuid, capableDaemon: false, connection: null,
+  });
+  try {
+    await requireEntityAccess(auth, targetType, targetUuid, "viewer");
+  } catch {
+    return none("not_found");
+  }
+  let owner: SwarmOwner;
+  try {
+    owner = await resolveSwarmOwner(auth.companyUuid, targetType, targetUuid);
+  } catch (error) {
+    if (error instanceof SwarmError && ["no_agent_owner", "no_root_idea", "not_found"].includes(error.swarmCode)) {
+      return none(error.swarmCode as SwarmIneligibleReason);
+    }
+    throw error;
+  }
+  const connection = owner.connection
+    ? { uuid: owner.connection.uuid, host: owner.connection.host, cwd: owner.connection.cwd, clientType: owner.connection.clientType }
+    : null;
+  const result = (reason: SwarmIneligibleReason | null): SwarmEligibilityDTO => ({
+    eligible: reason === null, reason, mainAgentUuid: owner.mainAgentUuid, capableDaemon: !!connection, connection,
+  });
+  try {
+    await requireEntityAccess(auth, targetType, targetUuid, "editor");
+  } catch {
+    return result("forbidden");
+  }
+  if (auth.type === "agent" && auth.actorUuid !== owner.mainAgentUuid) return result("not_main_agent");
+  if (auth.type !== "user" && auth.type !== "agent") return result("forbidden");
+  if (!isTargetActionable(owner.targetType, owner.targetStatus)) return result("target_not_actionable");
+  return result(null);
 }

@@ -1988,6 +1988,7 @@
     "childSession": {
       "task": "タスク: {title}",
       "review": "レビュー: {title}",
+      "swarm": "ワーカー {worker} · 試行 {attempt}",
       "instructionNote": "指示は着想の会話から送信してください。この子会話はタスク作業またはレビュー用です。"
     },
     "badgeIdea": "着想",
@@ -2012,6 +2013,8 @@
     "triggerElaborationVerified": "確認済み",
     "triggerStartDevelopment": "開発",
     "triggerYoloRequested": "Yolo",
+    "triggerSwarmWorker": "Swarm ワーカー",
+    "triggerSwarmRunCompleted": "Swarm 完了",
     "triggerUnknown": "ターン",
     "turnLabel": "ターン {seq}",
     "usageBadgeLabel": "{total} tok",

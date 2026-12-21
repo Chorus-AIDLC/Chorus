@@ -339,7 +339,11 @@ export async function GET(request: NextRequest) {
           entityType: "project_group",
           entityUuid: event.entityUuid,
           action: event.action,
-        } : event;
+        } : event.entityType === "swarm_run"
+          // add-swarm-run-single-agent §4: a typed signal for the run modal / drawer,
+          // which then replays `events?afterSeq=` (the log is the source of truth).
+          ? { ...event, type: "swarm_run_changed", runUuid: event.entityUuid }
+          : event;
         gateDeliver(event, (allowed) => { void send(`data: ${JSON.stringify(payload)}\n\n`, undefined, allowed); });
       };
 

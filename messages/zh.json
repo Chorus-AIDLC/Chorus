@@ -1988,6 +1988,7 @@
     "childSession": {
       "task": "任务：{title}",
       "review": "评审：{title}",
+      "swarm": "工作者 {worker} · 第 {attempt} 次尝试",
       "instructionNote": "请在想法对话中发送指令。此子对话用于任务开发或评审。"
     },
     "badgeIdea": "想法",
@@ -2012,6 +2013,8 @@
     "triggerElaborationVerified": "已验证",
     "triggerStartDevelopment": "开发",
     "triggerYoloRequested": "Yolo",
+    "triggerSwarmWorker": "Swarm 工作者",
+    "triggerSwarmRunCompleted": "Swarm 已完成",
     "triggerUnknown": "回合",
     "turnLabel": "第 {seq} 回合",
     "usageBadgeLabel": "{total} tok",

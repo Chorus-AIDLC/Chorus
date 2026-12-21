@@ -35,7 +35,7 @@ import {
   isToolExposedToWorker,
 } from "@/mcp/tools/swarm-worker-guard";
 import { ALL_PERMISSIONS } from "@/lib/authz/types";
-import { SWARM_WORKER_ALLOWED_TOOLS, SwarmWorkerForbiddenError, type SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
+import { SWARM_WORKER_ALLOWED_TOOLS, SWARM_WORKER_TOOLS, SwarmWorkerForbiddenError, type SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
 import type { AgentAuthContext } from "@/types/auth";
 
 const base: AgentAuthContext = {
@@ -60,17 +60,22 @@ describe("MCP swarm worker guard", () => {
     // Not vacuous: the full surface is large and contains denied tools.
     expect(full.length).toBeGreaterThan(60);
     expect(full).toEqual(expect.arrayContaining(["chorus_admin_verify_task", "chorus_add_comment", "chorus_create_session", "chorus_claim_task"]));
-    const denied = full.filter((name) => !SWARM_WORKER_ALLOWED_TOOLS.includes(name));
-    expect(denied.length).toBe(full.length - exposed.length);
     expect(exposed.every((name) => SWARM_WORKER_ALLOWED_TOOLS.includes(name))).toBe(true);
-    // Every allow-listed tool that exists today is exposed (worker tools arrive in Task 3).
-    expect(exposed).toEqual(full.filter((name) => SWARM_WORKER_ALLOWED_TOOLS.includes(name)));
-    expect(exposed).toEqual(["chorus_get_document", "chorus_get_idea", "chorus_get_proposal", "chorus_get_task"]);
+    // The worker tools exist only for a worker context; every allow-listed read tool is exposed.
+    expect(full.some((name) => SWARM_WORKER_TOOLS.includes(name as never))).toBe(false);
+    expect(exposed).toEqual(full.filter((name) => SWARM_WORKER_ALLOWED_TOOLS.includes(name)).concat(SWARM_WORKER_TOOLS).sort());
+    expect(exposed).toEqual([
+      "chorus_get_document", "chorus_get_idea", "chorus_get_proposal", "chorus_get_task",
+      "chorus_swarm_deliver", "chorus_swarm_heartbeat", "chorus_swarm_progress", "chorus_swarm_worker_context",
+    ]);
+    // The main-agent swarm tools are in the full surface and never reach a worker.
+    expect(full).toEqual(expect.arrayContaining(["chorus_swarm_propose_plan", "chorus_swarm_finalize"]));
   });
 
   it("drops a read tool whose read bit the executing agent lacks", () => {
-    expect(registeredNames(createMcpServer(worker(["task:read"])))).toEqual(["chorus_get_task"]);
-    expect(registeredNames(createMcpServer(worker([])))).toEqual([]);
+    const workerTools = [...SWARM_WORKER_TOOLS].sort();
+    expect(registeredNames(createMcpServer(worker(["task:read"])))).toEqual(["chorus_get_task", ...workerTools]);
+    expect(registeredNames(createMcpServer(worker([])))).toEqual(workerTools);
   });
 
   it("denies a newly added tool by default, whatever registration path it uses", () => {

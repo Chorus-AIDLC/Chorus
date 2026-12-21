@@ -46,3 +46,19 @@ describe("conversation grouping", () => {
     expect(groupConversationRows([])).toEqual([]);
   });
 });
+
+describe("swarm attempt conversations", () => {
+  it("groups swarm attempts as children under their root Idea with a 'worker n · attempt k' label", async () => {
+    const { swarmSessionLabel } = await import("../conversation-groups");
+    const parent = row("I", "I");
+    const attempt = row("swarm:W:2", "I");
+    attempt.session.title = "Swarm worker 3 · attempt 2";
+    expect(conversationKey(attempt.session)).toBe("daemon_session:swarm:W:2");
+    const [group] = groupConversationRows([parent, attempt]);
+    expect(group.parents.map((r) => r.session.sessionId)).toEqual(["I"]);
+    expect(group.children.map((r) => r.session.sessionId)).toEqual(["swarm:W:2"]);
+    expect(swarmSessionLabel(attempt.session)).toEqual({ worker: 3, attempt: 2 });
+    expect(swarmSessionLabel({ sessionId: "swarm:W:1", title: null })).toEqual({ worker: null, attempt: 1 });
+    expect(swarmSessionLabel(parent.session)).toBeNull();
+  });
+});
