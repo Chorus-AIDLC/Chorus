@@ -73,6 +73,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
     received: typeof import("@/app/api/daemon/swarm-attempts/[uuid]/received/route");
     ack: typeof import("@/app/api/daemon/swarm-attempts/[uuid]/ack/route");
     exit: typeof import("@/app/api/daemon/swarm-attempts/[uuid]/exit/route");
+    worktree: typeof import("@/app/api/daemon/swarm-workers/[uuid]/worktree/route");
     wContext: typeof import("@/app/api/swarm-worker/context/route");
     wHeartbeat: typeof import("@/app/api/swarm-worker/heartbeat/route");
     wProgress: typeof import("@/app/api/swarm-worker/progress/route");
@@ -119,6 +120,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       received: await import("@/app/api/daemon/swarm-attempts/[uuid]/received/route"),
       ack: await import("@/app/api/daemon/swarm-attempts/[uuid]/ack/route"),
       exit: await import("@/app/api/daemon/swarm-attempts/[uuid]/exit/route"),
+      worktree: await import("@/app/api/daemon/swarm-workers/[uuid]/worktree/route"),
       wContext: await import("@/app/api/swarm-worker/context/route"),
       wHeartbeat: await import("@/app/api/swarm-worker/heartbeat/route"),
       wProgress: await import("@/app/api/swarm-worker/progress/route"),
@@ -407,6 +409,60 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect((await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "killed", pidGone: true })).outcome).toBe("late_exit");
       expect(await db.swarmAttempt.count({ where: { workerUuid: a1.workerUuid } })).toBe(2);
       expect((await attemptOf(run.uuid, 1)).attempt).toBe(2);
+    });
+  });
+
+  describe("writable worktrees", () => {
+    it("ack records worker, base SHA, branch, path and startHead; worktree_busy is an event and retries", async () => {
+      const run = await startRun(WRITABLE);
+      const a1 = await attemptOf(run.uuid, 1);
+      const branch = run.workers[0].branch!;
+      const path = `/repo/.chorus/swarm-worktrees/${run.uuid.slice(0, 8)}/1`;
+      await ack(a1.uuid, { startHead: "abcdef1234567", worktree: { workerUuid: a1.workerUuid, baseSha: "abcdef1234567", branch, path } });
+      expect(await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: a1.uuid } })).toMatchObject({ startHead: "abcdef1234567" });
+      expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: a1.workerUuid } })).toMatchObject({ branch, worktreePath: path, worktreeState: "active" });
+      const ackEvent = (await events(run.uuid)).find((e) => e.type === "ack" && e.workerUuid === a1.workerUuid);
+      expect(ackEvent?.payload).toMatchObject({ worktree: { workerUuid: a1.workerUuid, baseSha: "abcdef1234567", branch, path, startHead: "abcdef1234567" } });
+      // Exit metadata: the daemon's ancestry check of the worktree HEAD.
+      await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "crashed", pidGone: true,
+        detail: { headSha: "ABCDEF1234568", descendsFromStartHead: true } });
+      expect((await events(run.uuid)).find((e) => e.type === "attempt_exited")?.payload).toMatchObject({ headSha: "abcdef1234568", descendsFromStartHead: true });
+      const a2 = await attemptOf(run.uuid, 1);
+      expect(a2.attempt).toBe(2);
+      const busy = await dsp.reportAttemptExit(agent(), a2.uuid, { connectionUuid, exitReason: "worktree_busy", pidGone: true });
+      expect(busy.outcome).toBe("failed"); // maxAttemptsPerWorker = 2: attempts exhausted
+      expect((await events(run.uuid)).filter((e) => e.type === "worktree_busy")).toHaveLength(1);
+    });
+
+    it("not_a_git_repo fails the worker without a retry", async () => {
+      const run = await startRun(WRITABLE);
+      const a1 = await attemptOf(run.uuid, 1);
+      expect((await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "not_a_git_repo", pidGone: true })).outcome).toBe("failed");
+      expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: a1.workerUuid } })).toMatchObject({ status: "failed", failureReason: "not_a_git_repo" });
+    });
+
+    it("worktree report: removed only after merged; retained writes worktree_retained once; main agent only", async () => {
+      const run = await startRun(WRITABLE);
+      const [w1, w2] = run.workers;
+      await db.swarmWorker.updateMany({ where: { runUuid: run.uuid }, data: { worktreePath: "/w", worktreeState: "active" } });
+      await expect(dsp.reportWorktreeState(agent(), w1.uuid, { state: "removed" })).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+      await expect(dsp.reportWorktreeState(agent(), w1.uuid, { state: "gone" })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(dsp.reportWorktreeState(user, w1.uuid, { state: "retained" })).rejects.toMatchObject({ swarmCode: "forbidden" });
+      const stranger = { ...agent(), actorUuid: "someone-else" } as Auth;
+      await expect(dsp.reportWorktreeState(stranger, w1.uuid, { state: "retained" })).rejects.toMatchObject({ swarmCode: "not_found" });
+      await db.swarmWorker.update({ where: { uuid: w1.uuid }, data: { worktreeState: "merged" } });
+      expect(await dsp.reportWorktreeState(agent(), w1.uuid, { state: "removed" })).toMatchObject({ worktreeState: "removed", changed: true });
+      expect(await dsp.reportWorktreeState(agent(), w1.uuid, { state: "removed" })).toMatchObject({ changed: false });
+      await expect(dsp.reportWorktreeState(agent(), w1.uuid, { state: "retained" })).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+      // REST: the daemon keeps a dirty / unmerged worktree and lists it as retained.
+      const post = (body: unknown, bearer = apiKey) => routes.worktree.POST(
+        req(`/api/daemon/swarm-workers/${w2.uuid}/worktree`, { method: "POST", bearer, body }), params(w2.uuid));
+      expect((await json(await post({ state: "retained", reason: "dirty" }))).body.data).toMatchObject({ worktreeState: "retained", changed: true });
+      expect((await json(await post({ state: "retained", reason: "dirty" }))).body.data).toMatchObject({ changed: false });
+      expect((await post({})).status).toBe(400);
+      const retained = (await events(run.uuid)).filter((e) => e.type === "worktree_retained");
+      expect(retained).toHaveLength(1);
+      expect(retained[0]).toMatchObject({ workerUuid: w2.uuid, payload: { reason: "dirty", path: "/w", from: "active" } });
     });
   });
 

@@ -142,7 +142,8 @@ export class Waker {
     /** @type {null|{ rest: ReturnType<typeof import("./swarm-worker.mjs").createSwarmRestClient>, backend: string,
      *   store?: ReturnType<typeof import("./swarm-worker.mjs").createSwarmAttemptStore>, agentUuid?: string|null,
      *   permissionMode?: string, resolveReadonlyLevel?: () => Promise<string>, getCliVersion?: () => Promise<string|null>,
-     *   prepareWorktree?: Function, heartbeatIntervalMs?: number, command?: string|null, sleep?: (ms:number)=>Promise<void> }} */
+     *   prepareWorktree?: Function, heartbeatIntervalMs?: number, command?: string|null, sleep?: (ms:number)=>Promise<void>,
+     *   onRunCompletionWake?: () => Promise<unknown> }} */
     this.swarm = opts.swarm ?? null;
 
     // Per-resource execution registry — the source of truth for the execution
@@ -416,6 +417,20 @@ export class Waker {
     if (parseScopedAnchor(notifications?.[0]?.sessionId)?.kind === "swarm") {
       return this.#wakeSwarm(notifications[0], key);
     }
+    // A swarm completion wake is where the main agent merges and finalizes: afterwards,
+    // let the daemon remove the worktrees the server now marks merged (never throws).
+    if (this.swarm?.onRunCompletionWake && Array.isArray(notifications) &&
+        notifications.some((n) => n?.action === "swarm_run_completed")) {
+      try {
+        return await this.#wakeBatch(notifications, key, attribution);
+      } finally {
+        try { Promise.resolve(this.swarm.onRunCompletionWake()).catch(() => {}); } catch { /* best-effort */ }
+      }
+    }
+    return this.#wakeBatch(notifications, key, attribution);
+  }
+
+  async #wakeBatch(notifications, key, attribution) {
     const wakeAdmissionController = new AbortController();
     const admissionSignal = AbortSignal.any([this.admissionController.signal, wakeAdmissionController.signal]);
     let cfg;
@@ -1068,7 +1083,7 @@ export class Waker {
         prepared = await prepareSwarmAttempt({
           payload: swarm, creds: this.creds, cwd, backend: deps.backend,
           permissionMode: deps.permissionMode, resolveReadonlyLevel: deps.resolveReadonlyLevel,
-          prepareWorktree: deps.prepareWorktree, writeMcpConfigFn: this.writeMcpConfigFn,
+          prepareWorktree: deps.prepareWorktree, command: deps.command ?? null, writeMcpConfigFn: this.writeMcpConfigFn,
         });
       } catch (err) {
         const reason = err instanceof SwarmPrepareError ? err.exitReason : "prepare_failed";
@@ -1113,11 +1128,14 @@ export class Waker {
         childStarted = true;
         const running = this.executions.get(execKey);
         if (running) running.child = spawned;
+        // The worktree lock now names the writer process (a later daemon's identity check).
+        try { prepared.worktreeHandle?.setPid?.(spawned?.pid, spawned); } catch { /* best-effort */ }
         if (deps.store && Number.isSafeInteger(spawned?.pid)) {
           deps.store.record({
             attemptUuid, agentUuid: this.creds?.agentUuid ?? null,
             connectionUuid: this.getConnectionUuid?.() ?? null, pid: spawned.pid,
             command: deps.command ?? null, startedAt: new Date().toISOString(),
+            ...(prepared.worktree?.path ? { worktree: prepared.worktree.path } : {}),
           });
           recorded = true;
         }
@@ -1186,9 +1204,17 @@ export class Waker {
         backendSessionId: result?.backendSessionId ?? null, turnUuid, admission,
         wakeError: clean ? null : result?.wakeError ?? null, rateLimits: flush.rateLimits ?? null,
       });
+      // Writable: the daemon's own ancestry check of the worktree HEAD against startHead
+      // (`git merge-base --is-ancestor`), reported with the exit.
+      let head = null;
+      if (prepared.worktreeHandle?.verifyHead) {
+        try { head = await prepared.worktreeHandle.verifyHead(); } catch { head = null; }
+      }
       const detail = {
         ...(probe.costUsd !== null ? { costUsd: probe.costUsd } : {}),
         ...(probe.tokens > 0 ? { usageTokens: probe.tokens } : {}),
+        ...(head?.headSha ? { headSha: head.headSha } : {}),
+        ...(typeof head?.descendsFromStartHead === "boolean" ? { descendsFromStartHead: head.descendsFromStartHead } : {}),
       };
       await finish(exitReason, Object.keys(detail).length ? detail : null);
       this.logger.info(`[Chorus] ${clean ? "✓" : "!"} ${label} done (${exitReason}, exit=${result?.exitCode ?? "?"}, ${Date.now() - startMs}ms)`);

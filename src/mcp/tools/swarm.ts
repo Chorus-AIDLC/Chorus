@@ -145,12 +145,15 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
   server.registerTool("chorus_swarm_deliver", {
     description:
       "Deliver your shard's result exactly once: outcome succeeded | failed, a summary, optional structured detail, " +
-      "the commit SHA for writable runs, and a stable dedupeKey (a retry with the same key counts once).",
+      "and a stable dedupeKey (a retry with the same key counts once). Writable runs MUST pass commitSha (your branch head, " +
+      "`git rev-parse HEAD`) and descendsFromStartHead: true only when " +
+      "`git merge-base --is-ancestor \"$CHORUS_SWARM_START_HEAD\" <commitSha>` exits 0; a writable delivery without both is rejected.",
     inputSchema: z.object({
       outcome: z.enum(["succeeded", "failed"]),
       summary: z.string().min(1).max(20_000),
       detail: z.unknown().optional(),
       commitSha: z.string().optional(),
+      descendsFromStartHead: z.boolean().optional(),
       dedupeKey: z.string().min(1).max(200),
     }),
   }, async (input) => call(() => swarm.deliverAsWorker(worker, input)));

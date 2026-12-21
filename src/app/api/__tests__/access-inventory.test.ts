@@ -103,6 +103,7 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/daemon/swarm-attempts/[uuid]/received/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
   "src/app/api/daemon/swarm-attempts/[uuid]/ack/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
   "src/app/api/daemon/swarm-attempts/[uuid]/exit/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-workers/[uuid]/worktree/route.ts": "daemon transport; only the run's main agent (the caller's own key) may report its worker worktrees (swarm-dispatch.service)",
   "src/app/api/swarm-worker/context/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
   "src/app/api/swarm-worker/heartbeat/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
   "src/app/api/swarm-worker/progress/route.ts": "chw_ worker credential bound to one attempt (no project authority)",

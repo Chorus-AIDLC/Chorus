@@ -8,7 +8,7 @@ import { NextRequest } from "next/server";
 import { withErrorHandler } from "@/lib/api-handler";
 import { success } from "@/lib/api-response";
 import { readObject, requireAuth, requireString } from "@/lib/swarm-route";
-import { reportAttemptExit } from "@/services/swarm-dispatch.service";
+import { reportAttemptExit, type ExitInput } from "@/services/swarm-dispatch.service";
 
 type RouteContext = { params: Promise<{ uuid: string }> };
 
@@ -21,7 +21,7 @@ export const POST = withErrorHandler<{ uuid: string }>(async (request: NextReque
     exitReason: requireString(body, "exitReason"),
     pidGone: body.pidGone !== false,
     detail: body.detail && typeof body.detail === "object" && !Array.isArray(body.detail)
-      ? body.detail as { costUsd?: number | null; usageTokens?: number | null }
+      ? body.detail as NonNullable<ExitInput["detail"]>
       : null,
   }));
 });

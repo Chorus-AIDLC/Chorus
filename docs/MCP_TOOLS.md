@@ -2249,7 +2249,8 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 | outcome | `"succeeded"` \| `"failed"` | Yes | Shard outcome |
 | summary | string (1-20000) | Yes | Concise result |
 | detail | any | No | Structured detail |
-| commitSha | string | No (expected for writable runs) | Commit SHA of the worker branch head (7-40 lowercase hex). Not enforced at delivery, but `finalize` of a writable run must cite a SHA per summary item |
+| commitSha | string | Writable: Yes | Commit SHA of the worker branch head (7-40 lowercase hex). A writable delivery without it is rejected (`invalid_delivery`, 400); `finalize` of a writable run must cite it per summary item |
+| descendsFromStartHead | boolean | Writable: Yes (`true`) | `git merge-base --is-ancestor "$CHORUS_SWARM_START_HEAD" <commitSha>` exited 0. `CHORUS_SWARM_START_HEAD` is the worktree HEAD the daemon recorded under the worktree lock, so commits of an earlier attempt never count as this one's delivery. A writable delivery without `true` is rejected |
 | dedupeKey | string (1-200) | Yes | Stable key for retries |
 
 **Output**: `{ delivery, accepted, duplicate }`

@@ -10,6 +10,7 @@ import { ApiError } from "@/lib/api-handler";
 export const SWARM_ERROR_STATUS = {
   invalid_plan: 400,
   invalid_summary: 400,
+  invalid_delivery: 400,
   credential_revoked: 401,
   forbidden: 403,
   user_only: 403,
@@ -209,6 +210,8 @@ export const deliverySchema = z.object({
   summary: text(20_000),
   detail: z.unknown().optional(),
   commitSha: z.string().trim().regex(BASE_SHA_RE).nullable().optional(),
+  /** Writable: `git merge-base --is-ancestor $CHORUS_SWARM_START_HEAD <commitSha>` succeeded. */
+  descendsFromStartHead: z.boolean().optional(),
   dedupeKey: text(200),
 });
 export type SwarmDeliveryInput = z.input<typeof deliverySchema>;

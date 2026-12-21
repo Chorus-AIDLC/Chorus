@@ -170,7 +170,9 @@ export class SwarmPrepareError extends Error {
  *   backend: "claude-code"|"codex",
  *   permissionMode?: "chorus"|"yolo",
  *   resolveReadonlyLevel?: () => Promise<string>,  Claude self-check ladder (default harness_sandbox is NEVER assumed: tool_denylist)
- *   prepareWorktree?: (o: object) => Promise<{ cwd: string, branch?: string|null, path?: string|null, startHead?: string|null, cleanup?: () => void }>,
+ *   prepareWorktree?: (o: { payload: object, cwd: string, command: string|null }) => Promise<{ cwd: string, branch?: string|null,
+ *     path?: string|null, baseSha?: string|null, startHead?: string|null, setPid?: Function, verifyHead?: Function, cleanup?: () => void }>,
+ *   command?: string|null,            the worker CLI path (the lock's identity check)
  *   writeMcpConfigFn?: typeof writeMcpConfig,
  * }} opts
  */
@@ -195,7 +197,13 @@ export async function prepareSwarmAttempt(opts) {
       if (!opts.prepareWorktree) {
         throw new SwarmPrepareError("worktree_unavailable", "This daemon cannot prepare a writable swarm worktree");
       }
-      worktree = await opts.prepareWorktree({ payload, cwd });
+      try {
+        worktree = await opts.prepareWorktree({ payload, cwd, command: opts.command ?? null });
+      } catch (error) {
+        // not_a_git_repo / worktree_busy / worktree_conflict / base_sha_unavailable.
+        if (typeof error?.exitReason === "string") throw new SwarmPrepareError(error.exitReason, error.message);
+        throw error;
+      }
       if (worktree?.cleanup) cleanups.push(worktree.cleanup);
       cwd = worktree.cwd;
     }
@@ -210,6 +218,8 @@ export async function prepareSwarmAttempt(opts) {
       CHORUS_SWARM_ATTEMPT: String(payload.attempt),
       CHORUS_SWARM_ATTEMPT_UUID: payload.attemptUuid,
       CHORUS_DAEMON_HEADLESS: "1",
+      // Writable: the HEAD recorded under the worktree lock; the delivered SHA must descend from it.
+      ...(worktree?.startHead ? { CHORUS_SWARM_START_HEAD: worktree.startHead } : {}),
     };
     const unsetEnv = ["CHORUS_AGENT_PROFILE"];
     const budget = payload.budget ?? {};
@@ -259,8 +269,14 @@ export async function prepareSwarmAttempt(opts) {
       extraArgs,
       levels: { readonlyEnforcement, budgetEnforcement, credentialIsolation },
       budget: { tokens: budgetTokens, usd: budgetUsd },
-      worktree: worktree ? { branch: worktree.branch ?? null, path: worktree.path ?? null } : null,
+      // Reported in ack: worker, base SHA, branch, path (and startHead beside it).
+      worktree: worktree ? {
+        workerUuid: payload.workerUuid, baseSha: worktree.baseSha ?? payload.baseSha ?? null,
+        branch: worktree.branch ?? null, path: worktree.path ?? null,
+      } : null,
       startHead: worktree?.startHead ?? null,
+      /** Writable only: `setPid(pid, child)` (lock identity) and `verifyHead()` (exit ancestry check). */
+      worktreeHandle: worktree ? { setPid: worktree.setPid ?? null, verifyHead: worktree.verifyHead ?? null } : null,
       /** Spawner `wake({ swarm })` options. */
       spawn: backend === "claude-code"
         ? { env, unsetEnv, args: claudeArgs, extraArgs }
@@ -310,13 +326,14 @@ export function createSwarmRestClient(opts) {
   const logger = opts.logger ?? NOOP_LOGGER;
   const timeoutMs = opts.timeoutMs ?? 15_000;
 
-  async function post(op, path, bearer, body) {
+  async function post(op, path, bearer, body, method = "POST") {
     let response;
     try {
       response = await fetchImpl(`${base}${path}`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(body ?? {}),
+        method,
+        headers: { Authorization: `Bearer ${bearer}`, Accept: "application/json",
+          ...(method === "GET" ? {} : { "Content-Type": "application/json" }) },
+        ...(method === "GET" ? {} : { body: JSON.stringify(body ?? {}) }),
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
@@ -347,6 +364,12 @@ export function createSwarmRestClient(opts) {
       daemonReport("exit", attemptUuid, { exitReason, pidGone, ...(detail ? { detail } : {}) }, connectionUuid),
     /** The worker heartbeat, sent with the attempt's own `chw_` token. */
     heartbeat: (token) => post("heartbeat", "/api/swarm-worker/heartbeat", token, {}),
+    /** The run (workers + `worktreeState`), read with the agent key before any worktree cleanup. */
+    getRun: (runUuid) => post("run", `/api/swarm-runs/${encodeURIComponent(runUuid)}`, opts.apiKey, null, "GET"),
+    /** Report a worktree the daemon removed (`removed`) or kept (`retained` + reason). */
+    reportWorktree: (workerUuid, { state, reason } = {}) =>
+      post("worktree", `/api/daemon/swarm-workers/${encodeURIComponent(workerUuid)}/worktree`, opts.apiKey,
+        { state, ...(reason ? { reason } : {}) }),
   };
 }
 
@@ -422,64 +445,101 @@ export function defaultSwarmAttemptsPath() {
 
 /**
  * Tiny synchronous JSON store of the attempts this host has started: `{ attemptUuid,
- * agentUuid, connectionUuid, pid, command, startedAt }`. Never throws.
+ * agentUuid, connectionUuid, pid, command, worktree, startedAt }`, plus the writable
+ * worktrees it created (`{ path, repoRoot, runUuid, workerUuid, index, branch, agentUuid }`)
+ * so a restarted daemon can ask the server whether each one may be removed. Never throws.
  */
 export function createSwarmAttemptStore({ path = defaultSwarmAttemptsPath(), logger = NOOP_LOGGER } = {}) {
   const read = () => {
     try {
       const parsed = JSON.parse(readFileSync(path, "utf8"));
-      return parsed && typeof parsed.attempts === "object" && parsed.attempts ? parsed.attempts : {};
+      const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+      return { attempts: obj(parsed?.attempts), worktrees: obj(parsed?.worktrees) };
     } catch {
-      return {};
+      return { attempts: {}, worktrees: {} };
     }
   };
-  const write = (attempts) => {
+  const write = (state) => {
     try {
       mkdirSync(dirname(path), { recursive: true });
       const tmp = `${path}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ version: 1, attempts }, null, 2), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ version: 1, ...state }, null, 2), { mode: 0o600 });
       renameSync(tmp, path);
     } catch (error) {
       logger.warn(`[Chorus] swarm attempt record could not be saved: ${error?.code ?? error}`);
     }
   };
+  const mine = (agentUuid) => (e) => (e?.agentUuid ?? null) === (agentUuid ?? null);
   return {
     record(entry) {
-      const attempts = read();
-      attempts[entry.attemptUuid] = { ...entry };
-      write(attempts);
+      const state = read();
+      state.attempts[entry.attemptUuid] = { ...entry };
+      write(state);
     },
     remove(attemptUuid) {
-      const attempts = read();
-      if (!(attemptUuid in attempts)) return;
-      delete attempts[attemptUuid];
-      write(attempts);
+      const state = read();
+      if (!(attemptUuid in state.attempts)) return;
+      delete state.attempts[attemptUuid];
+      write(state);
     },
     list(agentUuid) {
       // Strictly this agent's records: a multi-agent daemon must never report (or drop)
       // another agent's attempts with the wrong key.
-      return Object.values(read()).filter((e) => e && typeof e.attemptUuid === "string" && (e.agentUuid ?? null) === (agentUuid ?? null));
+      return Object.values(read().attempts).filter((e) => e && typeof e.attemptUuid === "string" && mine(agentUuid)(e));
+    },
+    recordWorktree(entry) {
+      const state = read();
+      state.worktrees[entry.path] = { ...entry, recordedAt: new Date().toISOString() };
+      write(state);
+    },
+    removeWorktree(worktreePath) {
+      const state = read();
+      if (!(worktreePath in state.worktrees)) return;
+      delete state.worktrees[worktreePath];
+      write(state);
+    },
+    listWorktrees(agentUuid) {
+      return Object.values(read().worktrees).filter((e) => e && typeof e.path === "string" && typeof e.runUuid === "string" && mine(agentUuid)(e));
     },
   };
 }
 
-/** True when `pid` is alive and is (by its command line) the worker this record started. */
-export function defaultInspectPid(pid, command, { platform = process.platform, exec = execFileSync } = {}) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  const name = basename(String(command || "")).replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
+/**
+ * Who `pid` is, relative to the worker `command` that was recorded for it:
+ *  - `gone`: no such process;
+ *  - `match`: alive and verifiably that worker (POSIX: its own process-group leader whose
+ *    args name the command; Windows: the image is the command, or `cmd.exe` for a
+ *    `.cmd` / `.bat` shim — the pid a shim launch records);
+ *  - `unknown`: alive, but the identity cannot be confirmed (pid reuse, a probe failure).
+ * Callers that guard a writer must treat `unknown` as alive (never as gone).
+ */
+export function identifyPid(pid, command, { platform = process.platform, exec = execFileSync, isAlive = isPidAlive } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return "gone";
+  if (!isAlive(pid)) return "gone";
+  const raw = basename(String(command || "").replace(/\\/g, "/"));
+  const shim = /\.(cmd|bat)$/i.test(raw);
+  const name = raw.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
   try {
     if (platform === "win32") {
-      const out = String(exec("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true, timeout: 5_000 }));
-      return out.toLowerCase().includes(`"${pid}"`) && (!name || out.toLowerCase().includes(name));
+      const out = String(exec("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true, timeout: 5_000 })).toLowerCase();
+      if (!out.includes(`"${pid}"`)) return "gone";
+      const image = (out.match(/^"([^"]*)"/m)?.[1] ?? "").replace(/\.exe$/, "");
+      if (!name || image === name || (shim && image === "cmd")) return "match";
+      return "unknown";
     }
     const out = String(exec("ps", ["-o", "pgid=", "-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 })).trim();
-    if (!out) return false;
+    if (!out) return isAlive(pid) ? "unknown" : "gone";
     const [pgid, ...args] = out.split(/\s+/);
     // The worker was spawned detached (its own process-group leader).
-    return Number(pgid) === pid && (!name || args.join(" ").toLowerCase().includes(name));
+    return Number(pgid) === pid && (!name || args.join(" ").toLowerCase().includes(name)) ? "match" : "unknown";
   } catch {
-    return false;
+    return isAlive(pid) ? "unknown" : "gone";
   }
+}
+
+/** True when `pid` is alive and is (by its command line) the worker this record started. */
+export function defaultInspectPid(pid, command, { platform = process.platform, exec = execFileSync } = {}) {
+  return identifyPid(pid, command, { platform, exec, isAlive: () => true }) === "match";
 }
 
 function defaultKillPid(pid, { platform = process.platform, exec = execFileSync } = {}) {
@@ -492,7 +552,9 @@ function defaultKillPid(pid, { platform = process.platform, exec = execFileSync 
   } catch { /* already gone */ }
 }
 
-function defaultIsAlive(pid) {
+/** Signal-0 liveness; EPERM (alive, not ours) counts as alive. */
+export function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -507,7 +569,7 @@ function defaultIsAlive(pid) {
  * the server retries it as a new attempt instead of waiting for the heartbeat grace.
  */
 export async function reconcileSwarmAttemptsOnStart({ store, agentUuid, rest, logger = NOOP_LOGGER,
-  inspectPid = defaultInspectPid, killPid = defaultKillPid, isAlive = defaultIsAlive,
+  inspectPid = defaultInspectPid, killPid = defaultKillPid, isAlive = isPidAlive,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), killWaitMs = 5_000, reportOptions = {} }) {
   const entries = store.list(agentUuid);
   const outcomes = [];

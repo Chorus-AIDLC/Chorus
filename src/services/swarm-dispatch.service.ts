@@ -80,7 +80,8 @@ const READONLY_LEVELS = ["harness_sandbox", "tool_denylist", "credential_only"] 
 const BUDGET_LEVELS = ["harness_native", "probe", "advisory"] as const;
 const ISOLATION_LEVELS = ["full", "best_effort"] as const;
 /** Exit reasons that end the worker instead of retrying it (a retry would hit the same wall). */
-const NON_RETRYABLE_EXIT_REASONS = new Set(["budget_exceeded"]);
+// Deterministic start failures: a retry would fail the same way.
+const NON_RETRYABLE_EXIT_REASONS = new Set(["budget_exceeded", "not_a_git_repo", "worktree_conflict", "base_sha_unavailable"]);
 
 type RunRow = Awaited<ReturnType<typeof prisma.swarmRun.findFirstOrThrow>>;
 type WorkerRow = Awaited<ReturnType<typeof prisma.swarmWorker.findFirstOrThrow>>;
@@ -555,7 +556,8 @@ export interface AckInput {
   budgetEnforcement?: string | null;
   credentialIsolation?: string | null;
   startHead?: string | null;
-  worktree?: { branch?: string | null; path?: string | null } | null;
+  /** Writable: the worktree the attempt runs in (the worker, base SHA, branch and path). */
+  worktree?: { workerUuid?: string | null; baseSha?: string | null; branch?: string | null; path?: string | null } | null;
   /** The worker backend CLI version (`claude --version` / `codex --version`), recorded on the attempt. */
   cliVersion?: string | null;
 }
@@ -603,7 +605,13 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
       await transitionWorker(tx, run, worker, "running", {
         actor: connectionActor(owned.connection.uuid, owned.connection.host || "daemon"),
         attempt: attempt.attempt,
-        payload: { ...levels, deadlineAt: deadlineAt.toISOString() },
+        payload: {
+          ...levels, deadlineAt: deadlineAt.toISOString(),
+          ...(input.worktree ? { worktree: {
+            workerUuid: input.worktree.workerUuid ?? worker.uuid, baseSha: input.worktree.baseSha ?? run.baseSha ?? null,
+            branch: input.worktree.branch ?? null, path: input.worktree.path ?? null, startHead: input.startHead ?? null,
+          } } : {}),
+        },
         ...(input.worktree?.path || input.worktree?.branch ? {
           data: {
             ...(input.worktree.branch ? { branch: input.worktree.branch } : {}),
@@ -645,15 +653,23 @@ export interface ExitInput {
   /** The daemon verified the process tree is gone (default true). Sets `exitConfirmedAt`. */
   pidGone?: boolean;
   /** Daemon-observed metadata (reported cost / tokens), logged on the exit event. */
-  detail?: { costUsd?: number | null; usageTokens?: number | null } | null;
+  detail?: {
+    costUsd?: number | null;
+    usageTokens?: number | null;
+    /** Writable: the worktree HEAD at exit and the daemon's `git merge-base --is-ancestor <startHead> <head>`. */
+    headSha?: string | null;
+    descendsFromStartHead?: boolean | null;
+  } | null;
 }
 
 /** Only finite, non-negative numbers survive into the event payload. */
-function exitDetail(raw: ExitInput["detail"]): Record<string, number> | null {
+function exitDetail(raw: ExitInput["detail"]): Record<string, number | string | boolean> | null {
   if (!raw) return null;
-  const out: Record<string, number> = {};
+  const out: Record<string, number | string | boolean> = {};
   if (typeof raw.costUsd === "number" && Number.isFinite(raw.costUsd) && raw.costUsd >= 0) out.costUsd = raw.costUsd;
   if (typeof raw.usageTokens === "number" && Number.isSafeInteger(raw.usageTokens) && raw.usageTokens >= 0) out.usageTokens = raw.usageTokens;
+  if (typeof raw.headSha === "string" && /^[0-9a-f]{7,40}$/i.test(raw.headSha)) out.headSha = raw.headSha.toLowerCase();
+  if (typeof raw.descendsFromStartHead === "boolean") out.descendsFromStartHead = raw.descendsFromStartHead;
   return Object.keys(out).length ? out : null;
 }
 
@@ -681,7 +697,8 @@ export async function reportAttemptExit(auth: AuthContext, attemptUuid: string, 
       const ended = await retryOrFailInTx(tx, run, attempt, {
         attemptStatus: "failed",
         reason: exitReason,
-        eventType: "attempt_exited",
+        // A start refused because an earlier writer still holds the worktree lock.
+        eventType: exitReason === "worktree_busy" ? "worktree_busy" : "attempt_exited",
         actor,
         retryable: !NON_RETRYABLE_EXIT_REASONS.has(exitReason),
         ...(detail ? { payload: detail } : {}),
@@ -729,6 +746,64 @@ export async function reportAttemptExit(auth: AuthContext, attemptUuid: string, 
   const worker = await prisma.swarmWorker.findFirstOrThrow({ where: { uuid: attempt.workerUuid, companyUuid: auth.companyUuid } });
   const run = await prisma.swarmRun.findFirstOrThrow({ where: { uuid: attempt.runUuid, companyUuid: auth.companyUuid } });
   return { attempt: toAttemptDTO(attempt), current: isCurrent(run, worker, attempt), outcome: result.outcome };
+}
+
+// ===== Worktree cleanup report (daemon, main agent key) =====
+
+export const WORKTREE_REPORT_STATES = ["removed", "retained"] as const;
+export type WorktreeReportState = (typeof WORKTREE_REPORT_STATES)[number];
+
+export interface WorktreeReportInput {
+  state: string;
+  /** Why a worktree was kept: unmerged | dirty | remove_failed | … (free text, truncated). */
+  reason?: string | null;
+}
+
+/**
+ * The daemon removed (`removed`) or kept (`retained`) a writable worker's worktree. Only the
+ * run's main agent (the daemon's own key) may report, and `removed` is accepted only for a
+ * worktree the server marked `merged` — the daemon never removes anything else. `retained`
+ * writes a `worktree_retained` event (once per worker). Idempotent.
+ */
+export async function reportWorktreeState(
+  auth: AuthContext,
+  workerUuid: string,
+  input: WorktreeReportInput,
+): Promise<{ workerUuid: string; worktreeState: string | null; changed: boolean }> {
+  if (auth.type !== "agent") throw new SwarmError("forbidden", "Only the daemon's agent key can report a swarm worktree");
+  if (!(WORKTREE_REPORT_STATES as readonly string[]).includes(input.state)) {
+    throw new SwarmError("invalid_plan", `Unknown worktree state: ${input.state}`);
+  }
+  const state = input.state as WorktreeReportState;
+  const reason = (input.reason ?? "").trim().slice(0, 100) || null;
+  const pre = await prisma.swarmWorker.findFirst({ where: { uuid: workerUuid, companyUuid: auth.companyUuid } });
+  const preRun = pre ? await prisma.swarmRun.findFirst({ where: { uuid: pre.runUuid, companyUuid: auth.companyUuid } }) : null;
+  if (!pre || !preRun || preRun.mainAgentUuid !== auth.actorUuid) throw new SwarmError("not_found", "Swarm worker not found");
+  const actor: EventActor = { actorType: "agent", actorUuid: auth.actorUuid, actorLabel: "daemon" };
+  const result = await runTx(async (tx) => {
+    const run = await lockRun(tx, auth.companyUuid, pre.runUuid);
+    const worker = await tx.swarmWorker.findFirstOrThrow({ where: { uuid: workerUuid, companyUuid: auth.companyUuid } });
+    if (worker.worktreeState === state) return { run, worker, changed: false };
+    if (state === "removed" && worker.worktreeState !== "merged") {
+      throw new SwarmError("invalid_transition", "Only a worktree marked merged can be removed");
+    }
+    if (state === "retained" && worker.worktreeState === "removed") {
+      throw new SwarmError("invalid_transition", "The worktree was already removed");
+    }
+    await tx.swarmWorker.updateMany({ where: { uuid: worker.uuid, companyUuid: auth.companyUuid }, data: { worktreeState: state } });
+    if (state === "retained") {
+      await appendEvent(tx, run, {
+        type: "worktree_retained",
+        dedupeKey: `worktree-retained:${worker.uuid}`,
+        actor,
+        workerUuid: worker.uuid,
+        payload: { reason, branch: worker.branch, path: worker.worktreePath, from: worker.worktreeState },
+      });
+    }
+    return { run, worker: { ...worker, worktreeState: state }, changed: true };
+  });
+  if (result.changed) emitRunChanged(result.run, "updated");
+  return { workerUuid, worktreeState: result.worker.worktreeState, changed: result.changed };
 }
 
 // ===== Sweeper =====

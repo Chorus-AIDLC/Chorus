@@ -63,6 +63,7 @@ import {
   reconcileSwarmAttemptsOnStart, swarmCapabilities,
 } from "./swarm-worker.mjs";
 import { createClaudeReadonlyLadder, probeCliVersion } from "./swarm-selfcheck.mjs";
+import { createSwarmWorktreeManager } from "./swarm-worktree.mjs";
 import { resolveClaudePath } from "./claude-spawner.mjs";
 import { resolveCodexPath } from "./codex-spawner.mjs";
 import {
@@ -200,6 +201,24 @@ export function buildDaemon(creds, deps = {}) {
     (agentType === "claude-code"
       ? createClaudeReadonlyLadder({ getClaudePath: swarmCliPath, env: spawner.env, getVersion: getSwarmCliVersion, logger })
       : async () => "harness_sandbox");
+  // Writable attempts: one git worktree per worker under the single-writer lock; removed
+  // only once the server marks it merged (and it is clean and idle).
+  const swarmWorktrees = swarmEnabled
+    ? deps.swarmWorktreeManager ?? createSwarmWorktreeManager({
+        store: swarmStore, agentUuid: creds.agentUuid ?? null, logger,
+        killTimeoutMs: sigintTimeoutMs + 5_000,
+      })
+    : null;
+  let swarmCleanupRest = null;
+  let swarmCleanupRunning = null;
+  const cleanupSwarmWorktrees = () => {
+    if (!swarmWorktrees || !swarmCleanupRest) return Promise.resolve([]);
+    // Coalesce overlapping triggers (startup + a completion wake) into one pass.
+    swarmCleanupRunning ??= Promise.resolve(swarmWorktrees.cleanup({ rest: swarmCleanupRest }))
+      .catch((err) => { logger.warn(`[Chorus] swarm worktree cleanup failed: ${err}`); return []; })
+      .finally(() => { swarmCleanupRunning = null; });
+    return swarmCleanupRunning;
+  };
 
   // ===== Multi-path: the SET of cwds this daemon serves (T3 — FR-5) =====
   // Each declared path becomes one INDEPENDENT connection (own SSE self-report + own
@@ -372,7 +391,8 @@ export function buildDaemon(creds, deps = {}) {
         swarm: swarmEnabled ? {
           rest: swarmRest, store: swarmStore, backend: agentType, permissionMode,
           resolveReadonlyLevel, getCliVersion: getSwarmCliVersion, command: swarmCliPath(),
-          prepareWorktree: deps.prepareSwarmWorktree,
+          prepareWorktree: deps.prepareSwarmWorktree ?? swarmWorktrees?.prepareWorktree,
+          onRunCompletionWake: cleanupSwarmWorktrees,
           ...(deps.swarmHeartbeatIntervalMs ? { heartbeatIntervalMs: deps.swarmHeartbeatIntervalMs } : {}),
         } : null,
       });
@@ -656,6 +676,10 @@ export function buildDaemon(creds, deps = {}) {
         } catch (err) {
           logger.warn(`[Chorus] swarm restart reconcile failed: ${err}`);
         }
+        // Then the worktrees: ask the server for each recorded worker's worktreeState and
+        // remove only merged + clean + idle ones (failed / unmerged / dirty are retained).
+        swarmCleanupRest = connections[0].swarmRest;
+        await cleanupSwarmWorktrees();
       }
       // Connect every path-connection. Each fires its own onConnect hook + SSE connect;
       // the daemon process cwd is untouched (NFR-3).

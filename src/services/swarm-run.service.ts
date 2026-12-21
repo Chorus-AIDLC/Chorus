@@ -950,6 +950,18 @@ export async function deliver(
     const dedupeKey = `${attempt.uuid}:${input.dedupeKey}`;
     const existing = await tx.swarmDelivery.findUnique({ where: { dedupeKey } });
     if (existing) return { run, delivery: existing, accepted: existing.accepted, duplicate: true, completed: false };
+    if (run.mode === "writable") {
+      // Single writer per worktree: a writable result is a commit on the worker's branch that
+      // descends from the HEAD recorded under the worktree lock — late commits of an earlier
+      // attempt never count as this attempt's delivery.
+      if (!input.commitSha) {
+        throw new SwarmError("invalid_delivery", "A writable delivery must carry the commitSha of the worker branch head");
+      }
+      if (input.descendsFromStartHead !== true) {
+        throw new SwarmError("invalid_delivery",
+          "A writable delivery must confirm descendsFromStartHead (git merge-base --is-ancestor $CHORUS_SWARM_START_HEAD <commitSha>)");
+      }
+    }
     if (ctx.credentialUuid) {
       const credential = await tx.swarmWorkerCredential.findFirst({
         where: { uuid: ctx.credentialUuid, companyUuid: auth.companyUuid },
@@ -1003,7 +1015,10 @@ export async function deliver(
       eventType: "delivery_accepted",
       reason: input.outcome === "failed" ? "delivered_failure" : null,
       data: { acceptedDeliveryUuid: delivery.uuid },
-      payload: { deliveryUuid: delivery.uuid, outcome: input.outcome, commitSha: input.commitSha ?? null },
+      payload: {
+        deliveryUuid: delivery.uuid, outcome: input.outcome, commitSha: input.commitSha ?? null,
+        ...(run.mode === "writable" ? { startHead: attempt.startHead ?? null, descendsFromStartHead: true } : {}),
+      },
     });
     await tx.swarmAttempt.updateMany({
       where: { uuid: attempt.uuid, companyUuid: auth.companyUuid },

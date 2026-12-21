@@ -46,7 +46,11 @@ export function composeSwarmWorkerPrompt(params) {
     `- chorus_swarm_progress for short progress notes (optional);`,
     `- chorus_swarm_heartbeat is optional (the daemon heartbeats for you);`,
     `- chorus_swarm_deliver exactly once at the end, with outcome "succeeded" or "failed", a concise summary, ` +
-      `structured detail when useful${writable ? ", and the commit SHA of your branch head" : ""}, and a stable dedupeKey.`,
+      `structured detail when useful, and a stable dedupeKey.` +
+      (writable
+        ? ` Writable: always pass commitSha = \`git rev-parse HEAD\` (commit first) and descendsFromStartHead = true only if ` +
+          `\`git merge-base --is-ancestor "$CHORUS_SWARM_START_HEAD" <commitSha>\` exits 0 — a delivery without both is rejected.`
+        : ""),
     `You may read the run's Idea, Proposals, Tasks and Documents with chorus_get_idea / chorus_get_proposal / ` +
       `chorus_get_task / chorus_get_document.`,
     ``,

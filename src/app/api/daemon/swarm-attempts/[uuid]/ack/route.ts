@@ -26,6 +26,9 @@ export const POST = withErrorHandler<{ uuid: string }>(async (request: NextReque
     credentialIsolation: optionalString(body, "credentialIsolation"),
     startHead: optionalString(body, "startHead"),
     cliVersion: optionalString(body, "cliVersion"),
-    worktree: worktree ? { branch: optionalString(worktree, "branch"), path: optionalString(worktree, "path") } : null,
+    worktree: worktree ? {
+      workerUuid: optionalString(worktree, "workerUuid"), baseSha: optionalString(worktree, "baseSha"),
+      branch: optionalString(worktree, "branch"), path: optionalString(worktree, "path"),
+    } : null,
   }));
 });
