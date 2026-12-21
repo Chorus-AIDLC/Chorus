@@ -533,6 +533,21 @@
   {
    "name": "no_action",
    "notification": {}
+  },
+  {
+   "name": "swarm_run_completed",
+   "notification": {
+    "uuid": "n-1",
+    "projectUuid": "p-1111",
+    "entityType": "task",
+    "entityUuid": "t-3333",
+    "entityTitle": "Swarm task",
+    "message": "2 succeeded, 1 failed, 0 cancelled",
+    "actorType": "agent",
+    "actorUuid": "a-1",
+    "actorName": "Clay",
+    "action": "swarm_run_completed"
+   }
   }
  ],
  "batch": [

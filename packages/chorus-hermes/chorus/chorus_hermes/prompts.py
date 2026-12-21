@@ -421,6 +421,17 @@ def build_prompt_body(n: Mapping[str, Any]) -> Optional[str]:
             f'projectUuid: {project}). Use chorus_get_unblocked_tasks (projectUuid: "{project}") '
             "to see whether this unblocked any tasks that are now ready to start."
         )
+    if action == "swarm_run_completed":
+        # add-swarm-run-single-agent §3.8 — mirrors cli/prompts.mjs (Hermes does not run swarm
+        # workers itself, but must render the main-agent completion wake identically).
+        return (
+            f"[Chorus] A swarm run you own on {_f(n, 'entityType')} '{title}' finished "
+            f"(entityUuid: {uuid}, projectUuid: {project}): {_f(n, 'message')}\n"
+            "Read the results with chorus_swarm_get_deliveries (and chorus_swarm_get_run), merge writable "
+            "worker branches into your working branch with git merge --no-ff (stop and report any conflict), "
+            "then call chorus_swarm_finalize with a summary whose every item links its delivery + attempt "
+            "(+ sha), and continue the normal flow (report work, submit for verify)."
+        )
     if action == "human_instruction":
         raw = _g(n, "instructionText")
         instruction = _js_trim(raw) if isinstance(raw, str) else ""
@@ -537,4 +548,5 @@ WAKE_ACTIONS = frozenset({
     "human_instruction",
     "idea_creation_requested",
     "research_requested",
+    "swarm_run_completed",
 })
