@@ -92,6 +92,13 @@ function useNow(intervalMs = 15_000): number {
 
 type T = ReturnType<typeof useTranslations>;
 
+/** Translate a server-side enum code under `swarm.codes.<group>`; unknown codes fall back to a translated "code" wrapper. */
+function codeLabel(t: T, group: "reason" | "worktree" | "readonly" | "budget" | "isolation", code: string | null | undefined): string {
+  if (!code) return "—";
+  const key = `codes.${group}.${code}`;
+  return t.has(key) ? t(key) : t("codes.unknown", { code });
+}
+
 function label(t: T, group: string, keys: readonly string[], value: string): string {
   return keys.includes(value) ? t(`${group}.${value}`) : value;
 }
@@ -404,7 +411,7 @@ function OverviewTab({ run, now, terminal, onCancelRun, onCancelWorker, onOpenWo
             {t("cancel.run")}
           </Button>
         )}
-        {run.cancelReason && <span className="text-xs text-muted-foreground">{t("modal.cancelReason", { reason: run.cancelReason })}</span>}
+        {run.cancelReason && <span className="text-xs text-muted-foreground">{t("modal.cancelReason", { reason: codeLabel(t, "reason", run.cancelReason) })}</span>}
       </div>
 
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -462,10 +469,10 @@ function OverviewTab({ run, now, terminal, onCancelRun, onCancelWorker, onOpenWo
                   <p className="font-mono text-[11px] text-muted-foreground">
                     {worker.branch ?? t("modal.noBranch")}
                     {delivery?.commitSha ? ` @ ${delivery.commitSha.slice(0, 12)}` : ""}
-                    {worker.worktreeState ? ` · ${worker.worktreeState}` : ""}
+                    {worker.worktreeState ? ` · ${codeLabel(t, "worktree", worker.worktreeState)}` : ""}
                   </p>
                 )}
-                {worker.failureReason && <p className="text-destructive">{t("modal.failureReason", { reason: worker.failureReason })}</p>}
+                {worker.failureReason && <p className="text-destructive">{t("modal.failureReason", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>}
               </div>
             );
           })}
@@ -573,12 +580,12 @@ function AttemptCard({ attempt, current, deliveries, events, now }: {
         <Kv k={t("worker.ackAt")} v={clock(attempt.ackAt)} />
         <Kv k={t("worker.lastHeartbeatAt")} v={clock(attempt.lastHeartbeatAt)} />
         <Kv k={t("worker.deadlineAt")} v={clock(attempt.deadlineAt)} />
-        <Kv k={t("worker.readonlyEnforcement")} v={attempt.readonlyEnforcement ?? "—"} />
-        <Kv k={t("worker.budgetEnforcement")} v={attempt.budgetEnforcement ?? "—"} />
-        <Kv k={t("worker.credentialIsolation")} v={attempt.credentialIsolation ?? "—"} />
+        <Kv k={t("worker.readonlyEnforcement")} v={codeLabel(t, "readonly", attempt.readonlyEnforcement)} />
+        <Kv k={t("worker.budgetEnforcement")} v={codeLabel(t, "budget", attempt.budgetEnforcement)} />
+        <Kv k={t("worker.credentialIsolation")} v={codeLabel(t, "isolation", attempt.credentialIsolation)} />
         <Kv k={t("worker.endedAt")} v={clock(attempt.endedAt)} />
       </dl>
-      {attempt.failureReason && <p className="text-xs text-destructive">{t("modal.failureReason", { reason: attempt.failureReason })}</p>}
+      {attempt.failureReason && <p className="text-xs text-destructive">{t("modal.failureReason", { reason: codeLabel(t, "reason", attempt.failureReason) })}</p>}
 
       {deliveries.length > 0 && (
         <div className="flex flex-col gap-2">

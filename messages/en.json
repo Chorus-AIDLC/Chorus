@@ -2897,6 +2897,52 @@
       "seconds": "{count}s",
       "minutes": "{count} min",
       "hoursMinutes": "{hours}h {minutes}m"
+    },
+    "codes": {
+      "reason": {
+        "budget_exhausted": "the budget was used up",
+        "budget_exceeded": "the budget was exceeded",
+        "attempts_exhausted": "no attempts left",
+        "no_capable_daemon_timeout": "no capable daemon came online in time",
+        "run_cancelled": "the run was cancelled",
+        "worker_cancelled": "the worker was cancelled",
+        "cancelled_from_pending": "cancelled before confirmation",
+        "target_not_actionable": "the target is no longer actionable",
+        "deadline_exceeded": "the deadline passed",
+        "heartbeat_stalled": "the heartbeat stopped",
+        "not_received": "the daemon never received it",
+        "connection_unreachable": "the daemon connection was lost",
+        "daemon_restart": "the daemon restarted",
+        "superseded": "replaced by a newer attempt",
+        "worktree_busy": "the worktree is busy",
+        "not_a_git_repo": "the working directory is not a git repository",
+        "worktree_conflict": "the worktree conflicts with an existing one",
+        "base_sha_unavailable": "the base commit is unavailable",
+        "sha_not_verified": "the delivered commit could not be verified",
+        "user": "stopped by a user",
+        "crash": "the process crashed"
+      },
+      "worktree": {
+        "active": "active",
+        "merged": "merged",
+        "retained": "retained",
+        "removed": "removed"
+      },
+      "readonly": {
+        "harness_sandbox": "harness sandbox",
+        "tool_denylist": "tool deny list",
+        "credential_only": "credential only"
+      },
+      "budget": {
+        "harness_native": "native cap",
+        "probe": "usage probe",
+        "advisory": "advisory only"
+      },
+      "isolation": {
+        "full": "full",
+        "best_effort": "best effort"
+      },
+      "unknown": "code {code}"
     }
   }
 }
