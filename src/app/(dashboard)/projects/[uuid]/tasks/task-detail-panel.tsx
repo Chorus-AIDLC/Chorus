@@ -54,6 +54,7 @@ import {
   type AcceptanceCriteriaItemDraft,
 } from "@/components/acceptance-criteria-editor";
 import { AssignTaskModal } from "./assign-task-modal";
+import { UseSwarmButton } from "@/components/swarm/use-swarm-button";
 import { VerifyTaskDialog } from "@/components/verify-task-dialog";
 import { toAcceptanceScope } from "@/lib/approval-scope";
 import {
@@ -1425,6 +1426,15 @@ export function TaskDetailPanel({
                     <User className="mr-2 h-4 w-4" />
                     {t("common.assign")}
                   </Button>
+                )}
+                {task.status !== "done" && task.status !== "closed" && (
+                  <UseSwarmButton
+                    targetType="task"
+                    targetUuid={task.uuid}
+                    title={task.title}
+                    refreshKey={`${task.status}:${task.assignee?.type ?? ""}:${task.assignee?.uuid ?? ""}`}
+                    className="border-border"
+                  />
                 )}
                 {canStart && (
                   <Button

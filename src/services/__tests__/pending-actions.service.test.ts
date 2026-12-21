@@ -64,7 +64,7 @@ function findIn(name: string, args: { where?: Row; orderBy?: Row }): Row[] {
 const MODELS = vi.hoisted(() => [
   "proposal", "task", "elaborationRound", "agent", "daemonExecution", "daemonSession",
   "daemonConnection", "agentInstance", "idea", "document", "taskDependency", "activity",
-  "acceptanceCriterion", "user", "project",
+  "acceptanceCriterion", "user", "project", "swarmRun",
 ]);
 
 const mockPrisma = vi.hoisted(() => {
@@ -874,7 +874,7 @@ describe("helpers", () => {
     expect(parsePendingTypes(undefined)).toBeUndefined();
     expect(parsePendingTypes("")).toBeUndefined();
     expect(parsePendingTypes("all")).toBeUndefined();
-    expect(parsePendingTypes("approvals")).toEqual(["proposal_pending", "task_to_verify"]);
+    expect(parsePendingTypes("approvals")).toEqual(["proposal_pending", "task_to_verify", "swarm_plan_pending"]);
     expect(parsePendingTypes("execution, elaboration_pending")).toEqual([
       "exec_interrupted", "exec_failed_turn", "agent_offline", "elaboration_pending",
     ]);
@@ -910,5 +910,70 @@ describe("helpers", () => {
   it("getPendingActions works with default options", async () => {
     const result = await getPendingActions(auth);
     expect(result).toEqual({ items: [], counts: expect.objectContaining({ total: 0 }) });
+  });
+});
+
+// ===== swarm_plan_pending (add-swarm-run-single-agent §4) =====
+
+describe("swarm_plan_pending", () => {
+  function swarmRun(uuid: string, extra: Row = {}): Row {
+    return {
+      uuid, companyUuid: C, projectUuid: P1, targetType: "task", targetUuid: "task-x", rootIdeaUuid: "idea-1",
+      mainAgentUuid: AGENT, mode: "readonly", goal: "Split the audit", planVersion: 2, status: "pending_confirmation",
+      createdAt: t("2026-11-25T00:00:00Z"), updatedAt: t("2026-11-26T00:00:00Z"), workers: [{ uuid: "w1" }, { uuid: "w2" }],
+      ...extra,
+    };
+  }
+
+  it("is shown to the main agent's owner with confirm / cancel and the plan version", async () => {
+    setDb({ idea: [idea("idea-1", { createdByUuid: OTHER })], swarmRun: [swarmRun("run-1")] });
+    const [item] = await buildPendingItems(auth, { now: NOW });
+    expect(item).toMatchObject({
+      key: "swarm_plan_pending:run-1",
+      type: "swarm_plan_pending",
+      category: "human_wait",
+      entity: { type: "idea", uuid: "idea-1", href: `/projects/${P1}/dashboard/idea-1` },
+      reason: "pending.reason.swarmPlanPending",
+      reasonParams: { agentName: "Clay", mode: "readonly", workers: 2, goal: "Split the audit" },
+      waitingSince: "2026-11-25T00:00:00.000Z",
+      version: "2",
+      actor: { type: "agent", uuid: AGENT, name: "Clay" },
+      impact: { workers: 2 },
+      actions: ["confirm_swarm_plan", "cancel_swarm_plan", "open"],
+      swarmRun: { uuid: "run-1", planVersion: 2, mode: "readonly", goal: "Split the audit" },
+    });
+  });
+
+  it("is shown to the root Idea's requester even when the agent is someone else's", async () => {
+    setDb({
+      agent: [{ uuid: "agent-2", companyUuid: C, name: "Other bot", ownerUuid: OTHER }],
+      idea: [idea("idea-1")],
+      swarmRun: [swarmRun("run-1", { mainAgentUuid: "agent-2" })],
+    });
+    const items = await buildPendingItems(auth, { now: NOW });
+    expect(items.map((i) => i.key)).toEqual(["swarm_plan_pending:run-1"]);
+    expect(items[0].actor).toEqual({ type: "agent", uuid: "agent-2", name: "Other bot" });
+  });
+
+  it("is hidden from unrelated users, viewers lose the mutating actions, and the approvals group includes it", async () => {
+    setDb({
+      agent: [{ uuid: "agent-2", companyUuid: C, name: "Other bot", ownerUuid: OTHER }],
+      idea: [idea("idea-1", { createdByUuid: OTHER })],
+      swarmRun: [swarmRun("run-1", { mainAgentUuid: "agent-2" })],
+    });
+    expect(await buildPendingItems(auth, { now: NOW })).toEqual([]);
+
+    setDb({ idea: [idea("idea-1")], swarmRun: [swarmRun("run-1")] });
+    mockGetProjectAccess.mockResolvedValue({ project: { uuid: P1 }, level: "viewer" });
+    const [item] = await buildPendingItems(auth, { now: NOW, types: parsePendingTypes("approvals")! });
+    expect(item.actions).toEqual(["open"]);
+    const { counts } = await getPendingActions(auth, { now: NOW });
+    expect(counts.byType.swarm_plan_pending).toBe(1);
+  });
+
+  it("skips the swarm query when the type is filtered out", async () => {
+    setDb({ idea: [idea("idea-1")], swarmRun: [swarmRun("run-1")] });
+    expect(types(await buildPendingItems(auth, { now: NOW, types: ["proposal_pending"] }))).toEqual([]);
+    expect(mockPrisma.swarmRun.findMany).not.toHaveBeenCalled();
   });
 });

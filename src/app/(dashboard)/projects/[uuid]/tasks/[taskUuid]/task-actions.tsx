@@ -5,6 +5,7 @@ import { useRouter } from "@/hooks/use-progress-router";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { AssignModal } from "@/components/assign-modal";
+import { UseSwarmButton } from "@/components/swarm/use-swarm-button";
 import { UserPlus, CheckCircle, Loader2 } from "lucide-react";
 import { claimTaskAction, claimTaskToAgentAction, claimTaskToUserAction, verifyTaskAction, getDeveloperAgentsAction } from "./actions";
 
@@ -104,6 +105,9 @@ export function TaskActions({ taskUuid, status, currentUserUuid }: TaskActionsPr
           )}
           {isPending ? t("common.processing") : t("common.verify")}
         </Button>
+      )}
+      {status !== "done" && status !== "closed" && (
+        <UseSwarmButton targetType="task" targetUuid={taskUuid} refreshKey={status} className="border-border" />
       )}
       <Button
         variant="outline"

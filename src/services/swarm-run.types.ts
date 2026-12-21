@@ -348,8 +348,16 @@ export interface SwarmRunDTO {
   workerCounts: Record<string, number>;
 }
 
+/** A drawer row: the run plus its target's title and the known-usage rollup. */
+export interface SwarmRunListItemDTO extends SwarmRunDTO {
+  targetTitle: string | null;
+  usage: SwarmUsageDTO;
+}
+
 export interface SwarmRunDetailDTO extends SwarmRunDTO {
   workers: SwarmWorkerDTO[];
   deliveries: SwarmDeliveryDTO[];
   usage: SwarmUsageDTO;
+  /** Known usage per worker uuid (workers with no finished turn are absent). */
+  workerUsage: Record<string, SwarmUsageDTO>;
 }

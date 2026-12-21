@@ -56,6 +56,7 @@ import {
   type SwarmFinalizeInput,
   type SwarmPlan,
   type SwarmRunDTO,
+  type SwarmRunListItemDTO,
   type SwarmRunDetailDTO,
   type SwarmRunEventDTO,
   type SwarmTargetType,
@@ -1241,37 +1242,55 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
 
 // ===== Readers =====
 
+const emptyUsage = (): SwarmUsageDTO => ({ knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0 });
+
 /** Known vs unreported token usage over every attempt session of the run (deduped per turn). */
 export async function computeUsage(companyUuid: string, run: Pick<RunRow, "uuid" | "mainAgentUuid">): Promise<SwarmUsageDTO> {
-  const usage: SwarmUsageDTO = { knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0 };
-  const attempts = await prisma.swarmAttempt.findMany({ where: { runUuid: run.uuid, companyUuid }, select: { sessionId: true } });
-  if (attempts.length === 0) return usage;
+  return (await computeUsageBreakdown(companyUuid, run)).total;
+}
+
+/** The run total plus one rollup per worker (keyed by worker uuid), from the same three reads. */
+export async function computeUsageBreakdown(
+  companyUuid: string,
+  run: Pick<RunRow, "uuid" | "mainAgentUuid">,
+): Promise<{ total: SwarmUsageDTO; byWorker: Record<string, SwarmUsageDTO> }> {
+  const total = emptyUsage();
+  const byWorker: Record<string, SwarmUsageDTO> = {};
+  const attempts = await prisma.swarmAttempt.findMany({ where: { runUuid: run.uuid, companyUuid }, select: { sessionId: true, workerUuid: true } });
+  if (attempts.length === 0) return { total, byWorker };
+  const workerOfSession = new Map(attempts.map((attempt) => [attempt.sessionId, attempt.workerUuid]));
   const sessions = await prisma.daemonSession.findMany({
     where: { companyUuid, agentUuid: run.mainAgentUuid, sessionId: { in: attempts.map((attempt) => attempt.sessionId) } },
-    select: { uuid: true },
+    select: { uuid: true, sessionId: true },
   });
-  if (sessions.length === 0) return usage;
+  if (sessions.length === 0) return { total, byWorker };
+  const workerOfSessionUuid = new Map(sessions.map((session) => [session.uuid, workerOfSession.get(session.sessionId)]));
   const turns = await prisma.daemonSessionTurn.findMany({
     where: { sessionUuid: { in: sessions.map((session) => session.uuid) }, status: { in: ["ended", "interrupted"] } },
-    select: { uuid: true, usage: true },
+    select: { uuid: true, sessionUuid: true, usage: true },
   });
   const seen = new Set<string>();
   for (const turn of turns) {
     if (seen.has(turn.uuid)) continue;
     seen.add(turn.uuid);
+    const workerUuid = workerOfSessionUuid.get(turn.sessionUuid);
+    const targets = [total];
+    if (workerUuid) targets.push((byWorker[workerUuid] ??= emptyUsage()));
     const reported = turn.usage as { inputTokens?: unknown; outputTokens?: unknown } | null;
     const input = typeof reported?.inputTokens === "number" ? reported.inputTokens : null;
     const output = typeof reported?.outputTokens === "number" ? reported.outputTokens : null;
-    if (input === null && output === null) {
-      usage.unreportedTurns++;
-      continue;
+    for (const usage of targets) {
+      if (input === null && output === null) {
+        usage.unreportedTurns++;
+        continue;
+      }
+      usage.reportedTurns++;
+      usage.knownInputTokens += input ?? 0;
+      usage.knownOutputTokens += output ?? 0;
+      usage.knownTotalTokens = usage.knownInputTokens + usage.knownOutputTokens;
     }
-    usage.reportedTurns++;
-    usage.knownInputTokens += input ?? 0;
-    usage.knownOutputTokens += output ?? 0;
   }
-  usage.knownTotalTokens = usage.knownInputTokens + usage.knownOutputTokens;
-  return usage;
+  return { total, byWorker };
 }
 
 function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO {
@@ -1398,13 +1417,14 @@ async function getRunDetail(companyUuid: string, runUuid: string): Promise<Swarm
     prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, orderBy: { index: "asc" } }),
     prisma.swarmAttempt.findMany({ where: { runUuid, companyUuid }, orderBy: [{ workerUuid: "asc" }, { attempt: "asc" }] }),
     prisma.swarmDelivery.findMany({ where: { runUuid, companyUuid }, orderBy: { createdAt: "asc" } }),
-    computeUsage(companyUuid, run),
+    computeUsageBreakdown(companyUuid, run),
   ]);
   return {
     ...toRunDTO(run, workers),
     workers: workers.map((worker) => toWorkerDTO(worker, attempts)),
     deliveries: deliveries.map(toDeliveryDTO),
-    usage,
+    usage: usage.total,
+    workerUsage: usage.byWorker,
   };
 }
 
@@ -1421,14 +1441,37 @@ export async function getRun(auth: AuthContext, runUuid: string): Promise<SwarmR
 }
 
 /** Every run rooted at the Idea — including runs on its Proposals and Tasks. */
-export async function listRunsForIdea(auth: AuthContext, ideaUuid: string): Promise<SwarmRunDTO[]> {
+export async function listRunsForIdea(auth: AuthContext, ideaUuid: string): Promise<SwarmRunListItemDTO[]> {
   await requireEntityAccess(auth, "idea", ideaUuid, "viewer");
   const runs = await prisma.swarmRun.findMany({
     where: { companyUuid: auth.companyUuid, rootIdeaUuid: ideaUuid },
     orderBy: { createdAt: "desc" },
     include: { workers: { select: { status: true } } },
   });
-  return runs.map(({ workers, ...run }) => toRunDTO(run as RunRow, workers));
+  if (runs.length === 0) return [];
+  const idsOf = (type: string) => [...new Set(runs.filter((run) => run.targetType === type).map((run) => run.targetUuid))];
+  const [tasks, proposals, ideas, usages] = await Promise.all([
+    idsOf("task").length > 0
+      ? prisma.task.findMany({ where: { companyUuid: auth.companyUuid, uuid: { in: idsOf("task") } }, select: { uuid: true, title: true } })
+      : Promise.resolve([]),
+    idsOf("proposal").length > 0
+      ? prisma.proposal.findMany({ where: { companyUuid: auth.companyUuid, uuid: { in: idsOf("proposal") } }, select: { uuid: true, title: true } })
+      : Promise.resolve([]),
+    idsOf("idea").length > 0
+      ? prisma.idea.findMany({ where: { companyUuid: auth.companyUuid, uuid: { in: idsOf("idea") } }, select: { uuid: true, title: true } })
+      : Promise.resolve([]),
+    Promise.all(runs.map((run) => computeUsage(auth.companyUuid, run as RunRow))),
+  ]);
+  const titles = new Map<string, string>([
+    ...tasks.map((row) => [`task:${row.uuid}`, row.title] as [string, string]),
+    ...proposals.map((row) => [`proposal:${row.uuid}`, row.title] as [string, string]),
+    ...ideas.map((row) => [`idea:${row.uuid}`, row.title] as [string, string]),
+  ]);
+  return runs.map(({ workers, ...run }, i) => ({
+    ...toRunDTO(run as RunRow, workers),
+    targetTitle: titles.get(`${run.targetType}:${run.targetUuid}`) ?? null,
+    usage: usages[i],
+  }));
 }
 
 export const MAX_EVENT_PAGE = 500;

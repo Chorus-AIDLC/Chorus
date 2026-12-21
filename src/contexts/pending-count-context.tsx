@@ -65,7 +65,9 @@ export function PendingCountProvider({ children }: { children: ReactNode }) {
       }, 500);
     };
     const unsubscribe = subscribe?.((data) => {
-      if (isNotificationEvent(data)) bump();
+      // A swarm plan entering / leaving pending_confirmation emits no notification
+      // to users, so run changes also refresh the count.
+      if (isNotificationEvent(data) || data.type === "swarm_run_changed") bump();
     });
     const onVisibility = () => {
       if (document.visibilityState === "visible") void fetchCount();

@@ -949,10 +949,22 @@
         "invalid": "팀을 저장하지 못했습니다. 이름, 설명, 멤버 권한을 확인한 후 다시 시도해 주세요. 입력 내용은 유지됩니다."
       },
       "roles": {
-        "product": { "name": "제품", "description": "아이디어를 구체화하고 제안서와 문서를 작성합니다. 관리자 확인은 리드가 담당합니다." },
-        "development": { "name": "개발", "description": "태스크를 실행하고 검증을 위해 제출합니다." },
-        "review": { "name": "리뷰", "description": "독립적인 리뷰 결과를 댓글로 제공합니다. 실제 댓글 작성에는 프로젝트 편집자 권한이 필요합니다." },
-        "lead": { "name": "리드", "description": "아이디어를 배정하고 확정하며, 태스크 위임, 제안서와 태스크의 승인 판단, 완료 보고서 작성을 담당합니다." }
+        "product": {
+          "name": "제품",
+          "description": "아이디어를 구체화하고 제안서와 문서를 작성합니다. 관리자 확인은 리드가 담당합니다."
+        },
+        "development": {
+          "name": "개발",
+          "description": "태스크를 실행하고 검증을 위해 제출합니다."
+        },
+        "review": {
+          "name": "리뷰",
+          "description": "독립적인 리뷰 결과를 댓글로 제공합니다. 실제 댓글 작성에는 프로젝트 편집자 권한이 필요합니다."
+        },
+        "lead": {
+          "name": "리드",
+          "description": "아이디어를 배정하고 확정하며, 태스크 위임, 제안서와 태스크의 승인 판단, 완료 보고서 작성을 담당합니다."
+        }
       }
     },
     "displayName": {
@@ -1989,7 +2001,8 @@
       "task": "작업: {title}",
       "review": "검토: {title}",
       "swarm": "워커 {worker} · 시도 {attempt}",
-      "instructionNote": "아이디어 대화에서 지시를 보내세요. 이 하위 대화는 작업 또는 검토용입니다."
+      "instructionNote": "아이디어 대화에서 지시를 보내세요. 이 하위 대화는 작업 또는 검토용입니다.",
+      "swarmNoIndex": "워커 · 시도 {attempt}"
     },
     "badgeIdea": "아이디어",
     "running": "실행 중",
@@ -2511,7 +2524,8 @@
       "elaboration_pending": "요구사항 정리",
       "exec_interrupted": "실행 중단",
       "exec_failed_turn": "깨우기 실패",
-      "agent_offline": "에이전트 오프라인"
+      "agent_offline": "에이전트 오프라인",
+      "swarm_plan_pending": "Swarm 계획"
     },
     "waiting": {
       "justNow": "대기 1분 미만",
@@ -2525,7 +2539,8 @@
       "elaborationPending": "{roundNumber}차 요구사항 정리 질문이 답변을 기다리고 있습니다",
       "execInterrupted": "{agentName}의 실행이 중단되었습니다 ({interruptedReason, select, user {사용자가 중지} crash {에이전트 충돌} other {원인 불명}})",
       "execFailedTurn": "{agentName} 깨우기에 실패했습니다{errorCode, select, none {} other { ({errorCode})}}",
-      "agentOffline": "{agentName}이(가) 오프라인 상태이며 할당된 미완료 작업이 {stalledItems}개 있습니다"
+      "agentOffline": "{agentName}이(가) 오프라인 상태이며 할당된 미완료 작업이 {stalledItems}개 있습니다",
+      "swarmPlanPending": "{agentName}이(가) {mode, select, writable {쓰기 가능} other {읽기 전용}} Swarm(워커 {workers}개)을 제안했습니다: {goal}"
     },
     "evidence": {
       "drafts": "초안",
@@ -2535,7 +2550,8 @@
       "elaboration": "요구사항 정리",
       "execution": "실행",
       "session": "세션",
-      "agent": "에이전트"
+      "agent": "에이전트",
+      "swarmPlan": "Swarm 계획"
     },
     "actor": "{name} 님으로부터",
     "unknownActor": "알 수 없음",
@@ -2546,7 +2562,8 @@
       "documents": "문서 {count}개",
       "unblockedTasks": "작업 {count}개 차단 해제",
       "stalledItems": "정체 항목 {count}개",
-      "ideaCanProceed": "아이디어 진행 가능"
+      "ideaCanProceed": "아이디어 진행 가능",
+      "workers": "워커 {count}개"
     },
     "actions": {
       "approve": "승인",
@@ -2555,7 +2572,9 @@
       "reopen": "다시 열기",
       "answerElaboration": "질문에 답변",
       "openSession": "세션 열기",
-      "open": "열기"
+      "open": "열기",
+      "confirmSwarm": "Swarm 확인",
+      "cancelSwarm": "계획 취소"
     },
     "dialog": {
       "approveTitle": "제안 승인",
@@ -2572,14 +2591,20 @@
       "reasonPlaceholder": "변경이 필요한 부분을 설명하세요…",
       "notePlaceholder": "메모 추가…",
       "cancel": "취소",
-      "processing": "처리 중…"
+      "processing": "처리 중…",
+      "swarmConfirmTitle": "Swarm 계획 확인",
+      "swarmConfirmDescription": "“{title}”에 제안된 Swarm을 시작할까요? 시작 전에 서버가 계획 버전과 대상을 다시 확인합니다.",
+      "swarmCancelTitle": "Swarm 계획 취소",
+      "swarmCancelDescription": "“{title}”에 제안된 Swarm을 취소할까요? 워커는 실행되지 않습니다."
     },
     "toast": {
       "approve_proposal": "제안이 승인되었습니다",
       "reject_proposal": "제안이 거절되었습니다",
       "verify_task": "작업이 검수되었습니다",
       "reopen_task": "작업이 다시 열렸습니다",
-      "noteFailed": "작업은 다시 열렸지만 메모를 게시하지 못했습니다."
+      "noteFailed": "작업은 다시 열렸지만 메모를 게시하지 못했습니다.",
+      "confirm_swarm_plan": "Swarm 계획이 확인되어 실행을 시작합니다",
+      "cancel_swarm_plan": "Swarm 계획이 취소되었습니다"
     },
     "stale": "이 항목은 연 이후에 변경되었습니다. 목록을 새로 고쳤으니 다시 확인해 주세요.",
     "actionFailed": "작업에 실패했습니다. 다시 시도해 주세요.",
@@ -2617,6 +2642,259 @@
       "low": "낮음",
       "medium": "보통",
       "high": "높음"
+    }
+  },
+  "swarm": {
+    "useSwarm": "Swarm 사용",
+    "loading": "불러오는 중…",
+    "workerLabel": "워커 {index}",
+    "targetType": {
+      "task": "태스크",
+      "proposal": "제안",
+      "idea": "아이디어"
+    },
+    "mode": {
+      "readonly": "읽기 전용",
+      "writable": "쓰기 가능"
+    },
+    "runStatus": {
+      "pending_confirmation": "확인 대기",
+      "running": "실행 중",
+      "aggregating": "집계 중",
+      "completed": "완료",
+      "partially_failed": "일부 실패",
+      "failed": "실패",
+      "cancelled": "취소됨"
+    },
+    "workerStatus": {
+      "pending": "대기 중",
+      "dispatched": "배정됨",
+      "running": "실행 중",
+      "retrying": "재시도 중",
+      "succeeded": "성공",
+      "failed": "실패",
+      "cancelled": "취소됨"
+    },
+    "attemptStatus": {
+      "dispatched": "배정됨",
+      "received": "데몬 대기열에 있음",
+      "running": "실행 중",
+      "succeeded": "성공",
+      "failed": "실패",
+      "timed_out": "시간 초과",
+      "lost": "유실",
+      "cancelled": "취소됨",
+      "superseded": "대체됨"
+    },
+    "eventType": {
+      "plan_created": "계획 생성",
+      "plan_updated": "계획 수정",
+      "confirmed": "확인됨",
+      "dispatched": "배정",
+      "received": "데몬 수신",
+      "ack": "실행 시작",
+      "heartbeat_stalled": "하트비트 중단",
+      "progress": "진행",
+      "delivery_accepted": "결과물 수락",
+      "delivery_late": "늦은 결과물",
+      "worker_failed": "워커 실패",
+      "worker_cancelled": "워커 취소",
+      "retry": "재시도",
+      "no_capable_daemon": "사용 가능한 데몬 없음",
+      "budget_warning": "예산 경고",
+      "conflict": "충돌",
+      "delivery_rejected_stale": "만료된 토큰 거부",
+      "late_exit": "늦은 종료",
+      "worktree_busy": "워크트리 사용 중",
+      "completed": "모든 워커 종료",
+      "finalized": "최종 확정",
+      "worktree_retained": "워크트리 보존",
+      "cancelled": "실행 취소",
+      "worker_succeeded": "워커 성공",
+      "attempt_exited": "시도 종료",
+      "attempt_lost": "시도 유실",
+      "attempt_timed_out": "시도 시간 초과"
+    },
+    "eligibility": {
+      "checking": "Swarm을 사용할 수 있는지 확인하는 중…",
+      "unavailable": "Swarm 사용 가능 여부를 확인할 수 없습니다",
+      "not_found": "이 항목을 사용할 수 없습니다",
+      "forbidden": "Swarm을 시작하려면 편집 권한이 필요합니다",
+      "no_agent_owner": "먼저 이 항목을 에이전트에게 배정하세요 — Swarm은 메인 에이전트에서 실행됩니다",
+      "no_root_idea": "이 항목은 아이디어에 연결되어 있지 않습니다",
+      "not_main_agent": "배정된 메인 에이전트만 여기서 Swarm을 제안할 수 있습니다",
+      "target_not_actionable": "이 항목은 닫혔거나 완료되었습니다"
+    },
+    "serverError": {
+      "generic": "Swarm 요청이 실패했습니다",
+      "stale_plan_version": "연 이후 계획이 변경되었습니다",
+      "target_not_actionable": "대상이 닫혔거나 완료되었습니다",
+      "no_agent_owner": "대상에 에이전트 소유자가 없습니다",
+      "invalid_plan": "계획이 유효하지 않습니다",
+      "idempotency_conflict": "이 요청은 이미 다른 실행에 사용되었습니다",
+      "forbidden": "이 작업을 할 권한이 없습니다",
+      "user_only": "사람 사용자만 이 작업을 할 수 있습니다",
+      "invalid_transition": "실행이 더 이상 이 작업을 허용하지 않는 상태입니다"
+    },
+    "section": {
+      "title": "Swarm 실행",
+      "usage": "알려진 토큰 {tokens}개 · {unreported, plural, =0 {모든 턴 보고됨} other {#개 턴 미보고}}"
+    },
+    "plan": {
+      "title": "Swarm 사용",
+      "description": "{target} “{title}”의 작업을 메인 에이전트가 실행하는 병렬 워커로 나눕니다.",
+      "confirmTitle": "Swarm 계획 확인",
+      "confirmDescription": "메인 에이전트가 제안한 계획입니다. 확인하면 실행이 시작됩니다.",
+      "noCapableDaemon": "현재 메인 에이전트에 Swarm을 지원하는 데몬이 온라인 상태가 아닙니다. 실행은 시작할 수 있으며 워커는 연결될 때까지 기다립니다.",
+      "goal": "목표",
+      "goalPlaceholder": "Swarm으로 무엇을 달성해야 하나요?",
+      "mode": "모드",
+      "modeHint": {
+        "readonly": "워커는 저장소를 읽고 결과를 보고할 수 있지만 파일을 변경할 수 없습니다.",
+        "writable": "각 워커는 자체 git 워크트리와 브랜치를 가지며 쓰기 범위로 제한됩니다."
+      },
+      "baseSha": "기준 커밋 SHA",
+      "baseShaPlaceholder": "예: 3f2c9ab",
+      "baseShaHint": "쓰기 가능 실행에 필수: 소문자 16진수 7–40자.",
+      "shards": "샤드",
+      "addShard": "샤드 추가",
+      "removeShard": "워커 {index} 제거",
+      "shardGoal": "샤드 목표",
+      "expectedOutput": "기대 결과",
+      "writeScope": "쓰기 범위",
+      "writeScopePlaceholder": "한 줄에 경로 또는 glob 하나, 예: src/lib/**",
+      "enforcedLimits": "강제 한도",
+      "enforcedLimitsHint": "이를 초과한 워커는 서버와 데몬이 중지합니다.",
+      "maxWorkers": "최대 워커 수",
+      "timeoutMin": "워커 제한 시간(분)",
+      "maxAttempts": "워커당 시도 횟수",
+      "dispatchWaitMin": "배정 대기(분)",
+      "workerBudgetTokens": "워커당 토큰 예산",
+      "workerBudgetTokensHint": "데몬의 토큰 프로브가 강제하며, 초과하면 워커가 중지됩니다.",
+      "workerBudgetUsd": "워커당 USD 예산",
+      "usdEnforced": "USD 상한: 강제되며, 모델 호출 한 번만큼 초과할 수 있습니다.",
+      "usdEstimate": "USD 예산: 추정치일 뿐입니다 — 이 백엔드는 USD 상한을 강제할 수 없습니다.",
+      "estimatedCost": "예상 비용",
+      "estimatedCostHint": "참고용 수치이며 엄격한 한도가 아닙니다.",
+      "budgetTokens": "실행 토큰 예산(권고)",
+      "budgetTokensHint": "알려진 사용량이 이를 넘으면 새 시도를 배정하지 않습니다.",
+      "estimateTokens": "모든 시도가 예산을 다 쓰면 최대 {tokens} 토큰",
+      "estimateTokensUnbounded": "워커당 토큰 예산이 없어 총 사용량에 상한이 없습니다",
+      "estimateUsd": "모든 시도가 USD 예산을 다 쓰면 약 ${usd}(추정)",
+      "estimateUsdCapped": "최대 약 ${usd}, 시도마다 모델 호출 한 번만큼 초과 가능",
+      "problem": {
+        "goal": "목표를 입력하세요.",
+        "shards": "샤드를 하나 이상 추가하세요.",
+        "shardFields": "모든 샤드에 목표와 기대 결과가 필요합니다.",
+        "maxWorkers": "최대 워커 수는 1에서 8 사이여야 합니다.",
+        "tooManyShards": "샤드 수가 최대 워커 수보다 많습니다.",
+        "baseSha": "쓰기 가능 실행에는 기준 커밋 SHA(소문자 16진수 7–40자)가 필요합니다.",
+        "writeScope": "쓰기 가능한 모든 샤드에 쓰기 범위가 필요합니다."
+      },
+      "version": "계획 v{version}",
+      "notPending": "이 계획은 더 이상 확인을 기다리지 않습니다.",
+      "start": "시작",
+      "confirm": "확인",
+      "cancelPlan": "계획 취소",
+      "close": "닫기",
+      "started": "Swarm 실행이 시작되었습니다",
+      "confirmed": "Swarm 계획이 확인되었습니다",
+      "cancelled": "Swarm 계획이 취소되었습니다"
+    },
+    "modal": {
+      "title": "Swarm 실행",
+      "subtitle": "워커, 시도 및 실행 이벤트 로그",
+      "refresh": "새로고침",
+      "tabs": {
+        "overview": "개요",
+        "workers": "워커",
+        "board": "메시지 보드({count})"
+      },
+      "reviewPlan": "계획 검토 및 확인",
+      "cancelReason": "취소됨: {reason}",
+      "workers": "워커",
+      "knownTokens": "알려진 토큰",
+      "unreportedTurns": "미보고 턴",
+      "elapsed": "경과 시간",
+      "budget": "예산",
+      "budgetProgress": "{used} / {budget} 토큰",
+      "noRunBudget": "실행 단위 토큰 예산 없음",
+      "budgetLimits": "워커당: {tokens} 토큰 · ${usd}",
+      "unreportedNote": "{count}개 턴에 사용량 보고가 없습니다",
+      "attempts": "시도 {current} / {max}",
+      "workerTokens": "{tokens} 토큰",
+      "noBranch": "아직 브랜치 없음",
+      "failureReason": "사유: {reason}",
+      "retainedWorktrees": "보존된 워크트리(자동으로 삭제되지 않음)"
+    },
+    "worker": {
+      "noAttempts": "아직 배정되지 않았습니다.",
+      "attempt": "시도 {attempt}",
+      "current": "현재",
+      "receivedAt": "수신",
+      "ackAt": "시작(ack)",
+      "lastHeartbeatAt": "마지막 하트비트",
+      "deadlineAt": "마감",
+      "endedAt": "종료",
+      "readonlyEnforcement": "읽기 전용 강제 방식",
+      "budgetEnforcement": "예산 강제 방식",
+      "credentialIsolation": "자격 증명 격리"
+    },
+    "signal": {
+      "connection": "데몬 연결",
+      "connectionNone": "아직 배정되지 않음",
+      "connectionUnknown": "이 상태를 볼 수 없습니다",
+      "online": "온라인",
+      "offline": "연결 오프라인",
+      "lastSeen": "마지막 확인 {ago}",
+      "liveness": "시도 활성 상태",
+      "lastHeartbeat": "하트비트 {ago}",
+      "delivery": "결과물"
+    },
+    "liveness": {
+      "awaiting_receipt": "아직 수신되지 않음",
+      "awaiting_ack": "실행 ack 대기 중",
+      "alive": "활성",
+      "stalled": "중단됨",
+      "ended": "종료됨"
+    },
+    "delivery": {
+      "none": "수락된 결과물 없음",
+      "accepted_succeeded": "수락됨 · 성공",
+      "accepted_failed": "수락됨 · 실패",
+      "late": "늦은 결과물 {count}개",
+      "lateOne": "늦음(수락되지 않음)"
+    },
+    "transcript": {
+      "title": "워커 트랜스크립트",
+      "none": "아직 트랜스크립트가 없습니다.",
+      "loading": "트랜스크립트를 불러오는 중…",
+      "error": "트랜스크립트를 불러올 수 없습니다.",
+      "ownerOnly": "트랜스크립트는 에이전트 소유자만 볼 수 있습니다."
+    },
+    "board": {
+      "empty": "아직 이벤트가 없습니다."
+    },
+    "cancel": {
+      "run": "실행 취소",
+      "worker": "워커 취소",
+      "runTitle": "이 Swarm 실행을 취소할까요?",
+      "runDescription": "완료되지 않은 모든 워커가 중지되고 자격 증명이 폐기됩니다.",
+      "workerTitle": "이 워커를 취소할까요?",
+      "workerDescription": "워커의 진행 중인 시도가 중단되고 자격 증명이 폐기됩니다.",
+      "keep": "계속 실행",
+      "confirm": "취소",
+      "runDone": "Swarm 실행이 취소되었습니다",
+      "workerDone": "워커가 취소되었습니다"
+    },
+    "time": {
+      "never": "없음",
+      "secondsAgo": "{count}초 전",
+      "minutesAgo": "{count}분 전",
+      "hoursAgo": "{count}시간 전",
+      "seconds": "{count}초",
+      "minutes": "{count}분",
+      "hoursMinutes": "{hours}시간 {minutes}분"
     }
   }
 }

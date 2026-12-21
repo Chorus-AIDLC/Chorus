@@ -22,6 +22,7 @@ import {
   updateTaskStatusAction,
 } from "@/app/(dashboard)/projects/[uuid]/tasks/[taskUuid]/actions";
 import { createCommentAction } from "@/app/(dashboard)/projects/comment-actions";
+import { cancelRun, confirmPlan, getRun, SwarmError } from "@/services/swarm-run.service";
 import {
   toApprovalScope,
   toAcceptanceScope,
@@ -114,6 +115,68 @@ export async function reopenTaskFromPending(
     if (!comment.success) return { success: true, warning: "noteFailed" };
   }
   return { success: true };
+}
+
+// ===== Swarm plan cards (add-swarm-run-single-agent §4) =====
+//
+// `expectedVersion` is the plan version the viewer saw (PendingItem.version). Confirm
+// goes through the same `confirmPlan` path as the plan-card dialog — start-time
+// re-check (operator write access, actionable target, planVersion) and the
+// idempotency key — so a stale card or a double click never starts twice.
+
+const SWARM_STALE_CODES = new Set(["stale_plan_version", "invalid_transition", "not_found"]);
+
+function swarmFailure(error: unknown): PendingActionResult {
+  if (error instanceof SwarmError) {
+    if (SWARM_STALE_CODES.has(error.swarmCode)) return STALE;
+    return { success: false, error: error.message };
+  }
+  throw error;
+}
+
+async function guardSwarmRun(runUuid: string, expectedVersion: string) {
+  const auth = await getServerAuthContext();
+  if (!auth) return { ok: false as const, result: { success: false, error: "Unauthorized" } as PendingActionResult };
+  try {
+    const run = await getRun(auth, runUuid);
+    if (run.status !== "pending_confirmation" || String(run.planVersion) !== expectedVersion) {
+      return { ok: false as const, result: STALE };
+    }
+    return { ok: true as const, auth, planVersion: run.planVersion };
+  } catch (error) {
+    return { ok: false as const, result: swarmFailure(error) };
+  }
+}
+
+export async function confirmSwarmPlanFromPending(
+  runUuid: string,
+  expectedVersion: string,
+  idempotencyKey: string,
+): Promise<PendingActionResult> {
+  const guard = await guardSwarmRun(runUuid, expectedVersion);
+  if (!guard.ok) return guard.result;
+  try {
+    // A target that stopped being actionable cancels the run and throws
+    // target_not_actionable — surfaced verbatim below.
+    await confirmPlan(guard.auth, runUuid, { planVersion: guard.planVersion, idempotencyKey });
+    return { success: true };
+  } catch (error) {
+    return swarmFailure(error);
+  }
+}
+
+export async function cancelSwarmPlanFromPending(
+  runUuid: string,
+  expectedVersion: string,
+): Promise<PendingActionResult> {
+  const guard = await guardSwarmRun(runUuid, expectedVersion);
+  if (!guard.ok) return guard.result;
+  try {
+    await cancelRun(guard.auth, runUuid, { reason: "cancelled_from_pending" });
+    return { success: true };
+  } catch (error) {
+    return swarmFailure(error);
+  }
 }
 
 // ===== Scope loaders for the confirm dialog (D7) — read-only, viewer access =====

@@ -453,7 +453,9 @@ export function DaemonChat() {
       const anchor = parseSessionAnchor(s.sessionId, s.directIdeaUuid);
       if (anchor.kind === "swarm") {
         const label = swarmSessionLabel(s);
-        return t("childSession.swarm", { worker: label?.worker ?? "?", attempt: anchor.attempt });
+        return label?.worker != null
+          ? t("childSession.swarm", { worker: label.worker, attempt: anchor.attempt })
+          : t("childSession.swarmNoIndex", { attempt: anchor.attempt });
       }
       if (anchor.kind === "task" || anchor.kind === "review") {
         const title = s.title?.trim().replace(/^(Task|Review):\s*/, "") || anchor.entityUuid.slice(0, 8);

@@ -60,6 +60,7 @@ const TYPE_LABELS: Record<PendingItemType, [singular: string, plural: string]> =
   exec_interrupted: ["interrupted execution", "interrupted executions"],
   exec_failed_turn: ["failed agent turn", "failed agent turns"],
   agent_offline: ["offline agent with work", "offline agents with work"],
+  swarm_plan_pending: ["swarm plan to confirm", "swarm plans to confirm"],
 };
 
 /** English summary stored on the row (the popup renders the localized type label). */
