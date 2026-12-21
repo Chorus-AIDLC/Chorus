@@ -414,6 +414,8 @@ export interface EndAttemptOptions {
   actor: EventActor;
   retryable?: boolean;
   data?: { exitConfirmedAt?: Date };
+  /** Extra metadata for the end event (e.g. the daemon's reported cost / tokens). */
+  payload?: Record<string, unknown>;
 }
 
 export type EndAttemptOutcome = "retrying" | "failed" | "ended" | "noop";
@@ -443,7 +445,7 @@ export async function retryOrFailInTx(
     actor: options.actor,
     workerUuid: attempt.workerUuid,
     attempt: attempt.attempt,
-    payload: { from: attempt.status, to: options.attemptStatus, reason: options.reason },
+    payload: { ...options.payload, from: attempt.status, to: options.attemptStatus, reason: options.reason },
   });
   const worker = await tx.swarmWorker.findFirstOrThrow({ where: { uuid: attempt.workerUuid, companyUuid: run.companyUuid } });
   const live = worker.status === "dispatched" || worker.status === "running";
@@ -554,6 +556,8 @@ export interface AckInput {
   credentialIsolation?: string | null;
   startHead?: string | null;
   worktree?: { branch?: string | null; path?: string | null } | null;
+  /** The worker backend CLI version (`claude --version` / `codex --version`), recorded on the attempt. */
+  cliVersion?: string | null;
 }
 
 function level<T extends string>(value: string | null | undefined, allowed: readonly T[], name: string): T | null {
@@ -591,6 +595,7 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
         deadlineAt,
         lastHeartbeatAt: now,
         startHead: input.startHead ?? null,
+        cliVersion: input.cliVersion ? input.cliVersion.slice(0, 100) : null,
         ...levels,
       },
     });
@@ -639,6 +644,17 @@ export interface ExitInput {
   exitReason: string;
   /** The daemon verified the process tree is gone (default true). Sets `exitConfirmedAt`. */
   pidGone?: boolean;
+  /** Daemon-observed metadata (reported cost / tokens), logged on the exit event. */
+  detail?: { costUsd?: number | null; usageTokens?: number | null } | null;
+}
+
+/** Only finite, non-negative numbers survive into the event payload. */
+function exitDetail(raw: ExitInput["detail"]): Record<string, number> | null {
+  if (!raw) return null;
+  const out: Record<string, number> = {};
+  if (typeof raw.costUsd === "number" && Number.isFinite(raw.costUsd) && raw.costUsd >= 0) out.costUsd = raw.costUsd;
+  if (typeof raw.usageTokens === "number" && Number.isSafeInteger(raw.usageTokens) && raw.usageTokens >= 0) out.usageTokens = raw.usageTokens;
+  return Object.keys(out).length ? out : null;
 }
 
 export type ExitOutcome = EndAttemptOutcome | "late_exit" | "exited";
@@ -654,6 +670,7 @@ export async function reportAttemptExit(auth: AuthContext, attemptUuid: string, 
   const owned = await loadOwnedAttempt(auth, attemptUuid, input.connectionUuid);
   const actor = connectionActor(owned.connection.uuid, owned.connection.host || "daemon");
   const confirmed = input.pidGone !== false;
+  const detail = exitDetail(input.detail);
   const result = await runTx(async (tx) => {
     const { run, attempt, worker } = await reloadInTx(tx, auth, owned);
     const now = new Date();
@@ -667,6 +684,7 @@ export async function reportAttemptExit(auth: AuthContext, attemptUuid: string, 
         eventType: "attempt_exited",
         actor,
         retryable: !NON_RETRYABLE_EXIT_REASONS.has(exitReason),
+        ...(detail ? { payload: detail } : {}),
       });
       return { run, worker, outcome: ended.outcome as ExitOutcome, completed: ended.completed, ended: true };
     }
@@ -683,7 +701,7 @@ export async function reportAttemptExit(auth: AuthContext, attemptUuid: string, 
       actor,
       workerUuid: attempt.workerUuid,
       attempt: attempt.attempt,
-      payload: { exitReason, attemptStatus: attempt.status, exitConfirmed: confirmed },
+      payload: { ...detail, exitReason, attemptStatus: attempt.status, exitConfirmed: confirmed },
     });
     return {
       run,

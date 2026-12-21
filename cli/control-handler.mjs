@@ -245,6 +245,27 @@ export function createControlHandler(deps) {
       // applies. Without this the exact-key lookup misses, we report a turn miss, the
       // server's FIFO resolution grabs the SIBLING wake's `running` turn, and NOTHING is
       // killed: the UI would say interrupted while the agent keeps working.
+      // A swarm worker attempt (add-swarm-run-single-agent): cancel / lost / timeout on the
+      // server. Flag it (a queued or still-admitting attempt then never spawns, and the
+      // waker reports its exit) and kill the live process tree. Never a turn report here —
+      // the waker's exit path owns the turn and the attempt exit.
+      if (entityType === "swarm_worker") {
+        const swarmKey = execKey(entityType, entityUuid, sessionId);
+        const swarmEntry = waker?.executions?.get(swarmKey);
+        if (!swarmEntry) {
+          logger.info(`[Chorus] control: no swarm attempt ${swarmKey} on this daemon; ignoring interrupt`);
+          return;
+        }
+        logger.info(`[Chorus] control: interrupting swarm attempt ${swarmKey}`);
+        waker.markInterrupting?.(entityType, entityUuid, sessionId);
+        if (swarmEntry.child) {
+          Promise.resolve(killer(swarmEntry.child, { sigintTimeoutMs, logger })).catch((err) => {
+            logger.warn(`[Chorus] control: killProcessTree rejected for ${swarmKey}: ${err}`);
+          });
+        }
+        return;
+      }
+
       const key = execKey(entityType, entityUuid, sessionId);
       let entry = waker?.executions?.get(key);
       // The entity the kill actually targets — normally the command's own, but a sibling

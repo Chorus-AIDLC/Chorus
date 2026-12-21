@@ -1,0 +1,529 @@
+// cli/swarm-worker.mjs
+// add-swarm-run-single-agent §3.7 — the daemon half of one swarm worker attempt:
+//
+//   • capability: only the claude-code and codex backends declare `swarmWorker`;
+//   • prepareSwarmAttempt: the worker's isolated env + per-attempt MCP credential, the
+//     read-only ladder and the budget ladder, as spawner-neutral launch data;
+//   • createBudgetProbe: live usage from Claude `stream_event` `message_delta` frames
+//     (`--include-partial-messages`) and Codex `thread/tokenUsage/updated`, plus the
+//     Claude native USD cap's `error_max_budget_usd` result;
+//   • createSwarmRestClient: received / ack / exit (agent key) and the worker heartbeat
+//     (the attempt's `chw_` token), each returning a structured result, never throwing;
+//   • createSwarmWorkerDispatcher: the EventRouter hook — `received` at enqueue, and an
+//     attempt that is no longer current is reported `exit` once and never spawned;
+//   • createSwarmAttemptStore + reconcileSwarmAttemptsOnStart: the local started-attempt
+//     record, so a restarted daemon kills leftovers and reports them `daemon_restart`.
+//
+// Verified CLI behaviour (Claude Code 2.1.323, codex-cli 0.169.0 — design.md §3.7):
+//   - Claude `--permission-mode plan` rejects MCP calls headless; never used.
+//   - `--restricted` + `--disallowedTools` keeps MCP, drops Bash/Edit/Write, confines reads.
+//   - `--max-budget-usd` ends with result subtype `error_max_budget_usd` (may overshoot by
+//     one model call).
+//   - assistant frames carry zero usage; `stream_event` `message_delta` carries it.
+//   - Codex `-c mcp_servers.chorus.bearer_token_env_var=…` overrides the MCP bearer source.
+
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { writeMcpConfig } from "./mcp-config.mjs";
+
+const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
+
+export const SWARM_WORKER_CAPABILITY = "swarmWorker";
+/** Backends that implement the swarm worker path (agy, kiro, pi, dsh, trae do not). */
+const SWARM_AGENT_TYPES = new Set(["claude-code", "codex"]);
+export const SWARM_HEARTBEAT_INTERVAL_MS = 30_000;
+export const SWARM_TOKEN_ENV = "CHORUS_SWARM_TOKEN";
+const MCP_TOOL_GLOB = "mcp__chorus__*";
+
+/** The connection self-report capabilities for a backend. */
+export function swarmCapabilities(agentType) {
+  return SWARM_AGENT_TYPES.has(agentType) ? [SWARM_WORKER_CAPABILITY] : [];
+}
+
+export function isSwarmBackend(agentType) {
+  return SWARM_AGENT_TYPES.has(agentType);
+}
+
+// ===== Read-only ladder =====
+
+/** Write-capable tools a readonly Claude worker never gets (also denied in subagents). */
+export const CLAUDE_READONLY_DENIED_TOOLS = ["Edit", "Write", "NotebookEdit", "EnterWorktree"];
+export const READONLY_LEVELS = ["harness_sandbox", "tool_denylist", "credential_only"];
+
+/**
+ * The Claude permission posture of a readonly worker at a ladder level. Every posture
+ * keeps `--strict-mcp-config` (only the per-attempt Chorus server) and never uses plan
+ * mode. Variadic flags come first and the list ends with a single-value flag, so neither
+ * the budget flags nor operator args can be swallowed as tool names.
+ * @param {"harness_sandbox"|"tool_denylist"|"credential_only"} level
+ */
+export function claudeReadonlyArgs(level) {
+  const asked = ["--disallowedTools", "AskUserQuestion", ...CLAUDE_READONLY_DENIED_TOOLS];
+  if (level === "harness_sandbox") {
+    // --restricted: no Bash / code-running tools / WebFetch, Read/Glob/Grep confined to cwd.
+    return ["--restricted", "--strict-mcp-config", ...asked, "--allowedTools", MCP_TOOL_GLOB, "--permission-mode", "dontAsk"];
+  }
+  if (level === "tool_denylist") {
+    // The registry allowlist the daemon's chorus mode already relies on, plus read tools.
+    return ["--strict-mcp-config", "--tools", [MCP_TOOL_GLOB, "Read", "Glob", "Grep"].join(","), ...asked, "Bash",
+      "--allowedTools", MCP_TOOL_GLOB, "--permission-mode", "dontAsk"];
+  }
+  return ["--strict-mcp-config", "--disallowedTools", "AskUserQuestion", "--allowedTools", MCP_TOOL_GLOB, "--permission-mode", "dontAsk"];
+}
+
+// ===== Budget ladder =====
+
+/** Claude per-call tokens counted against a token budget: fresh input + cache writes + output. */
+function claudeCallTokens(usage) {
+  if (!usage || typeof usage !== "object") return 0;
+  const n = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+  return n(usage.input_tokens) + n(usage.cache_creation_input_tokens) + n(usage.output_tokens);
+}
+
+/** Codex cumulative thread tokens: non-cached input + output (cached input is a subset of input). */
+function codexTotalTokens(total) {
+  if (!total || typeof total !== "object") return null;
+  const n = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+  const input = n(total.inputTokens) - Math.min(n(total.inputTokens), n(total.cachedInputTokens));
+  return input + n(total.outputTokens);
+}
+
+/**
+ * Live budget observation for one attempt. `onExceeded` fires once when the counted
+ * tokens pass `budgetTokens` (the caller kills the process tree, reason budget_exceeded).
+ * Claude: per message, `message_delta` usage replaces the message's running count (a
+ * message may carry several deltas), and completed messages accumulate.
+ * @param {{ budgetTokens?: number|null, onExceeded?: (tokens: number) => void }} opts
+ */
+export function createBudgetProbe({ budgetTokens = null, onExceeded = () => {} } = {}) {
+  let completed = 0;
+  let current = 0;
+  let codex = 0;
+  let exceeded = false;
+  let costUsd = null;
+  let nativeBudgetHit = false;
+  const total = () => completed + current + codex;
+  const check = () => {
+    if (exceeded || !budgetTokens || total() <= budgetTokens) return;
+    exceeded = true;
+    try { onExceeded(total()); } catch { /* the caller logs its own kill */ }
+  };
+  return {
+    /** One Claude stream-json frame (assistant frames carry no usage — ignored). */
+    observeClaudeFrame(obj) {
+      if (!obj || typeof obj !== "object") return;
+      if (obj.type === "stream_event") {
+        const event = obj.event;
+        if (event?.type === "message_start") {
+          completed += current;
+          current = 0;
+        } else if (event?.type === "message_delta") {
+          current = Math.max(current, claudeCallTokens(event.usage));
+          check();
+        } else if (event?.type === "message_stop") {
+          completed += current;
+          current = 0;
+        }
+        return;
+      }
+      if (obj.type === "result") {
+        if (Number.isFinite(obj.total_cost_usd)) costUsd = obj.total_cost_usd;
+        if (obj.subtype === "error_max_budget_usd") nativeBudgetHit = true;
+      }
+    },
+    /** One raw Codex App Server message. `tokenUsage.total` is the thread's cumulative count. */
+    observeCodexMessage(message) {
+      if (message?.method !== "thread/tokenUsage/updated") return;
+      const tokens = codexTotalTokens(message.params?.tokenUsage?.total);
+      if (tokens === null) return;
+      codex = Math.max(codex, tokens);
+      check();
+    },
+    get tokens() { return total(); },
+    get costUsd() { return costUsd; },
+    get nativeBudgetHit() { return nativeBudgetHit; },
+    get exceeded() { return exceeded; },
+  };
+}
+
+// ===== prepareSwarmAttempt =====
+
+export class SwarmPrepareError extends Error {
+  constructor(exitReason, message) {
+    super(message);
+    this.name = "SwarmPrepareError";
+    this.exitReason = exitReason;
+  }
+}
+
+/**
+ * Build one attempt's launch data. Spawner-neutral: the result is handed to the backend
+ * spawner as `wake({ ..., mcpConfigPath, swarm })`.
+ *
+ * @param {{
+ *   payload: object,                  operationPayload.swarm (version 1)
+ *   creds: { url: string, apiKey: string },
+ *   cwd: string,                      the connection's working directory
+ *   backend: "claude-code"|"codex",
+ *   permissionMode?: "chorus"|"yolo",
+ *   resolveReadonlyLevel?: () => Promise<string>,  Claude self-check ladder (default harness_sandbox is NEVER assumed: tool_denylist)
+ *   prepareWorktree?: (o: object) => Promise<{ cwd: string, branch?: string|null, path?: string|null, startHead?: string|null, cleanup?: () => void }>,
+ *   writeMcpConfigFn?: typeof writeMcpConfig,
+ * }} opts
+ */
+export async function prepareSwarmAttempt(opts) {
+  const { payload, creds, backend } = opts;
+  if (!payload || typeof payload.token !== "string" || !payload.token.startsWith("chw_")) {
+    throw new SwarmPrepareError("token_unavailable", "Swarm attempt carries no worker credential");
+  }
+  if (!isSwarmBackend(backend)) throw new SwarmPrepareError("unsupported_backend", `Backend ${backend} cannot run swarm workers`);
+  const token = payload.token;
+  const readonly = payload.mode === "readonly";
+  const cleanups = [];
+  const cleanup = () => {
+    for (const fn of cleanups.splice(0).reverse()) {
+      try { fn(); } catch { /* best-effort */ }
+    }
+  };
+  try {
+    let cwd = opts.cwd;
+    let worktree = null;
+    if (!readonly) {
+      if (!opts.prepareWorktree) {
+        throw new SwarmPrepareError("worktree_unavailable", "This daemon cannot prepare a writable swarm worktree");
+      }
+      worktree = await opts.prepareWorktree({ payload, cwd });
+      if (worktree?.cleanup) cleanups.push(worktree.cleanup);
+      cwd = worktree.cwd;
+    }
+
+    const env = {
+      CHORUS_URL: creds.url,
+      CHORUS_API_KEY: token,
+      [SWARM_TOKEN_ENV]: token,
+      CHORUS_SWARM_WORKER: "1",
+      CHORUS_SWARM_RUN_UUID: payload.runUuid,
+      CHORUS_SWARM_WORKER_UUID: payload.workerUuid,
+      CHORUS_SWARM_ATTEMPT: String(payload.attempt),
+      CHORUS_SWARM_ATTEMPT_UUID: payload.attemptUuid,
+      CHORUS_DAEMON_HEADLESS: "1",
+    };
+    const unsetEnv = ["CHORUS_AGENT_PROFILE"];
+    const budget = payload.budget ?? {};
+    const budgetTokens = Number.isSafeInteger(budget.workerBudgetTokens) && budget.workerBudgetTokens > 0 ? budget.workerBudgetTokens : null;
+    const budgetUsd = Number.isFinite(budget.workerBudgetUsd) && budget.workerBudgetUsd > 0 ? budget.workerBudgetUsd : null;
+
+    let readonlyEnforcement = null;
+    let budgetEnforcement = null;
+    let mcpConfigPath;
+    let claudeArgs = null;
+    const extraArgs = [];
+    let codex = null;
+
+    if (backend === "claude-code") {
+      const cfg = (opts.writeMcpConfigFn ?? writeMcpConfig)({ ...creds, apiKey: token });
+      cleanups.push(() => cfg.cleanup());
+      mcpConfigPath = cfg.path;
+      if (readonly) {
+        readonlyEnforcement = opts.resolveReadonlyLevel ? await opts.resolveReadonlyLevel() : "tool_denylist";
+        if (!READONLY_LEVELS.includes(readonlyEnforcement)) readonlyEnforcement = "tool_denylist";
+        claudeArgs = claudeReadonlyArgs(readonlyEnforcement);
+      }
+      if (budgetUsd) extraArgs.push("--max-budget-usd", String(budgetUsd));
+      if (budgetTokens) extraArgs.push("--include-partial-messages");
+      budgetEnforcement = budgetUsd ? "harness_native" : budgetTokens ? "probe" : null;
+    } else {
+      // The installed Chorus block is keyless (bearer_token_env_var = CHORUS_API_KEY), so
+      // the env above already re-points it; the override also beats a hand-edited block
+      // carrying a literal bearer.
+      codex = {
+        config: { "mcp_servers.chorus.bearer_token_env_var": SWARM_TOKEN_ENV },
+        forceReadOnly: readonly,
+      };
+      if (readonly) readonlyEnforcement = "harness_sandbox";
+      budgetEnforcement = budgetTokens ? "probe" : budgetUsd ? "advisory" : null;
+    }
+    // Full only where the worker cannot read the long-lived key from disk: readonly Claude
+    // under --restricted (no shell, reads confined to the cwd).
+    const credentialIsolation = backend === "claude-code" && readonlyEnforcement === "harness_sandbox" ? "full" : "best_effort";
+
+    return {
+      cwd,
+      env,
+      unsetEnv,
+      mcpConfigPath,
+      codexConfigOverrides: codex?.config ?? null,
+      extraArgs,
+      levels: { readonlyEnforcement, budgetEnforcement, credentialIsolation },
+      budget: { tokens: budgetTokens, usd: budgetUsd },
+      worktree: worktree ? { branch: worktree.branch ?? null, path: worktree.path ?? null } : null,
+      startHead: worktree?.startHead ?? null,
+      /** Spawner `wake({ swarm })` options. */
+      spawn: backend === "claude-code"
+        ? { env, unsetEnv, args: claudeArgs, extraArgs }
+        : { env, unsetEnv, config: codex.config, forceReadOnly: codex.forceReadOnly },
+      cleanup,
+    };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+// ===== Exit classification =====
+
+/**
+ * The exit reason reported for a finished attempt. A daemon-initiated kill wins (budget,
+ * deadline, superseded, revoked), then Claude's native USD cap, then interrupt/shutdown.
+ */
+export function classifySwarmExit({ killReason = null, nativeBudgetHit = false, interrupted = false, shuttingDown = false, childStarted = true, exitCode = null }) {
+  if (killReason) return killReason;
+  if (nativeBudgetHit) return "budget_exceeded";
+  if (interrupted) return "interrupted";
+  if (shuttingDown) return "daemon_shutdown";
+  if (!childStarted) return "spawn_failed";
+  return exitCode === 0 ? "exited" : "crashed";
+}
+
+// ===== REST =====
+
+/**
+ * Classify a received / ack report: `current` (run it), `final` (the attempt is no longer
+ * this daemon's to run — superseded, revoked, unknown — never retried), or `retryable`.
+ */
+export function classifyAttemptReport(result) {
+  if (result?.ok) return result.data?.current === true ? "current" : "final";
+  const status = result?.status ?? null;
+  if (status === null || status === 408 || status === 429 || status >= 500) return "retryable";
+  return "final";
+}
+
+/**
+ * @param {{ url: string, apiKey: string, getConnectionUuid: () => string|null, fetchImpl?: typeof fetch, logger?: any, timeoutMs?: number }} opts
+ */
+export function createSwarmRestClient(opts) {
+  const base = opts.url.replace(/\/$/, "");
+  const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  const logger = opts.logger ?? NOOP_LOGGER;
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+
+  async function post(op, path, bearer, body) {
+    let response;
+    try {
+      response = await fetchImpl(`${base}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body ?? {}),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      const cause = error?.name === "TimeoutError" ? "timeout" : error?.cause?.code ?? "network";
+      logger.warn(`[Chorus] swarm ${op} request failed (${cause})`);
+      return { ok: false, status: null, error: String(cause) };
+    }
+    let envelope = null;
+    try { envelope = await response.json(); } catch { /* non-JSON body */ }
+    if (!response.ok || envelope?.success === false) {
+      logger.warn(`[Chorus] swarm ${op} returned ${response.status}`);
+      return { ok: false, status: response.status, error: typeof envelope?.error === "string" ? envelope.error : `HTTP ${response.status}` };
+    }
+    return { ok: true, status: response.status, data: envelope?.data ?? null };
+  }
+
+  const attemptPath = (uuid, op) => `/api/daemon/swarm-attempts/${encodeURIComponent(uuid)}/${op}`;
+  const connection = (override) => override ?? opts.getConnectionUuid?.() ?? null;
+  const daemonReport = (op, attemptUuid, body, connectionUuid) => {
+    const conn = connection(connectionUuid);
+    if (!conn) return Promise.resolve({ ok: false, status: null, error: "no connectionUuid" });
+    return post(op, attemptPath(attemptUuid, op), opts.apiKey, { connectionUuid: conn, ...body });
+  };
+  return {
+    received: (attemptUuid) => daemonReport("received", attemptUuid, {}),
+    ack: (attemptUuid, body) => daemonReport("ack", attemptUuid, body),
+    exit: (attemptUuid, { exitReason, pidGone = true, detail, connectionUuid } = {}) =>
+      daemonReport("exit", attemptUuid, { exitReason, pidGone, ...(detail ? { detail } : {}) }, connectionUuid),
+    /** The worker heartbeat, sent with the attempt's own `chw_` token. */
+    heartbeat: (token) => post("heartbeat", "/api/swarm-worker/heartbeat", token, {}),
+  };
+}
+
+/** Report an attempt exit with bounded retries; resolves true when the server settled it. */
+export async function reportSwarmExit(rest, attemptUuid, report, { attempts = 4, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), logger = NOOP_LOGGER } = {}) {
+  for (let i = 0; i < attempts; i++) {
+    const result = await rest.exit(attemptUuid, report);
+    if (result?.ok) return true;
+    if (classifyAttemptReport(result) === "final") {
+      logger.warn(`[Chorus] swarm exit for attempt ${attemptUuid} refused (${result.status}); not retried`);
+      return true;
+    }
+    if (i < attempts - 1) await sleep(Math.min(8_000, 1_000 * 2 ** i));
+  }
+  logger.warn(`[Chorus] swarm exit for attempt ${attemptUuid} could not be reported; the restart reconcile will retry`);
+  return false;
+}
+
+// ===== Router hook =====
+
+/**
+ * The EventRouter's `dispatchSwarmWorker`: report `received` at enqueue, then queue the
+ * attempt under `session:<anchor>`. An attempt the server says is no longer current (lost,
+ * timed out, superseded, revoked, unknown) is final: it is reported `exit` (pidGone — no
+ * process ever existed, which unblocks a writable retry) and never spawned, and the turn is
+ * consumed so it is not re-dispatched in a loop. Only a transient failure stays retryable.
+ *
+ * @param {{ rest: ReturnType<typeof createSwarmRestClient>, enqueue: (key: string, item: object) => boolean,
+ *   markQueued?: (notification: object, key: string, attribution: object) => void, logger?: any }} deps
+ */
+export function createSwarmWorkerDispatcher(deps) {
+  const logger = deps.logger ?? NOOP_LOGGER;
+  return async function dispatchSwarmWorker(pending) {
+    const swarm = pending.swarm;
+    const received = await deps.rest.received(swarm.attemptUuid);
+    const verdict = classifyAttemptReport(received);
+    if (verdict === "retryable") return { status: "retryable", reason: "swarm_received_unconfirmed" };
+    if (verdict === "final") {
+      logger.info(`[Chorus] swarm attempt ${swarm.attemptUuid} is no longer current — not starting it`);
+      if (received?.ok) {
+        await reportSwarmExit(deps.rest, swarm.attemptUuid, { exitReason: "superseded", pidGone: true }, { logger });
+      }
+      return { status: "accepted" };
+    }
+    const notification = {
+      action: "swarm_worker",
+      trigger: "swarm_worker",
+      turnUuid: pending.turnUuid,
+      admissionUuid: randomUUID(),
+      wakeRecoveryProtocol: 1,
+      sessionId: pending.sessionId,
+      directIdeaUuid: swarm.rootIdeaUuid,
+      entityType: "swarm_worker",
+      entityUuid: swarm.workerUuid,
+      promptText: pending.promptText,
+      swarm,
+      ...(typeof pending.runtimeCwd === "string" && pending.runtimeCwd ? { runtimeCwd: pending.runtimeCwd } : {}),
+    };
+    const attribution = { key: pending.key, rootIdeaUuid: swarm.rootIdeaUuid, directIdeaUuid: swarm.rootIdeaUuid };
+    if (deps.enqueue(pending.key, { notification, attribution, isolated: true }) === false) {
+      return { status: "retryable", reason: "queue_refused" };
+    }
+    try { deps.markQueued?.(notification, pending.key, attribution); } catch { /* snapshot only */ }
+    return { status: "accepted" };
+  };
+}
+
+// ===== Started-attempt record (restart reconciliation) =====
+
+export function defaultSwarmAttemptsPath() {
+  return join(homedir(), ".chorus", "swarm-attempts.json");
+}
+
+/**
+ * Tiny synchronous JSON store of the attempts this host has started: `{ attemptUuid,
+ * agentUuid, connectionUuid, pid, command, startedAt }`. Never throws.
+ */
+export function createSwarmAttemptStore({ path = defaultSwarmAttemptsPath(), logger = NOOP_LOGGER } = {}) {
+  const read = () => {
+    try {
+      const parsed = JSON.parse(readFileSync(path, "utf8"));
+      return parsed && typeof parsed.attempts === "object" && parsed.attempts ? parsed.attempts : {};
+    } catch {
+      return {};
+    }
+  };
+  const write = (attempts) => {
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ version: 1, attempts }, null, 2), { mode: 0o600 });
+      renameSync(tmp, path);
+    } catch (error) {
+      logger.warn(`[Chorus] swarm attempt record could not be saved: ${error?.code ?? error}`);
+    }
+  };
+  return {
+    record(entry) {
+      const attempts = read();
+      attempts[entry.attemptUuid] = { ...entry };
+      write(attempts);
+    },
+    remove(attemptUuid) {
+      const attempts = read();
+      if (!(attemptUuid in attempts)) return;
+      delete attempts[attemptUuid];
+      write(attempts);
+    },
+    list(agentUuid) {
+      // Strictly this agent's records: a multi-agent daemon must never report (or drop)
+      // another agent's attempts with the wrong key.
+      return Object.values(read()).filter((e) => e && typeof e.attemptUuid === "string" && (e.agentUuid ?? null) === (agentUuid ?? null));
+    },
+  };
+}
+
+/** True when `pid` is alive and is (by its command line) the worker this record started. */
+export function defaultInspectPid(pid, command, { platform = process.platform, exec = execFileSync } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  const name = basename(String(command || "")).replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
+  try {
+    if (platform === "win32") {
+      const out = String(exec("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true, timeout: 5_000 }));
+      return out.toLowerCase().includes(`"${pid}"`) && (!name || out.toLowerCase().includes(name));
+    }
+    const out = String(exec("ps", ["-o", "pgid=", "-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 })).trim();
+    if (!out) return false;
+    const [pgid, ...args] = out.split(/\s+/);
+    // The worker was spawned detached (its own process-group leader).
+    return Number(pgid) === pid && (!name || args.join(" ").toLowerCase().includes(name));
+  } catch {
+    return false;
+  }
+}
+
+function defaultKillPid(pid, { platform = process.platform, exec = execFileSync } = {}) {
+  try {
+    if (platform === "win32") {
+      exec("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 10_000 });
+    } else {
+      process.kill(-pid, "SIGKILL");
+    }
+  } catch { /* already gone */ }
+}
+
+function defaultIsAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+/**
+ * On daemon start: every attempt this agent recorded as started is killed if its process is
+ * still alive (and verifiably the worker), then reported `exit` with reason daemon_restart, so
+ * the server retries it as a new attempt instead of waiting for the heartbeat grace.
+ */
+export async function reconcileSwarmAttemptsOnStart({ store, agentUuid, rest, logger = NOOP_LOGGER,
+  inspectPid = defaultInspectPid, killPid = defaultKillPid, isAlive = defaultIsAlive,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), killWaitMs = 5_000, reportOptions = {} }) {
+  const entries = store.list(agentUuid);
+  const outcomes = [];
+  for (const entry of entries) {
+    let pidGone = true;
+    if (isAlive(entry.pid) && inspectPid(entry.pid, entry.command)) {
+      logger.warn(`[Chorus] swarm attempt ${entry.attemptUuid} outlived the previous daemon (pid ${entry.pid}) — killing it`);
+      killPid(entry.pid);
+      const deadline = Date.now() + killWaitMs;
+      while (isAlive(entry.pid) && Date.now() < deadline) await sleep(100);
+      pidGone = !isAlive(entry.pid);
+    }
+    const settled = await reportSwarmExit(rest, entry.attemptUuid,
+      { exitReason: "daemon_restart", pidGone, connectionUuid: entry.connectionUuid }, { logger, ...reportOptions });
+    if (settled && pidGone) store.remove(entry.attemptUuid);
+    outcomes.push({ attemptUuid: entry.attemptUuid, pidGone, settled });
+  }
+  return outcomes;
+}

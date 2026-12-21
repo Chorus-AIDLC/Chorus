@@ -5,6 +5,10 @@
 
 set -euo pipefail
 
+# Swarm worker children (CHORUS_SWARM_WORKER=1) carry only a scoped chw_ attempt
+# credential and must not run session/plugin automation: no-op.
+if [ "${CHORUS_SWARM_WORKER:-}" = "1" ]; then exit 0; fi
+
 # Check userConfig toggle — default enabled
 if [ "${CLAUDE_PLUGIN_OPTION_ENABLEPROPOSALREVIEWER:-true}" != "true" ]; then
   exit 0

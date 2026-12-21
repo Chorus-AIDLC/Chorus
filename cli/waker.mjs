@@ -29,6 +29,10 @@ import { backendSessionKey } from "./backend-session-identity.mjs";
 import { killProcessTree, DEFAULT_SIGINT_TIMEOUT_MS } from "./process-killer.mjs";
 import { createWakeError } from "./wake-error.mjs";
 import { executionKey, parseScopedAnchor } from "./session-anchor.mjs";
+import {
+  SWARM_HEARTBEAT_INTERVAL_MS, SwarmPrepareError, classifyAttemptReport, classifySwarmExit,
+  createBudgetProbe, prepareSwarmAttempt, reportSwarmExit,
+} from "./swarm-worker.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 
@@ -133,6 +137,13 @@ export class Waker {
     // escalation; tests inject a spy). Kill logic itself stays in process-killer.mjs.
     this.killer = opts.killer ?? killProcessTree;
     this.sigintTimeoutMs = opts.sigintTimeoutMs ?? DEFAULT_SIGINT_TIMEOUT_MS;
+    // Swarm worker execution (add-swarm-run-single-agent §3.7). Absent → this Waker cannot
+    // run swarm attempts (the router then never hands it one).
+    /** @type {null|{ rest: ReturnType<typeof import("./swarm-worker.mjs").createSwarmRestClient>, backend: string,
+     *   store?: ReturnType<typeof import("./swarm-worker.mjs").createSwarmAttemptStore>, agentUuid?: string|null,
+     *   permissionMode?: string, resolveReadonlyLevel?: () => Promise<string>, getCliVersion?: () => Promise<string|null>,
+     *   prepareWorktree?: Function, heartbeatIntervalMs?: number, command?: string|null, sleep?: (ms:number)=>Promise<void> }} */
+    this.swarm = opts.swarm ?? null;
 
     // Per-resource execution registry — the source of truth for the execution
     // snapshot uploaded to the server. Keyed by `${entityType}:${entityUuid}`
@@ -280,7 +291,9 @@ export class Waker {
    * @returns {Array<{ entityType: string, entityUuid: string, sessionId: string, rootIdeaUuid: string|null, directIdeaUuid: string|null, status: "running"|"queued", startedAt: string|null }>}
    */
   buildExecutionSnapshot() {
-    return [...this.executions.values()].map((e) => ({
+    // Swarm attempts are tracked here (so interrupt control reaches them) but reported
+    // through their own SwarmAttempt state, never as a DaemonExecution row.
+    return [...this.executions.values()].filter((e) => e.entityType !== "swarm_worker").map((e) => ({
       entityType: e.entityType,
       entityUuid: e.entityUuid,
       sessionId: e.sessionId ?? "",
@@ -400,6 +413,9 @@ export class Waker {
    */
   async wakeBatch(notifications, key, attribution) {
     if (this.admissionController.signal.aborted) return;
+    if (parseScopedAnchor(notifications?.[0]?.sessionId)?.kind === "swarm") {
+      return this.#wakeSwarm(notifications[0], key);
+    }
     const wakeAdmissionController = new AbortController();
     const admissionSignal = AbortSignal.any([this.admissionController.signal, wakeAdmissionController.signal]);
     let cfg;
@@ -964,6 +980,227 @@ export class Waker {
         // best-effort
       }
       if (rejectedAdmission) this.onAdmissionRejected(rejectedAdmission);
+    }
+  }
+
+  /**
+   * Run ONE swarm worker attempt (add-swarm-run-single-agent §3.7). Never throws.
+   * received was already posted at enqueue (createSwarmWorkerDispatcher). Here:
+   * prepare → exact turn admission → spawn → `ack` at the real process start →
+   * heartbeat every 30 s with the attempt's chw_ token → `exit` on termination → cleanup.
+   *
+   * Lifecycle invariants:
+   *  - an attempt the server no longer treats as current (ack `current:false`, heartbeat
+   *    401 / `accepted:false`) is killed and reported `exit` once — never retried;
+   *  - the deadline (`timeoutSec` from start) always kills; a token budget overrun kills
+   *    (budget_exceeded); Claude's native USD cap maps to budget_exceeded;
+   *  - the started attempt is recorded locally until its exit is reported, so a restarted
+   *    daemon kills leftovers and reports them `daemon_restart`.
+   * @param {any} n  The queued swarm notification (createSwarmWorkerDispatcher).
+   * @param {string} key  `session:swarm:<workerUuid>:<attempt>`.
+   */
+  async #wakeSwarm(n, key) {
+    const swarm = n?.swarm;
+    const deps = this.swarm;
+    const sessionId = n?.sessionId;
+    if (!deps || !swarm || !sessionId) {
+      this.logger.warn(`[Chorus] swarm attempt on ${key} cannot run on this waker — skipped`);
+      return;
+    }
+    const attemptUuid = swarm.attemptUuid;
+    const execKey = this.#execKey("swarm_worker", swarm.workerUuid, sessionId);
+    const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    const label = `swarm worker ${swarm.workerIndex} attempt ${swarm.attempt}`;
+    const startMs = Date.now();
+    let prepared = null;
+    let child = null;
+    let childStarted = false;
+    let killReason = null;
+    let heartbeat = null;
+    let deadline = null;
+    let recorded = false;
+    let turnUuid = null;
+    const timers = () => {
+      if (heartbeat) clearInterval(heartbeat);
+      if (deadline) clearTimeout(deadline);
+      heartbeat = deadline = null;
+    };
+    const kill = (reason) => {
+      killReason ??= reason;
+      if (!child) return;
+      try {
+        Promise.resolve(this.killer(child, { sigintTimeoutMs: this.sigintTimeoutMs, logger: this.logger }))
+          .catch((err) => this.logger.warn(`[Chorus] ${label}: kill failed: ${err}`));
+      } catch (err) {
+        this.logger.warn(`[Chorus] ${label}: kill failed: ${err}`);
+      }
+    };
+    const finish = async (exitReason, detail = null) => {
+      const settled = await reportSwarmExit(deps.rest, attemptUuid,
+        { exitReason, pidGone: true, ...(detail ? { detail } : {}) }, { logger: this.logger, sleep });
+      if (settled && recorded) deps.store?.remove(attemptUuid);
+    };
+
+    this.executions.set(execKey, {
+      entityType: "swarm_worker", entityUuid: swarm.workerUuid, sessionId,
+      rootIdeaUuid: swarm.rootIdeaUuid ?? null, directIdeaUuid: swarm.rootIdeaUuid ?? null,
+      status: "running", startedAt: new Date().toISOString(), child: null, swarmAttemptUuid: attemptUuid,
+    });
+    try {
+      if (this.interrupting.has(execKey) || this.shuttingDown) {
+        await finish(this.interrupting.has(execKey) ? "interrupted" : "daemon_shutdown");
+        return;
+      }
+      this.logger.info(`[Chorus] ▶ ${label} (${swarm.mode}) → run ${swarm.runUuid}`);
+      let cwd = this.resolveCwd();
+      if (typeof n.runtimeCwd === "string" && n.runtimeCwd) {
+        try {
+          const validation = this.validateRuntimeCwd ? await this.validateRuntimeCwd(n.runtimeCwd) : null;
+          if (!validation?.normalizedPath) throw new Error("no normalized path");
+          cwd = validation.normalizedPath;
+        } catch (err) {
+          this.logger.warn(`[Chorus] ${label}: run cwd cannot be used here (${err?.message ?? err})`);
+          await finish("invalid_cwd");
+          return;
+        }
+      }
+      try {
+        prepared = await prepareSwarmAttempt({
+          payload: swarm, creds: this.creds, cwd, backend: deps.backend,
+          permissionMode: deps.permissionMode, resolveReadonlyLevel: deps.resolveReadonlyLevel,
+          prepareWorktree: deps.prepareWorktree, writeMcpConfigFn: this.writeMcpConfigFn,
+        });
+      } catch (err) {
+        const reason = err instanceof SwarmPrepareError ? err.exitReason : "prepare_failed";
+        this.logger.warn(`[Chorus] ${label}: not started (${reason})`);
+        await finish(reason);
+        return;
+      }
+      const cliVersion = deps.getCliVersion ? await Promise.resolve(deps.getCliVersion()).catch(() => null) : null;
+
+      // Exact turn admission (pending → running) BEFORE any spawn: a turn that is no
+      // longer pending (already run, or retired) is never started twice.
+      const admission = {
+        ...(this.getConnectionUuid ? { connectionUuid: this.getConnectionUuid() } : {}),
+        sessionId, status: "running", turnUuid: n.turnUuid, turnUuids: [n.turnUuid],
+        admissionUuid: n.admissionUuid ?? randomUUID(), wakeRecoveryProtocol: 1,
+        deliveryAdmissions: { [n.turnUuid]: n.admissionUuid },
+      };
+      const cancel = new AbortController();
+      const entry = this.executions.get(execKey);
+      if (entry) entry.cancelAdmission = () => cancel.abort("user");
+      const admitSignal = AbortSignal.any([this.admissionController.signal, cancel.signal]);
+      turnUuid = await this.#admitExact(admission, admitSignal, () => {});
+      if (!turnUuid) {
+        await finish(this.interrupting.has(execKey) ? "interrupted" : this.shuttingDown ? "daemon_shutdown" : "superseded");
+        return;
+      }
+
+      const probe = createBudgetProbe({
+        budgetTokens: prepared.budget.tokens,
+        onExceeded: (tokens) => {
+          this.logger.warn(`[Chorus] ${label}: token budget exceeded (${tokens} > ${prepared.budget.tokens}) — killing`);
+          kill("budget_exceeded");
+        },
+      });
+      const transcriptIdentity = { turnUuid };
+      await this.hooks?.onSessionStart?.({ rootIdeaKey: key, sessionId, isNew: true, ...transcriptIdentity });
+      const backendKey = backendSessionKey(sessionId, this.creds?.agentUuid);
+      const isNew = backendKey ? this.isNewSessionFn(backendKey, prepared.cwd) : true;
+
+      const onChild = (spawned) => {
+        child = spawned;
+        childStarted = true;
+        const running = this.executions.get(execKey);
+        if (running) running.child = spawned;
+        if (deps.store && Number.isSafeInteger(spawned?.pid)) {
+          deps.store.record({
+            attemptUuid, agentUuid: this.creds?.agentUuid ?? null,
+            connectionUuid: this.getConnectionUuid?.() ?? null, pid: spawned.pid,
+            command: deps.command ?? null, startedAt: new Date().toISOString(),
+          });
+          recorded = true;
+        }
+        if (killReason || this.interrupting.has(execKey) || this.shuttingDown) {
+          kill(killReason ?? (this.interrupting.has(execKey) ? "interrupted" : "daemon_shutdown"));
+          return;
+        }
+        // The deadline always kills (the server's own deadline is ackAt + timeoutSec).
+        deadline = setTimeout(() => {
+          this.logger.warn(`[Chorus] ${label}: deadline (${swarm.timeoutSec}s) reached — killing`);
+          kill("deadline_exceeded");
+        }, Math.max(1, swarm.timeoutSec) * 1000);
+        deadline.unref?.();
+        // ack = the process really started; it reports the enforcement levels.
+        Promise.resolve(deps.rest.ack(attemptUuid, {
+          ...prepared.levels, ...(cliVersion ? { cliVersion } : {}),
+          ...(prepared.startHead ? { startHead: prepared.startHead } : {}),
+          ...(prepared.worktree ? { worktree: prepared.worktree } : {}),
+        })).then((result) => {
+          if (classifyAttemptReport(result) === "final") {
+            this.logger.warn(`[Chorus] ${label}: the server no longer treats this attempt as current — stopping it`);
+            kill("superseded");
+          }
+        }, () => {});
+        heartbeat = setInterval(() => {
+          Promise.resolve(deps.rest.heartbeat(swarm.token)).then((result) => {
+            if (result?.ok && result.data?.accepted === false) kill("superseded");
+            else if (!result?.ok && (result?.status === 401 || result?.status === 403)) kill("token_revoked");
+          }, () => {});
+        }, deps.heartbeatIntervalMs ?? SWARM_HEARTBEAT_INTERVAL_MS);
+        heartbeat.unref?.();
+      };
+      const onMessage = (message) => {
+        probe.observeClaudeFrame(message);
+        if (message?.type === "stream_event") return; // probe-only frames, never transcript
+        this.hooks?.onTranscriptMessage?.({ rootIdeaKey: key, sessionId, message, ...transcriptIdentity })
+          ?.catch?.(() => {});
+      };
+      let result = null;
+      try {
+        result = await this.spawner.wake({
+          prompt: n.promptText ?? "", sessionId, isNew, cwd: prepared.cwd,
+          mcpConfigPath: prepared.mcpConfigPath, onChild, onMessage,
+          swarm: { ...prepared.spawn, onProtocolMessage: (m) => probe.observeCodexMessage(m) },
+        });
+      } catch (err) {
+        this.logger.warn(`[Chorus] ${label}: spawn failed: ${err}`);
+      }
+      timers();
+      const interrupted = this.interrupting.has(execKey);
+      const exitReason = classifySwarmExit({
+        killReason, nativeBudgetHit: probe.nativeBudgetHit, interrupted,
+        shuttingDown: this.shuttingDown, childStarted, exitCode: result?.exitCode ?? null,
+      });
+      let flush = {};
+      try {
+        flush = await this.hooks?.onSessionEnd?.({ sessionId, ...transcriptIdentity }) ?? {};
+      } catch (err) {
+        this.logger.warn(`[Chorus] ${label}: transcript flush failed: ${err}`);
+      }
+      const clean = exitReason === "exited";
+      await this.#advanceTurn({
+        sessionId, status: clean ? "ended" : "interrupted", entity: null,
+        interruptedReason: interrupted ? "user" : this.shuttingDown ? "shutdown" : "crash",
+        transcriptRelayError: flush.relayError ?? null, usage: flush.usage ?? null,
+        backendSessionId: result?.backendSessionId ?? null, turnUuid, admission,
+        wakeError: clean ? null : result?.wakeError ?? null, rateLimits: flush.rateLimits ?? null,
+      });
+      const detail = {
+        ...(probe.costUsd !== null ? { costUsd: probe.costUsd } : {}),
+        ...(probe.tokens > 0 ? { usageTokens: probe.tokens } : {}),
+      };
+      await finish(exitReason, Object.keys(detail).length ? detail : null);
+      this.logger.info(`[Chorus] ${clean ? "✓" : "!"} ${label} done (${exitReason}, exit=${result?.exitCode ?? "?"}, ${Date.now() - startMs}ms)`);
+    } catch (err) {
+      timers();
+      this.logger.warn(`[Chorus] ${label} failed: ${err}`);
+      await finish(killReason ?? "crashed");
+    } finally {
+      timers();
+      try { prepared?.cleanup(); } catch { /* best-effort */ }
+      this.interrupting.delete(execKey);
+      if (this.executions.delete(execKey)) this.#emitExecutionChange();
     }
   }
 

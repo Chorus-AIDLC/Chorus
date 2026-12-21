@@ -1,5 +1,5 @@
 // src/app/api/daemon/swarm-attempts/[uuid]/exit/route.ts
-// add-swarm-run-single-agent §3.5 — POST { connectionUuid, exitReason, pidGone? } : the
+// add-swarm-run-single-agent §3.5 — POST { connectionUuid, exitReason, pidGone?, detail? } : the
 // attempt's process exited (`pidGone: true`, the default, sets exitConfirmedAt). A live
 // attempt that exits without delivering is retried or failed; a superseded one is logged
 // as `late_exit`.
@@ -20,5 +20,8 @@ export const POST = withErrorHandler<{ uuid: string }>(async (request: NextReque
     connectionUuid: requireString(body, "connectionUuid"),
     exitReason: requireString(body, "exitReason"),
     pidGone: body.pidGone !== false,
+    detail: body.detail && typeof body.detail === "object" && !Array.isArray(body.detail)
+      ? body.detail as { costUsd?: number | null; usageTokens?: number | null }
+      : null,
   }));
 });

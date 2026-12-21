@@ -329,10 +329,11 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await expect(ack(attempt.uuid, { readonlyEnforcement: "bogus" })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
 
       const before = Date.now();
-      const acked = await ack(attempt.uuid, { startHead: "abc1234", worktree: { branch: "b", path: "/wt" } });
+      const acked = await ack(attempt.uuid, { startHead: "abc1234", worktree: { branch: "b", path: "/wt" }, cliVersion: "2.1.323" });
       expect(acked.current).toBe(true);
       const row = await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: attempt.uuid } });
-      expect(row).toMatchObject({ status: "running", readonlyEnforcement: "harness_sandbox", budgetEnforcement: "advisory", credentialIsolation: "full", startHead: "abc1234" });
+      expect(row).toMatchObject({ status: "running", readonlyEnforcement: "harness_sandbox", budgetEnforcement: "advisory", credentialIsolation: "full", startHead: "abc1234", cliVersion: "2.1.323" });
+      expect(acked.attempt.cliVersion).toBe("2.1.323");
       expect(row.deadlineAt!.getTime() - row.ackAt!.getTime()).toBe(PLAN.workerTimeoutSec * 1000);
       expect(row.ackAt!.getTime()).toBeGreaterThanOrEqual(before);
       const credential = await db.swarmWorkerCredential.findFirstOrThrow({ where: { workerUuid: attempt.workerUuid, attempt: 1 } });
@@ -365,7 +366,11 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       // Second worker exits over budget: no retry.
       const b1 = await attemptOf(run.uuid, 2);
       await ack(b1.uuid);
-      expect((await dsp.reportAttemptExit(agent(), b1.uuid, { connectionUuid, exitReason: "budget_exceeded" })).outcome).toBe("failed");
+      expect((await dsp.reportAttemptExit(agent(), b1.uuid, { connectionUuid, exitReason: "budget_exceeded", detail: { costUsd: 0.0058, usageTokens: -1 } })).outcome).toBe("failed");
+      // The daemon-reported cost is logged on the end event; invalid numbers are dropped.
+      const budgetEnd = (await events(run.uuid)).find((e) => e.type === "attempt_exited" && e.workerUuid === b1.workerUuid);
+      expect(budgetEnd?.payload).toMatchObject({ costUsd: 0.0058, reason: "budget_exceeded" });
+      expect(budgetEnd?.payload).not.toHaveProperty("usageTokens");
       expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: b1.workerUuid } })).toMatchObject({ status: "failed", failureReason: "budget_exceeded" });
       // A delivered attempt's exit is a plain attempt_exited.
       await ack(a2.uuid);

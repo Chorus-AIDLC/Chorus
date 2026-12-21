@@ -1333,6 +1333,7 @@ export function toAttemptDTO(attempt: AttemptRow): SwarmAttemptDTO {
     readonlyEnforcement: attempt.readonlyEnforcement,
     budgetEnforcement: attempt.budgetEnforcement,
     credentialIsolation: attempt.credentialIsolation,
+    cliVersion: attempt.cliVersion ?? null,
     failureReason: attempt.failureReason,
     createdAt: attempt.createdAt.toISOString(),
   };

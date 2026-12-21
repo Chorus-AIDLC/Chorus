@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { CODEX_FAMILY, CHORUS_MCP_APPROVAL_CONFIG, resolveFamilyPath } from "./codex-family.mjs";
 import { CodexAppServerClient, CodexAppServerError, isHistoryUnavailableError, isThreadWriterConflictError } from "./codex-app-server-client.mjs";
 import { CodexAppServerEvents } from "./codex-app-server-events.mjs";
+import { applySwarmEnv } from "./claude-spawner.mjs";
 import { createCodexRateLimitTracker } from "./plan-limit-adapters.mjs";
 import { registerProcessStopHook } from "./process-stop-hooks.mjs";
 import { killProcessTree } from "./process-killer.mjs";
@@ -168,7 +169,7 @@ export class CodexSpawner {
   }
 
   /** One real stdio child and one authoritative turn per wake. */
-  async wake({ prompt, sessionId, cwd = process.cwd(), onMessage, onChild }) {
+  async wake({ prompt, sessionId, cwd = process.cwd(), onMessage, onChild, swarm = null }) {
     const diagnostics = createWakeErrorCollector({ source: this.wakeErrorSource, env: this.env, creds: this.creds });
     const name = this.profile.displayName;
     const appServer = `${name} App Server`;
@@ -248,11 +249,13 @@ export class CodexSpawner {
       };
       const codexPath = this.codexPath ?? this.resolveCodexPathFn({ env: this.env, platform: this.platform });
       if (!codexPath) throw fault("EXECUTABLE_MISSING");
-      const fullAccess = this.permissionMode === "yolo";
+      // add-swarm-run-single-agent: a readonly swarm worker is forced to the read-only
+      // sandbox even when the daemon runs in yolo mode.
+      const fullAccess = this.permissionMode === "yolo" && !swarm?.forceReadOnly;
       // Yolo probes once (diagnostic only). Chorus posture re-probes every wake,
       // because the result decides whether the Chorus MCP server is pre-approved.
       let chorusMcpConfigured = false;
-      if (!fullAccess || !this.mcpConfigChecked) {
+      if (!fullAccess || !this.mcpConfigChecked || swarm) {
         chorusMcpConfigured = this.hasChorusMcpServerFn({ env: this.env, platform: this.platform }) === true;
         if (!this.mcpConfigChecked) {
           this.mcpConfigChecked = true;
@@ -276,6 +279,8 @@ export class CodexSpawner {
         if (this.creds.agentUuid || this.creds.agentName)
           childEnv.CHORUS_AGENT_PROFILE = this.creds.agentUuid || this.creds.agentName;
       }
+      // A swarm worker gets only its chw_ attempt credential (and no agent profile).
+      if (swarm) applySwarmEnv(childEnv, swarm);
       try {
         child = this.spawnImpl(command, argv, {
           cwd, stdio: ["pipe", "pipe", "pipe"], env: childEnv,
@@ -315,6 +320,9 @@ export class CodexSpawner {
             && (!activeSetup.observedId || id === activeSetup.observedId)) captureThread(id);
         }
         rateLimits.accept(message);
+        if (swarm?.onProtocolMessage) {
+          try { swarm.onProtocolMessage(message); } catch { log("warn", `[Chorus] ${name} swarm probe callback failed`); }
+        }
         adapter?.accept(message);
       });
       unregister = registerProcessStopHook(child, ({ deadline, protocolDeadline = deadline, reason, beforeClose }) => {
@@ -360,6 +368,9 @@ export class CodexSpawner {
       // user's config). Other MCP servers, shell and file approvals stay refused,
       // and the sandbox stays read-only. Yolo posture is unchanged.
       if (!fullAccess && chorusMcpConfigured) setup.config = { ...CHORUS_MCP_APPROVAL_CONFIG };
+      // Per-thread overrides (same dotted-key mechanism): the swarm worker's MCP bearer
+      // source becomes CHORUS_SWARM_TOKEN, so even a hand-edited literal bearer is unused.
+      if (swarm?.config && chorusMcpConfigured) setup.config = { ...setup.config, ...swarm.config };
       let fallback = false;
       if (threadId) {
         // TRAE CLI 0.209.1 rejects excludeTurns without experimentalApi (see profile).

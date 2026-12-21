@@ -258,6 +258,7 @@ export interface SwarmAttemptDTO {
   readonlyEnforcement: string | null;
   budgetEnforcement: string | null;
   credentialIsolation: string | null;
+  cliVersion: string | null;
   failureReason: string | null;
   createdAt: string;
 }

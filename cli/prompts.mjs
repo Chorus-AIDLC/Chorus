@@ -161,7 +161,7 @@ export const HEADLESS_PREAMBLE = [
 
 function scopeHeader(sessionId) {
   const scope = parseScopedAnchor(sessionId);
-  if (!scope) return "";
+  if (!scope || scope.kind === "swarm") return ""; // a swarm worker's prompt is its own template
   if (scope.kind === "task") {
     return `This wake runs in a task-scoped session for task ${scope.entityUuid}; ` +
       "it has no memory of the Idea session — read the task, its proposal and the Idea first. " +

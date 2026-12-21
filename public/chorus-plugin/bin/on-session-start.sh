@@ -8,6 +8,10 @@
 
 set -euo pipefail
 
+# Swarm worker children (CHORUS_SWARM_WORKER=1) carry only a scoped chw_ attempt
+# credential and must not run session/plugin automation: no-op.
+if [ "${CHORUS_SWARM_WORKER:-}" = "1" ]; then exit 0; fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 API="${SCRIPT_DIR}/chorus-api.sh"
 

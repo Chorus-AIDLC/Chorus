@@ -1237,6 +1237,7 @@ model SwarmAttempt {
   readonlyEnforcement String? // harness_sandbox | tool_denylist | credential_only
   budgetEnforcement   String? // harness_native | probe | advisory
   credentialIsolation String? // full | best_effort
+  cliVersion          String? // worker backend CLI version reported at ack
   failureReason       String?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt

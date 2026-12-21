@@ -1,0 +1,39 @@
+{
+  "_source": "Shapes captured from Claude Code 2.1.323 headless stream-json with --include-partial-messages (design.md §3.7). Assistant frames carry zero usage; message_delta carries the per-call usage.",
+  "assistantZeroUsage": {
+    "type": "assistant",
+    "message": { "role": "assistant", "content": [{ "type": "text", "text": "hi" }],
+      "usage": { "input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0 } },
+    "session_id": "s"
+  },
+  "messageStart": {
+    "type": "stream_event",
+    "event": { "type": "message_start", "message": { "usage": { "input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0 } } },
+    "session_id": "s"
+  },
+  "messageDelta": {
+    "type": "stream_event",
+    "event": { "type": "message_delta", "delta": { "stop_reason": "end_turn" },
+      "usage": { "input_tokens": 10, "output_tokens": 52, "cache_creation_input_tokens": 14360, "cache_read_input_tokens": 0 } },
+    "session_id": "s"
+  },
+  "messageStop": { "type": "stream_event", "event": { "type": "message_stop" }, "session_id": "s" },
+  "maxBudgetResult": {
+    "type": "result",
+    "subtype": "error_max_budget_usd",
+    "is_error": true,
+    "errors": ["Reached maximum budget ($0.004)"],
+    "total_cost_usd": 0.0058,
+    "usage": { "input_tokens": 10, "cache_creation_input_tokens": 14360, "cache_read_input_tokens": 0, "output_tokens": 52 },
+    "session_id": "s"
+  },
+  "successResult": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "result": "done",
+    "total_cost_usd": 0.01822,
+    "usage": { "input_tokens": 10, "cache_creation_input_tokens": 14360, "cache_read_input_tokens": 0, "output_tokens": 52 },
+    "session_id": "s"
+  }
+}
