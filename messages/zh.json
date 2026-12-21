@@ -2895,6 +2895,52 @@
       "seconds": "{count} 秒",
       "minutes": "{count} 分钟",
       "hoursMinutes": "{hours} 小时 {minutes} 分"
+    },
+    "codes": {
+      "reason": {
+        "budget_exhausted": "预算已用完",
+        "budget_exceeded": "超出预算",
+        "attempts_exhausted": "重试次数已用完",
+        "no_capable_daemon_timeout": "在时限内没有可用的 daemon 上线",
+        "run_cancelled": "run 已取消",
+        "worker_cancelled": "worker 已取消",
+        "cancelled_from_pending": "确认前已取消",
+        "target_not_actionable": "目标已不可操作",
+        "deadline_exceeded": "已过截止时间",
+        "heartbeat_stalled": "心跳中断",
+        "not_received": "daemon 未收到",
+        "connection_unreachable": "daemon 连接已断开",
+        "daemon_restart": "daemon 已重启",
+        "superseded": "已被新的 attempt 取代",
+        "worktree_busy": "worktree 正被占用",
+        "not_a_git_repo": "工作目录不是 git 仓库",
+        "worktree_conflict": "worktree 与已有目录冲突",
+        "base_sha_unavailable": "基线提交不可用",
+        "sha_not_verified": "交付的提交无法校验",
+        "user": "被用户停止",
+        "crash": "进程崩溃"
+      },
+      "worktree": {
+        "active": "使用中",
+        "merged": "已合并",
+        "retained": "已保留",
+        "removed": "已清理"
+      },
+      "readonly": {
+        "harness_sandbox": "harness 沙箱",
+        "tool_denylist": "工具黑名单",
+        "credential_only": "仅凭据限制"
+      },
+      "budget": {
+        "harness_native": "原生上限",
+        "probe": "用量探针",
+        "advisory": "仅预警"
+      },
+      "isolation": {
+        "full": "完全隔离",
+        "best_effort": "尽力隔离"
+      },
+      "unknown": "代码 {code}"
     }
   }
 }

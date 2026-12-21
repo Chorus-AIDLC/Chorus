@@ -341,6 +341,24 @@ describe("SwarmRunModal", () => {
     expect(screen.queryByTestId("transcript-view")).toBeNull();
   });
 
+  it("translates server enum codes (reasons, enforcement levels) and wraps unknown codes", async () => {
+    setup({ run: { status: "cancelled", cancelReason: "cancelled_from_pending" } });
+    await screen.findByTestId("swarm-run-status");
+    expect(screen.getByText(new RegExp(en.swarm.codes.reason.cancelled_from_pending))).toBeTruthy();
+    expect(screen.queryByText(/cancelled_from_pending/)).toBeNull();
+    fireEvent.mouseDown(screen.getByTestId("swarm-tab-workers"));
+    fireEvent.click(screen.getByTestId("swarm-tab-workers"));
+    expect(await screen.findByText(en.swarm.codes.readonly.harness_sandbox)).toBeTruthy();
+    expect(screen.getByText(en.swarm.codes.budget.probe)).toBeTruthy();
+    expect(screen.getByText(en.swarm.codes.isolation.full)).toBeTruthy();
+  });
+
+  it("wraps an unknown reason code in a translated label", async () => {
+    setup({ run: { status: "cancelled", cancelReason: "brand_new_code" } });
+    await screen.findByTestId("swarm-run-status");
+    expect(screen.getByText(new RegExp(en.swarm.codes.unknown.replace("{code}", "brand_new_code")))).toBeTruthy();
+  });
+
   it("renders TranscriptView when the owner-scoped session read succeeds", async () => {
     setup({ transcriptStatus: 200 });
     await screen.findByTestId("swarm-run-status");

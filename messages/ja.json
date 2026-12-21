@@ -2895,6 +2895,52 @@
       "seconds": "{count} 秒",
       "minutes": "{count} 分",
       "hoursMinutes": "{hours} 時間 {minutes} 分"
+    },
+    "codes": {
+      "reason": {
+        "budget_exhausted": "予算を使い切りました",
+        "budget_exceeded": "予算を超過しました",
+        "attempts_exhausted": "試行回数を使い切りました",
+        "no_capable_daemon_timeout": "時間内に利用可能な daemon がオンラインになりませんでした",
+        "run_cancelled": "run がキャンセルされました",
+        "worker_cancelled": "worker がキャンセルされました",
+        "cancelled_from_pending": "確認前にキャンセルされました",
+        "target_not_actionable": "対象はもう操作できません",
+        "deadline_exceeded": "期限を過ぎました",
+        "heartbeat_stalled": "ハートビートが途絶えました",
+        "not_received": "daemon が受信しませんでした",
+        "connection_unreachable": "daemon との接続が切れました",
+        "daemon_restart": "daemon が再起動しました",
+        "superseded": "新しい attempt に置き換えられました",
+        "worktree_busy": "worktree が使用中です",
+        "not_a_git_repo": "作業ディレクトリが git リポジトリではありません",
+        "worktree_conflict": "worktree が既存のものと競合しています",
+        "base_sha_unavailable": "ベースコミットが利用できません",
+        "sha_not_verified": "納品されたコミットを検証できませんでした",
+        "user": "ユーザーが停止しました",
+        "crash": "プロセスがクラッシュしました"
+      },
+      "worktree": {
+        "active": "使用中",
+        "merged": "マージ済み",
+        "retained": "保持",
+        "removed": "削除済み"
+      },
+      "readonly": {
+        "harness_sandbox": "ハーネスのサンドボックス",
+        "tool_denylist": "ツール拒否リスト",
+        "credential_only": "認証情報のみ"
+      },
+      "budget": {
+        "harness_native": "ネイティブ上限",
+        "probe": "使用量プローブ",
+        "advisory": "警告のみ"
+      },
+      "isolation": {
+        "full": "完全",
+        "best_effort": "ベストエフォート"
+      },
+      "unknown": "コード {code}"
     }
   }
 }

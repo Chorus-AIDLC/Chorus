@@ -2895,6 +2895,52 @@
       "seconds": "{count}초",
       "minutes": "{count}분",
       "hoursMinutes": "{hours}시간 {minutes}분"
+    },
+    "codes": {
+      "reason": {
+        "budget_exhausted": "예산을 모두 사용했습니다",
+        "budget_exceeded": "예산을 초과했습니다",
+        "attempts_exhausted": "시도 횟수를 모두 사용했습니다",
+        "no_capable_daemon_timeout": "제한 시간 안에 사용 가능한 daemon이 온라인되지 않았습니다",
+        "run_cancelled": "run이 취소되었습니다",
+        "worker_cancelled": "worker가 취소되었습니다",
+        "cancelled_from_pending": "확인 전에 취소되었습니다",
+        "target_not_actionable": "대상을 더 이상 처리할 수 없습니다",
+        "deadline_exceeded": "마감 시간이 지났습니다",
+        "heartbeat_stalled": "하트비트가 끊겼습니다",
+        "not_received": "daemon이 받지 못했습니다",
+        "connection_unreachable": "daemon 연결이 끊겼습니다",
+        "daemon_restart": "daemon이 재시작되었습니다",
+        "superseded": "새 attempt로 대체되었습니다",
+        "worktree_busy": "worktree가 사용 중입니다",
+        "not_a_git_repo": "작업 디렉터리가 git 저장소가 아닙니다",
+        "worktree_conflict": "worktree가 기존 것과 충돌합니다",
+        "base_sha_unavailable": "기준 커밋을 사용할 수 없습니다",
+        "sha_not_verified": "전달된 커밋을 검증할 수 없습니다",
+        "user": "사용자가 중지했습니다",
+        "crash": "프로세스가 중단되었습니다"
+      },
+      "worktree": {
+        "active": "사용 중",
+        "merged": "병합됨",
+        "retained": "보존됨",
+        "removed": "삭제됨"
+      },
+      "readonly": {
+        "harness_sandbox": "하네스 샌드박스",
+        "tool_denylist": "도구 차단 목록",
+        "credential_only": "자격 증명만"
+      },
+      "budget": {
+        "harness_native": "기본 상한",
+        "probe": "사용량 프로브",
+        "advisory": "경고만"
+      },
+      "isolation": {
+        "full": "완전",
+        "best_effort": "최선 노력"
+      },
+      "unknown": "코드 {code}"
     }
   }
 }
