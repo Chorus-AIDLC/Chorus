@@ -949,10 +949,22 @@
         "invalid": "无法保存团队。请检查名称、描述和成员权限后重试，已保留你的输入。"
       },
       "roles": {
-        "product": { "name": "产品", "description": "细化 Idea，撰写提案和文档；管理员确认由负责人处理。" },
-        "development": { "name": "开发", "description": "执行任务并提交验收。" },
-        "review": { "name": "评审", "description": "提供独立的评审结论评论；实际评论仍需项目编辑者权限。" },
-        "lead": { "name": "负责人", "description": "分配和确认 Idea，委派任务，审核提案和任务，并撰写完成报告。" }
+        "product": {
+          "name": "产品",
+          "description": "细化 Idea，撰写提案和文档；管理员确认由负责人处理。"
+        },
+        "development": {
+          "name": "开发",
+          "description": "执行任务并提交验收。"
+        },
+        "review": {
+          "name": "评审",
+          "description": "提供独立的评审结论评论；实际评论仍需项目编辑者权限。"
+        },
+        "lead": {
+          "name": "负责人",
+          "description": "分配和确认 Idea，委派任务，审核提案和任务，并撰写完成报告。"
+        }
       }
     },
     "displayName": {
@@ -1989,7 +2001,8 @@
       "task": "任务：{title}",
       "review": "评审：{title}",
       "swarm": "工作者 {worker} · 第 {attempt} 次尝试",
-      "instructionNote": "请在想法对话中发送指令。此子对话用于任务开发或评审。"
+      "instructionNote": "请在想法对话中发送指令。此子对话用于任务开发或评审。",
+      "swarmNoIndex": "工作者 · 第 {attempt} 次尝试"
     },
     "badgeIdea": "想法",
     "running": "运行中",
@@ -2511,7 +2524,8 @@
       "elaboration_pending": "需求澄清",
       "exec_interrupted": "运行中断",
       "exec_failed_turn": "唤醒失败",
-      "agent_offline": "Agent 离线"
+      "agent_offline": "Agent 离线",
+      "swarm_plan_pending": "Swarm 计划"
     },
     "waiting": {
       "justNow": "已等待不到 1 分钟",
@@ -2525,7 +2539,8 @@
       "elaborationPending": "第 {roundNumber} 轮需求澄清问题等待你回答",
       "execInterrupted": "{agentName} 的运行已中断（{interruptedReason, select, user {被用户停止} crash {Agent 崩溃} other {原因未知}}）",
       "execFailedTurn": "唤醒 {agentName} 失败{errorCode, select, none {} other {（{errorCode}）}}",
-      "agentOffline": "{agentName} 已离线，仍有 {stalledItems} 项已分配的工作未完成"
+      "agentOffline": "{agentName} 已离线，仍有 {stalledItems} 项已分配的工作未完成",
+      "swarmPlanPending": "{agentName} 提议了一个{mode, select, writable {可写} other {只读}} Swarm，共 {workers} 个工作者：{goal}"
     },
     "evidence": {
       "drafts": "草稿",
@@ -2535,7 +2550,8 @@
       "elaboration": "需求澄清",
       "execution": "执行",
       "session": "会话",
-      "agent": "Agent"
+      "agent": "Agent",
+      "swarmPlan": "Swarm 计划"
     },
     "actor": "来自 {name}",
     "unknownActor": "未知",
@@ -2546,7 +2562,8 @@
       "documents": "{count} 个文档",
       "unblockedTasks": "解锁 {count} 个任务",
       "stalledItems": "{count} 项工作停滞",
-      "ideaCanProceed": "想法可继续推进"
+      "ideaCanProceed": "想法可继续推进",
+      "workers": "{count} 个工作者"
     },
     "actions": {
       "approve": "批准",
@@ -2555,7 +2572,9 @@
       "reopen": "重新打开",
       "answerElaboration": "回答问题",
       "openSession": "打开会话",
-      "open": "打开"
+      "open": "打开",
+      "confirmSwarm": "确认 Swarm",
+      "cancelSwarm": "取消计划"
     },
     "dialog": {
       "approveTitle": "批准提案",
@@ -2572,14 +2591,20 @@
       "reasonPlaceholder": "说明需要修改的地方…",
       "notePlaceholder": "添加备注…",
       "cancel": "取消",
-      "processing": "处理中…"
+      "processing": "处理中…",
+      "swarmConfirmTitle": "确认 Swarm 计划",
+      "swarmConfirmDescription": "启动为“{title}”提议的 Swarm？开始前服务器会重新检查计划版本和目标。",
+      "swarmCancelTitle": "取消 Swarm 计划",
+      "swarmCancelDescription": "取消为“{title}”提议的 Swarm？不会有任何工作者运行。"
     },
     "toast": {
       "approve_proposal": "提案已批准",
       "reject_proposal": "提案已驳回",
       "verify_task": "任务已验收",
       "reopen_task": "任务已重新打开",
-      "noteFailed": "任务已重新打开，但备注发布失败。"
+      "noteFailed": "任务已重新打开，但备注发布失败。",
+      "confirm_swarm_plan": "Swarm 计划已确认，运行即将开始",
+      "cancel_swarm_plan": "Swarm 计划已取消"
     },
     "stale": "该事项在你打开后已发生变化，列表已刷新，请重新确认。",
     "actionFailed": "操作失败，请重试。",
@@ -2617,6 +2642,259 @@
       "low": "低",
       "medium": "中",
       "high": "高"
+    }
+  },
+  "swarm": {
+    "useSwarm": "使用 Swarm",
+    "loading": "加载中…",
+    "workerLabel": "工作者 {index}",
+    "targetType": {
+      "task": "任务",
+      "proposal": "提案",
+      "idea": "想法"
+    },
+    "mode": {
+      "readonly": "只读",
+      "writable": "可写"
+    },
+    "runStatus": {
+      "pending_confirmation": "待确认",
+      "running": "运行中",
+      "aggregating": "汇总中",
+      "completed": "已完成",
+      "partially_failed": "部分失败",
+      "failed": "失败",
+      "cancelled": "已取消"
+    },
+    "workerStatus": {
+      "pending": "等待中",
+      "dispatched": "已派发",
+      "running": "运行中",
+      "retrying": "重试中",
+      "succeeded": "成功",
+      "failed": "失败",
+      "cancelled": "已取消"
+    },
+    "attemptStatus": {
+      "dispatched": "已派发",
+      "received": "已在守护进程排队",
+      "running": "运行中",
+      "succeeded": "成功",
+      "failed": "失败",
+      "timed_out": "超时",
+      "lost": "丢失",
+      "cancelled": "已取消",
+      "superseded": "已被取代"
+    },
+    "eventType": {
+      "plan_created": "计划已创建",
+      "plan_updated": "计划已更新",
+      "confirmed": "已确认",
+      "dispatched": "已派发",
+      "received": "守护进程已接收",
+      "ack": "开始执行",
+      "heartbeat_stalled": "心跳停滞",
+      "progress": "进展",
+      "delivery_accepted": "交付已接受",
+      "delivery_late": "迟到的交付",
+      "worker_failed": "工作者失败",
+      "worker_cancelled": "工作者已取消",
+      "retry": "重试",
+      "no_capable_daemon": "没有可用的守护进程",
+      "budget_warning": "预算警告",
+      "conflict": "冲突",
+      "delivery_rejected_stale": "已拒绝过期令牌",
+      "late_exit": "延迟退出",
+      "worktree_busy": "工作树被占用",
+      "completed": "所有工作者已结束",
+      "finalized": "已完结",
+      "worktree_retained": "工作树已保留",
+      "cancelled": "运行已取消",
+      "worker_succeeded": "工作者成功",
+      "attempt_exited": "尝试已退出",
+      "attempt_lost": "尝试丢失",
+      "attempt_timed_out": "尝试超时"
+    },
+    "eligibility": {
+      "checking": "正在检查是否可以使用 Swarm…",
+      "unavailable": "无法检查 Swarm 是否可用",
+      "not_found": "该条目不可用",
+      "forbidden": "需要编辑权限才能启动 Swarm",
+      "no_agent_owner": "请先将该条目分配给一个 Agent —— Swarm 由其主 Agent 运行",
+      "no_root_idea": "该条目未关联到想法",
+      "not_main_agent": "只有被分配的主 Agent 可以在此提议 Swarm",
+      "target_not_actionable": "该条目已关闭或已完成"
+    },
+    "serverError": {
+      "generic": "Swarm 请求失败",
+      "stale_plan_version": "打开后计划已发生变化",
+      "target_not_actionable": "目标已关闭或已完成",
+      "no_agent_owner": "目标没有 Agent 负责人",
+      "invalid_plan": "计划无效",
+      "idempotency_conflict": "该请求已被另一个运行使用",
+      "forbidden": "你无权执行此操作",
+      "user_only": "只有人类用户可以执行此操作",
+      "invalid_transition": "运行当前的状态不允许此操作"
+    },
+    "section": {
+      "title": "Swarm 运行",
+      "usage": "已知 {tokens} 个 token · {unreported, plural, =0 {所有轮次均已上报} other {# 个轮次未上报}}"
+    },
+    "plan": {
+      "title": "使用 Swarm",
+      "description": "将{target}“{title}”的工作拆分给其主 Agent 运行的多个并行工作者。",
+      "confirmTitle": "确认 Swarm 计划",
+      "confirmDescription": "这是主 Agent 提议的计划。确认后运行将开始。",
+      "noCapableDaemon": "主 Agent 当前没有在线的支持 Swarm 的守护进程。运行可以开始，工作者会等待连接上线。",
+      "goal": "目标",
+      "goalPlaceholder": "Swarm 要达成什么？",
+      "mode": "模式",
+      "modeHint": {
+        "readonly": "工作者可以读取仓库并报告结果，但不能修改文件。",
+        "writable": "每个工作者拥有独立的 git 工作树和分支，且仅限于其写入范围。"
+      },
+      "baseSha": "基础提交 SHA",
+      "baseShaPlaceholder": "例如 3f2c9ab",
+      "baseShaHint": "可写运行必填：7–40 位小写十六进制字符。",
+      "shards": "分片",
+      "addShard": "添加分片",
+      "removeShard": "移除工作者 {index}",
+      "shardGoal": "分片目标",
+      "expectedOutput": "预期产出",
+      "writeScope": "写入范围",
+      "writeScopePlaceholder": "每行一个路径或 glob，例如 src/lib/**",
+      "enforcedLimits": "强制限制",
+      "enforcedLimitsHint": "超出这些限制的工作者会被服务器和守护进程停止。",
+      "maxWorkers": "最大工作者数",
+      "timeoutMin": "工作者超时（分钟）",
+      "maxAttempts": "每个工作者的尝试次数",
+      "dispatchWaitMin": "派发等待（分钟）",
+      "workerBudgetTokens": "每个工作者的 token 预算",
+      "workerBudgetTokensHint": "由守护进程的 token 探针强制执行；超出时工作者会被停止。",
+      "workerBudgetUsd": "每个工作者的美元预算",
+      "usdEnforced": "美元上限：强制执行，可能超出一次模型调用。",
+      "usdEstimate": "美元预算：仅为估算 —— 该后端无法强制执行美元上限。",
+      "estimatedCost": "预估成本",
+      "estimatedCostHint": "仅供参考，并非硬性限制。",
+      "budgetTokens": "运行 token 预算（建议性）",
+      "budgetTokensHint": "已知用量超过该值后，不再派发新的尝试。",
+      "estimateTokens": "如果每次尝试都用满预算，最多 {tokens} 个 token",
+      "estimateTokensUnbounded": "未设置每个工作者的 token 预算：总用量没有上限",
+      "estimateUsd": "如果每次尝试都用满美元预算，约 ${usd}（估算）",
+      "estimateUsdCapped": "最多约 ${usd}，每次尝试可能多出一次模型调用",
+      "problem": {
+        "goal": "请输入目标。",
+        "shards": "至少添加一个分片。",
+        "shardFields": "每个分片都需要目标和预期产出。",
+        "maxWorkers": "最大工作者数必须在 1 到 8 之间。",
+        "tooManyShards": "分片数量超过了最大工作者数。",
+        "baseSha": "可写运行需要基础提交 SHA（7–40 位小写十六进制）。",
+        "writeScope": "每个可写分片都需要写入范围。"
+      },
+      "version": "计划 v{version}",
+      "notPending": "该计划已不再等待确认。",
+      "start": "开始",
+      "confirm": "确认",
+      "cancelPlan": "取消计划",
+      "close": "关闭",
+      "started": "Swarm 运行已开始",
+      "confirmed": "Swarm 计划已确认",
+      "cancelled": "Swarm 计划已取消"
+    },
+    "modal": {
+      "title": "Swarm 运行",
+      "subtitle": "工作者、尝试与运行事件日志",
+      "refresh": "刷新",
+      "tabs": {
+        "overview": "概览",
+        "workers": "工作者",
+        "board": "消息板（{count}）"
+      },
+      "reviewPlan": "查看并确认计划",
+      "cancelReason": "已取消：{reason}",
+      "workers": "工作者",
+      "knownTokens": "已知 token",
+      "unreportedTurns": "未上报轮次",
+      "elapsed": "已用时间",
+      "budget": "预算",
+      "budgetProgress": "{used} / {budget} 个 token",
+      "noRunBudget": "未设置运行级 token 预算",
+      "budgetLimits": "每个工作者：{tokens} 个 token · ${usd}",
+      "unreportedNote": "{count} 个轮次没有用量报告",
+      "attempts": "第 {current} 次尝试，共 {max} 次",
+      "workerTokens": "{tokens} 个 token",
+      "noBranch": "尚无分支",
+      "failureReason": "原因：{reason}",
+      "retainedWorktrees": "保留的工作树（不会自动删除）"
+    },
+    "worker": {
+      "noAttempts": "尚未派发。",
+      "attempt": "第 {attempt} 次尝试",
+      "current": "当前",
+      "receivedAt": "接收时间",
+      "ackAt": "开始执行（ack）",
+      "lastHeartbeatAt": "最近心跳",
+      "deadlineAt": "截止时间",
+      "endedAt": "结束时间",
+      "readonlyEnforcement": "只读强制方式",
+      "budgetEnforcement": "预算强制方式",
+      "credentialIsolation": "凭据隔离"
+    },
+    "signal": {
+      "connection": "守护进程连接",
+      "connectionNone": "尚未分配",
+      "connectionUnknown": "你无法查看该状态",
+      "online": "在线",
+      "offline": "连接离线",
+      "lastSeen": "最后在线 {ago}",
+      "liveness": "尝试活性",
+      "lastHeartbeat": "心跳 {ago}",
+      "delivery": "交付"
+    },
+    "liveness": {
+      "awaiting_receipt": "尚未接收",
+      "awaiting_ack": "等待执行确认",
+      "alive": "存活",
+      "stalled": "停滞",
+      "ended": "已结束"
+    },
+    "delivery": {
+      "none": "没有已接受的交付",
+      "accepted_succeeded": "已接受 · 成功",
+      "accepted_failed": "已接受 · 失败",
+      "late": "{count} 个迟到的交付",
+      "lateOne": "迟到（未接受）"
+    },
+    "transcript": {
+      "title": "工作者记录",
+      "none": "暂无记录。",
+      "loading": "正在加载记录…",
+      "error": "无法加载记录。",
+      "ownerOnly": "该记录仅对 Agent 的所有者可见。"
+    },
+    "board": {
+      "empty": "暂无事件。"
+    },
+    "cancel": {
+      "run": "取消运行",
+      "worker": "取消工作者",
+      "runTitle": "取消此 Swarm 运行？",
+      "runDescription": "所有未完成的工作者都会被停止，其凭据会被吊销。",
+      "workerTitle": "取消此工作者？",
+      "workerDescription": "该工作者正在进行的尝试会被中断，其凭据会被吊销。",
+      "keep": "继续运行",
+      "confirm": "取消",
+      "runDone": "Swarm 运行已取消",
+      "workerDone": "工作者已取消"
+    },
+    "time": {
+      "never": "从未",
+      "secondsAgo": "{count} 秒前",
+      "minutesAgo": "{count} 分钟前",
+      "hoursAgo": "{count} 小时前",
+      "seconds": "{count} 秒",
+      "minutes": "{count} 分钟",
+      "hoursMinutes": "{hours} 小时 {minutes} 分"
     }
   }
 }

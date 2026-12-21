@@ -3,7 +3,7 @@
 import { Fragment, useId, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import { ArrowRightLeft, CheckCircle2, ChevronDown, Copy, CornerLeftUp, GitFork, Link, Pencil, Play, Rocket, Search, Trash2 } from "lucide-react";
+import { ArrowRightLeft, CheckCircle2, ChevronDown, Copy, CornerLeftUp, GitFork, Link, Network, Pencil, Play, Rocket, Search, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -13,6 +13,7 @@ import { ResearchAction } from "@/components/research-action";
 import { YoloButton } from "@/components/yolo-button";
 import type { StartDevelopmentAssignee } from "@/lib/start-development";
 import { isImeComposing } from "@/lib/ime";
+import { useSwarmAction } from "@/components/swarm/use-swarm-button";
 import { cn } from "@/lib/utils";
 
 type ActionTone = "default" | "research" | "verify" | "develop" | "yolo" | "destructive";
@@ -148,6 +149,7 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
   const [actionsOpen, setActionsOpen] = useState(false);
   const isMobile = useIsMobile();
   const busyReason = props.busy ? ta("busy") : undefined;
+  const swarm = useSwarmAction("idea", props.ideaUuid, undefined, props.assignee?.uuid ?? null);
   const stageReason = busyReason || props.stageReason || props.stageDataReason;
   const copy = async (link: boolean) => {
     try {
@@ -184,6 +186,9 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
             { label: t("elaboration.verifyButton"), icon: <CheckCircle2 />, reason: mutationReason || props.stageReason || props.verifyReason, onSelect: props.onVerify, tone: "verify" as const },
             { label: start.label, icon: <Play />, reason: mutationReason || start.disabledReason, onSelect: start.onSelect, tone: "develop" as const },
             { label: yolo.label, icon: <Rocket />, reason: mutationReason || yolo.disabledReason, onSelect: yolo.onSelect, tone: "yolo" as const },
+            ...(swarm.available
+              ? [{ label: swarm.label, icon: <Network />, reason: mutationReason || swarm.disabledReason, onSelect: swarm.onSelect, tone: "default" as const }]
+              : []),
           ],
           [
             { label: t("ideaTracker.lineage.deriveIdea"), icon: <GitFork />, reason: mutationReason, onSelect: props.onDerive, tone: "default" as const },

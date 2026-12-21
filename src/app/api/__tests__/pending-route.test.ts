@@ -37,7 +37,7 @@ describe("GET /api/pending", () => {
     await GET(req("?projectUuid=p-1&type=approvals,elaboration_pending"), { params: Promise.resolve({}) });
     expect(mockGetPendingActions).toHaveBeenCalledWith(userAuth, {
       projectUuids: ["p-1"],
-      types: ["proposal_pending", "task_to_verify", "elaboration_pending"],
+      types: ["proposal_pending", "task_to_verify", "swarm_plan_pending", "elaboration_pending"],
     });
   });
 

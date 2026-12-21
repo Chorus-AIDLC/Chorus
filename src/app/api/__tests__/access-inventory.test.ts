@@ -191,6 +191,10 @@ const NON_PROJECT_ACTIONS: Record<string, string> = {
     "viewer check in guardProposal/guardTask, then delegates to the detail-page action which enforces editor access",
   "src/app/(dashboard)/pending/actions.ts#reopenTaskFromPending":
     "viewer check in guardProposal/guardTask, then delegates to the detail-page action which enforces editor access",
+  "src/app/(dashboard)/pending/actions.ts#confirmSwarmPlanFromPending":
+    "guardSwarmRun reads through getRun (project viewer check); confirmPlan re-checks editor access on the project and target",
+  "src/app/(dashboard)/pending/actions.ts#cancelSwarmPlanFromPending":
+    "guardSwarmRun reads through getRun (project viewer check); cancelRun enforces project editor access",
 };
 
 // Whole files of server actions that are not project-scoped.

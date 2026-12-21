@@ -732,6 +732,18 @@ describe("swarm-run.service on a real database", () => {
       expect((await svc.getRun(freshUser(), onTask.uuid)).usage).toEqual({
         knownInputTokens: 105, knownOutputTokens: 17, knownTotalTokens: 122, reportedTurns: 3, unreportedTurns: 2,
       });
+      // Per-worker rollup (modal rows) and the drawer list carry the same figures.
+      const detail = await svc.getRun(freshUser(), onTask.uuid);
+      expect(detail.workerUsage[onTask.workers[0].uuid]).toEqual({
+        knownInputTokens: 105, knownOutputTokens: 10, knownTotalTokens: 115, reportedTurns: 2, unreportedTurns: 1,
+      });
+      expect(detail.workerUsage[onTask.workers[1].uuid]).toEqual({
+        knownInputTokens: 0, knownOutputTokens: 7, knownTotalTokens: 7, reportedTurns: 1, unreportedTurns: 1,
+      });
+      const listed = (await svc.listRunsForIdea(freshUser(), ideaUuid)).find((r) => r.uuid === onTask.uuid)!;
+      expect(listed.usage).toEqual(detail.usage);
+      expect(listed.targetTitle).toEqual(expect.any(String));
+      expect((await svc.listRunsForIdea(freshUser(), ideaUuid)).every((r) => typeof r.targetTitle === "string")).toBe(true);
       expect(svc.buildCompletionMessage({ succeeded: 1 }, { knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 5, reportedTurns: 3, unreportedTurns: 2 }))
         .toContain("5 tokens across 3 turns, 2 turns not reported");
       const lonely = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
