@@ -295,6 +295,9 @@ export interface SwarmDeliveryDTO {
   summary: string;
   detail: unknown;
   commitSha: string | null;
+  /** Writable: `pending` until the daemon checks the SHA at exit, then `verified` | `unverified`. */
+  shaVerification: string | null;
+  verifiedSha: string | null;
   createdAt: string;
 }
 

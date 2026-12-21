@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   SWARM_LOCK_FILE, acquireLock, createSwarmWorktreeManager, ensureWorktree, inspect, isAncestor,
-  listWorktrees, readLock, removeIfSafe, resolveRepoRoot, runGit, swarmBranchName, worktreePathFor,
+  listWorktrees, lockNames, readLock, removeIfSafe, resolveRepoRoot, runGit, swarmBranchName, verifyDeliveredSha, worktreePathFor,
 } from "../swarm-worktree.mjs";
 import { createSwarmAttemptStore, identifyPid, isPidAlive, prepareSwarmAttempt } from "../swarm-worker.mjs";
 import { Waker } from "../waker.mjs";
@@ -122,6 +122,21 @@ describe("ensureWorktree", () => {
     await expect(ensureWorktree({ repoRoot: repo, runShort: RUN_SHORT, index: 4, baseSha: base })).rejects.toMatchObject({ code: "worktree_conflict" });
     await expect(ensureWorktree({ repoRoot: repo, runShort: RUN_SHORT, index: 2, baseSha: base, branch: "other" })).rejects.toMatchObject({ code: "worktree_conflict" });
   });
+
+  it("only ever uses the daemon's own chorus/swarm/<runShort>/w<i> branch and a sanitized path", async () => {
+    const { repo, base } = makeRepo();
+    git(repo, "branch", "feature-x");
+    for (const branch of ["feature-x", `chorus/swarm/${RUN_SHORT}/w2`, "chorus/swarm/other/w1", "main"]) {
+      await expect(ensureWorktree({ repoRoot: repo, runShort: RUN_SHORT, index: 1, baseSha: base, branch })).rejects.toMatchObject({ code: "worktree_conflict" });
+    }
+    expect((await listWorktrees(repo)).length).toBe(1); // nothing was checked out
+    for (const [runShort, index] of [["../../..", 1], ["a/b", 1], ["", 1], [RUN_SHORT, 0], [RUN_SHORT, "1/../.."], [RUN_SHORT, 1.5]]) {
+      expect(() => worktreePathFor(repo, runShort, index)).toThrow(/identity/);
+      expect(() => swarmBranchName(runShort, index)).toThrow(/identity/);
+      await expect(ensureWorktree({ repoRoot: repo, runShort, index, baseSha: base })).rejects.toMatchObject({ code: "worktree_conflict" });
+    }
+    expect(existsSync(join(repo, ".chorus"))).toBe(false);
+  });
 });
 
 describe("single-writer lock", () => {
@@ -137,6 +152,10 @@ describe("single-writer lock", () => {
     const lock = await acquireLock(path, { attemptUuid: "att-1", command: process.execPath, holders, ...FAST_LOCK });
     lock.setPid(4242);
     expect(readLock(path)).toMatchObject({ attemptUuid: "att-1", pid: 4242, daemonPid: process.pid });
+    // restart reconcile's ownership proof: the lock must name exactly this attempt AND pid
+    expect(lockNames(path, "att-1", 4242)).toBe(true);
+    expect(lockNames(path, "att-1", 4243)).toBe(false);
+    expect(lockNames(path, "att-2", 4242)).toBe(false);
     expect((await inspect(path)).clean).toBe(true); // the lock never dirties the tree
     lock.release();
     expect(existsSync(join(path, SWARM_LOCK_FILE))).toBe(false);
@@ -161,7 +180,14 @@ describe("single-writer lock", () => {
     const writer = liveProcess();
     writeFileSync(join(path, SWARM_LOCK_FILE), JSON.stringify({ attemptUuid: "att-old", pid: writer.pid, daemonPid: 999999, command: process.execPath }));
     expect(identifyPid(writer.pid, process.execPath)).toBe("match");
-    const lock = await acquireLock(path, { attemptUuid: "att-new", command: process.execPath, holders: new Map(), killTimeoutMs: 3000, ...FAST_LOCK });
+    // Not in swarm-attempts.json: a matching-looking process is still not provably ours → busy, never killed.
+    const neverKill = vi.fn();
+    await expect(acquireLock(path, { attemptUuid: "att-new", holders: new Map(), killTimeoutMs: 150, ...FAST_LOCK, killer: neverKill,
+      isRecordedAttempt: (a, pid) => a === "att-other" && pid === writer.pid })).rejects.toMatchObject({ code: "worktree_busy" });
+    expect(neverKill).not.toHaveBeenCalled();
+    expect(isPidAlive(writer.pid)).toBe(true);
+    const lock = await acquireLock(path, { attemptUuid: "att-new", command: process.execPath, holders: new Map(), killTimeoutMs: 3000, ...FAST_LOCK,
+      isRecordedAttempt: (a, pid) => a === "att-old" && pid === writer.pid });
     expect(isPidAlive(writer.pid)).toBe(false);
     lock.release();
     writeFileSync(join(path, SWARM_LOCK_FILE), JSON.stringify({ attemptUuid: "att-dead", pid: 2 ** 22 + 12345, command: "claude" }));
@@ -190,7 +216,7 @@ describe("single-writer lock", () => {
     writeFileSync(join(path, SWARM_LOCK_FILE), JSON.stringify({ attemptUuid: "att-old", pid: process.pid, command: "/usr/local/bin/claude" }));
     expect(identifyPid(process.pid, "/usr/local/bin/claude")).toBe("unknown");
     const killer = vi.fn();
-    await expect(acquireLock(path, { attemptUuid: "att-2", holders: new Map(), killer, killTimeoutMs: 200, ...FAST_LOCK }))
+    await expect(acquireLock(path, { attemptUuid: "att-2", holders: new Map(), killer, killTimeoutMs: 200, ...FAST_LOCK, isRecordedAttempt: () => true }))
       .rejects.toMatchObject({ code: "worktree_busy" });
     expect(killer).not.toHaveBeenCalled();
     // A probe failure on a live pid is also ambiguous.
@@ -228,6 +254,27 @@ describe("startHead ancestry", () => {
     expect(await isAncestor(wt.path, startHead, sideline)).toBe(false);
     expect(lateCommit).not.toBe(delivered);
     expect(await isAncestor(wt.path, "nothex", delivered)).toBeNull();
+  });
+});
+
+describe("verifyDeliveredSha: the delivered commit, not the HEAD at exit", () => {
+  it("verifies a delivered SHA older than HEAD on its own; rejects bogus, pre-startHead and off-branch SHAs", async () => {
+    const { repo, base } = makeRepo();
+    const wt = await ensureWorktree({ repoRoot: repo, runShort: RUN_SHORT, index: 1, baseSha: base });
+    const branch = swarmBranchName(RUN_SHORT, 1);
+    const startHead = commitFile(wt.path, "old.ts", "attempt 1\n");
+    const delivered = commitFile(wt.path, "a.ts", "delivered\n");
+    const head = commitFile(wt.path, "later.ts", "after delivery\n"); // HEAD at exit ≠ delivered
+    expect(head).not.toBe(delivered);
+    expect(await verifyDeliveredSha(wt.path, { commitSha: delivered.slice(0, 8), startHead, branch }))
+      .toEqual({ resolvedSha: delivered, descendsFromStartHead: true, onBranch: true, reason: null });
+    expect(await verifyDeliveredSha(wt.path, { commitSha: "deadbee1", startHead, branch })).toMatchObject({ resolvedSha: null, reason: "sha_not_found" });
+    expect(await verifyDeliveredSha(wt.path, { commitSha: base, startHead, branch })).toMatchObject({ descendsFromStartHead: false, reason: "not_descendant_of_start_head" });
+    git(repo, "checkout", "-q", "-b", "side", startHead);
+    const side = commitFile(repo, "side.ts", "x\n");
+    expect(await verifyDeliveredSha(wt.path, { commitSha: side, startHead, branch })).toMatchObject({ descendsFromStartHead: true, onBranch: false, reason: "not_on_worker_branch" });
+    expect(await verifyDeliveredSha(wt.path, { commitSha: delivered, startHead, branch: "main" })).toMatchObject({ reason: "not_a_swarm_branch" });
+    expect(await verifyDeliveredSha(wt.path, { commitSha: delivered, startHead: null, branch })).toMatchObject({ descendsFromStartHead: false });
   });
 });
 
@@ -311,11 +358,15 @@ describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
   const CREDS = { url: "https://chorus.test", apiKey: "cho_daemon", agentUuid: "agent-1" };
 
   function writableHarness({ repo, base, spawnerImpl, lockOptions = FAST_LOCK, store = null }) {
+    // The fake server: what each attempt "delivered" (filled by the spawner), echoed in the exit response.
+    const deliveries = {};
     const rest = {
+      deliveries,
       received: vi.fn(async () => ({ ok: true, data: { current: true } })),
       ack: vi.fn(async () => ({ ok: true, data: { current: true } })),
       heartbeat: vi.fn(async () => ({ ok: true, data: { accepted: true } })),
-      exit: vi.fn(async () => ({ ok: true })),
+      exit: vi.fn(async (attemptUuid) => ({ ok: true, data: { verify: deliveries[attemptUuid] ?? null } })),
+      verify: vi.fn(async () => ({ ok: true })),
     };
     const manager = createSwarmWorktreeManager({ store, agentUuid: "agent-1", logger: silent, lockOptions });
     const spawner = { wake: vi.fn(spawnerImpl) };
@@ -352,6 +403,9 @@ describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
         const sha = commitFile(params.cwd, i === "1" ? "a.ts" : "b.ts", `worker ${i}\n`);
         // the worker's own delivery check
         delivered[i] = { sha, descends: await isAncestor(params.cwd, params.swarm.env.CHORUS_SWARM_START_HEAD, sha), cwd: params.cwd };
+        h.rest.deliveries[`att-${i}-1`] = { deliveryUuid: `d-${i}`, commitSha: sha.slice(0, 10), startHead: base, branch: swarmBranchName(RUN_SHORT, Number(i)) };
+        // W1 keeps committing after it delivered: the daemon must check the DELIVERED SHA, not HEAD.
+        if (i === "1") delivered[i].headAfter = commitFile(params.cwd, "after.ts", "after delivery\n");
         child.kill("SIGKILL");
         return { exitCode: 0, sessionId: params.sessionId, backendSessionId: "b" };
       },
@@ -366,8 +420,10 @@ describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
       });
       expect(delivered[i].cwd).toBe(worktreePathFor(repo, RUN_SHORT, i));
       expect(delivered[i].descends).toBe(true);
-      expect(git(repo, "rev-parse", swarmBranchName(RUN_SHORT, i))).toBe(delivered[i].sha);
-    }
+      }
+    expect(git(repo, "rev-parse", swarmBranchName(RUN_SHORT, 1))).toBe(delivered[1].headAfter);
+    expect(git(repo, "rev-parse", swarmBranchName(RUN_SHORT, 2))).toBe(delivered[2].sha);
+    expect(await isAncestor(repo, delivered[1].sha, delivered[1].headAfter)).toBe(true); // reachable from its branch
     expect(delivered[1].sha).not.toBe(delivered[2].sha);
     expect(existsSync(join(delivered[1].cwd, "b.ts"))).toBe(false);
     expect(existsSync(join(delivered[2].cwd, "a.ts"))).toBe(false);
@@ -377,8 +433,31 @@ describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
     for (const i of [1, 2]) expect(await isAncestor(repo, delivered[i].sha, mainHead)).toBe(false);
     // exit metadata: the daemon's ancestry check, and the lock is released
     const exits = Object.fromEntries(h.rest.exit.mock.calls.map(([uuid, body]) => [uuid, body]));
-    expect(exits["att-1-1"]).toMatchObject({ exitReason: "exited", pidGone: true, detail: { headSha: delivered[1].sha, descendsFromStartHead: true } });
+    expect(exits["att-1-1"]).toEqual({ exitReason: "exited", pidGone: true });
+    // after the exit, still under the lock, the daemon verified exactly the delivered commits
+    const verifies = Object.fromEntries(h.rest.verify.mock.calls.map(([uuid, body]) => [uuid, body]));
+    for (const i of [1, 2]) {
+      expect(verifies[`att-${i}-1`]).toEqual({ deliveryUuid: `d-${i}`, resolvedSha: delivered[i].sha, descendsFromStartHead: true, onBranch: true, reason: null });
+    }
+    expect(delivered[1].headAfter).not.toBe(delivered[1].sha);
     expect(readLock(delivered[1].cwd)).toBeNull();
+  });
+
+  it("a bogus commitSha the worker claimed descends is reported unverified (sha_not_found)", async () => {
+    const { repo, base } = makeRepo();
+    const h = writableHarness({
+      repo, base,
+      spawnerImpl: async (params) => {
+        const child = liveProcess();
+        params.onChild(child);
+        h.rest.deliveries["att-1-1"] = { deliveryUuid: "d-1", commitSha: "deadbee1", startHead: base, branch: swarmBranchName(RUN_SHORT, 1) };
+        child.kill("SIGKILL");
+        return { exitCode: 0, sessionId: params.sessionId };
+      },
+    });
+    await h.waker.wakeBatch([h.notify(1)[0]], h.notify(1)[1], {});
+    expect(h.rest.verify).toHaveBeenCalledExactlyOnceWith("att-1-1",
+      { deliveryUuid: "d-1", resolvedSha: null, descendsFromStartHead: false, onBranch: false, reason: "sha_not_found" });
   });
 
   it("delayed interrupt: attempt 2 never starts while attempt 1's live process holds the lock; it is killed first", async () => {

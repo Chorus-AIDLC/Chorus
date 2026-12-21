@@ -954,12 +954,15 @@ export async function deliver(
       // Single writer per worktree: a writable result is a commit on the worker's branch that
       // descends from the HEAD recorded under the worktree lock — late commits of an earlier
       // attempt never count as this attempt's delivery.
-      if (!input.commitSha) {
-        throw new SwarmError("invalid_delivery", "A writable delivery must carry the commitSha of the worker branch head");
+      // The worker's flag is only its own claim: the daemon re-checks the delivered SHA at
+      // exit (verifyDeliverySha) and finalize cites / merges only `verified` deliveries.
+      // A failed worker may report its failure without committing anything.
+      if (input.outcome === "succeeded" && !input.commitSha) {
+        throw new SwarmError("invalid_delivery", "A succeeded writable delivery must carry the commitSha of the worker branch head");
       }
-      if (input.descendsFromStartHead !== true) {
+      if (input.outcome === "succeeded" && input.descendsFromStartHead !== true) {
         throw new SwarmError("invalid_delivery",
-          "A writable delivery must confirm descendsFromStartHead (git merge-base --is-ancestor $CHORUS_SWARM_START_HEAD <commitSha>)");
+          "A succeeded writable delivery must confirm descendsFromStartHead (git merge-base --is-ancestor $CHORUS_SWARM_START_HEAD <commitSha>)");
       }
     }
     if (ctx.credentialUuid) {
@@ -985,6 +988,7 @@ export async function deliver(
         summary: redactSecrets(input.summary),
         ...(input.detail === undefined ? {} : { detail: json(redactSecrets(input.detail)) }),
         commitSha: input.commitSha ?? null,
+        shaVerification: run.mode === "writable" && input.commitSha ? "pending" : null,
       },
     });
     if (!accepted) {
@@ -1017,7 +1021,11 @@ export async function deliver(
       data: { acceptedDeliveryUuid: delivery.uuid },
       payload: {
         deliveryUuid: delivery.uuid, outcome: input.outcome, commitSha: input.commitSha ?? null,
-        ...(run.mode === "writable" ? { startHead: attempt.startHead ?? null, descendsFromStartHead: true } : {}),
+        ...(run.mode === "writable" ? {
+          startHead: attempt.startHead ?? null,
+          workerClaimsDescends: input.descendsFromStartHead ?? null,
+          shaVerification: input.commitSha ? "pending" : null,
+        } : {}),
       },
     });
     await tx.swarmAttempt.updateMany({
@@ -1221,8 +1229,15 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
       if (!delivery || delivery.attempt !== item.attempt) {
         throw new SwarmError("invalid_summary", `Summary item ${i + 1} must link an accepted delivery and its attempt`);
       }
-      if (run.mode === "writable" && (!item.sha || !BASE_SHA_RE.test(item.sha) || (delivery.commitSha && delivery.commitSha !== item.sha))) {
+      if (run.mode !== "writable") return;
+      // A failed writable delivery that committed nothing is cited without a SHA.
+      if (!delivery.commitSha && delivery.outcome === "failed" && !item.sha) return;
+      if (!item.sha || !BASE_SHA_RE.test(item.sha) || !delivery.commitSha || delivery.commitSha !== item.sha) {
         throw new SwarmError("invalid_summary", `Summary item ${i + 1} must link the delivered commit SHA`);
+      }
+      if (delivery.shaVerification !== "verified") {
+        throw new SwarmError("invalid_summary",
+          `Summary item ${i + 1} cites a commit the daemon has not verified (${delivery.shaVerification ?? "unchecked"})`);
       }
     });
     const workers = await tx.swarmWorker.findMany({ where: { runUuid, companyUuid: auth.companyUuid } });
@@ -1230,6 +1245,17 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     const unknown = input.mergedWorkerUuids.find((uuid) => !workerUuids.has(uuid));
     if (unknown) throw new SwarmError("invalid_summary", `Worker ${unknown} is not part of this run`);
     const merged = new Set(input.mergedWorkerUuids);
+    if (run.mode === "writable" && merged.size) {
+      // Mergeable = the worker's accepted delivery carries a daemon-verified commit.
+      const verified = new Set((await tx.swarmDelivery.findMany({
+        where: { runUuid, companyUuid: auth.companyUuid, accepted: true, shaVerification: "verified", workerUuid: { in: [...merged] } },
+        select: { workerUuid: true },
+      })).map((d) => d.workerUuid));
+      const unverified = [...merged].find((uuid) => !verified.has(uuid));
+      if (unverified) {
+        throw new SwarmError("invalid_summary", `Worker ${unverified} has no daemon-verified commit and cannot be marked merged`);
+      }
+    }
     const retained = workers
       .filter((worker) => !merged.has(worker.uuid) && worker.worktreePath && worker.worktreeState !== "removed")
       .map((worker) => worker.uuid);
@@ -1405,6 +1431,8 @@ function toDeliveryDTO(delivery: DeliveryRow): SwarmDeliveryDTO {
     summary: delivery.summary,
     detail: delivery.detail,
     commitSha: delivery.commitSha,
+    shaVerification: delivery.shaVerification,
+    verifiedSha: delivery.verifiedSha,
     createdAt: delivery.createdAt.toISOString(),
   };
 }

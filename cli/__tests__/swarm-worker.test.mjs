@@ -322,6 +322,30 @@ describe("restart reconciliation", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("an alive pid that is not provably ours (identity or worktree-lock owner) is never killed and never reported gone", async () => {
+    const store = { list: () => [
+      { attemptUuid: "a1", agentUuid: "agent-1", connectionUuid: "c", pid: 11, command: "claude" },
+      { attemptUuid: "a2", agentUuid: "agent-1", connectionUuid: "c", pid: 12, command: "claude", worktree: "/wt/2" },
+      { attemptUuid: "a3", agentUuid: "agent-1", connectionUuid: "c", pid: 13, command: "claude", worktree: "/wt/3" },
+    ], remove: vi.fn() };
+    const alive = new Set([11, 12, 13]);
+    const killPid = vi.fn((pid) => alive.delete(pid));
+    const exit = vi.fn(async () => ({ ok: true, data: { verify: { deliveryUuid: "d3", commitSha: "abcdef1" } } }));
+    const verifyDelivery = vi.fn(async () => {});
+    const outcomes = await reconcileSwarmAttemptsOnStart({
+      store, agentUuid: "agent-1", rest: { exit }, logger: silent, isAlive: (pid) => alive.has(pid),
+      inspectPid: (pid) => pid !== 11, // a1: identity ambiguous (e.g. a Windows shim / reused pid)
+      confirmOwner: (entry) => entry.attemptUuid === "a3", // a2: its worktree lock names someone else
+      killPid, sleep: async () => {}, killWaitMs: 0, verifyDelivery,
+    });
+    expect(killPid).toHaveBeenCalledExactlyOnceWith(13);
+    expect(outcomes.map((o) => [o.attemptUuid, o.pidGone])).toEqual([["a1", false], ["a2", false], ["a3", true]]);
+    expect(exit.mock.calls.map(([a, b]) => [a, b.pidGone])).toEqual([["a1", false], ["a2", false], ["a3", true]]);
+    expect(store.remove).toHaveBeenCalledExactlyOnceWith("a3");
+    // the dead leftover's delivery is verified on its own worktree
+    expect(verifyDelivery).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attemptUuid: "a3", worktree: "/wt/3" }), { deliveryUuid: "d3", commitSha: "abcdef1" });
+  });
 });
 
 describe("readonly self-check", () => {

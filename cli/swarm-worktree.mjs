@@ -94,12 +94,24 @@ export async function resolveRepoRoot(cwd, opts = {}) {
   return resolve(top);
 }
 
+export const SWARM_BRANCH_PREFIX = "chorus/swarm/";
+const RUN_SHORT_RE = /^[0-9A-Za-z_-]{1,40}$/;
+
+/** Reject anything that could escape `.chorus/swarm-worktrees/` or the `chorus/swarm/` namespace. */
+function assertIdentity(runShort, index) {
+  if (typeof runShort !== "string" || !RUN_SHORT_RE.test(runShort) || !Number.isSafeInteger(index) || index < 1) {
+    throw new SwarmWorktreeError("worktree_conflict", "Invalid swarm worktree identity");
+  }
+}
+
 export function swarmBranchName(runShort, index) {
-  return `chorus/swarm/${runShort}/w${index}`;
+  assertIdentity(runShort, index);
+  return `${SWARM_BRANCH_PREFIX}${runShort}/w${index}`;
 }
 
 export function worktreePathFor(repoRoot, runShort, index) {
-  return join(repoRoot, ".chorus", "swarm-worktrees", String(runShort), String(index));
+  assertIdentity(runShort, index);
+  return join(repoRoot, ".chorus", "swarm-worktrees", runShort, String(index));
 }
 
 /** The run's short id used in paths and branch names (the server's `run.uuid.slice(0, 8)`). */
@@ -172,10 +184,12 @@ export async function listWorktrees(repoRoot, opts = {}) {
  */
 export async function ensureWorktree(params, opts = {}) {
   const { repoRoot, runShort, index, baseSha } = params;
-  if (!runShort || !Number.isSafeInteger(index) || index < 1) {
-    throw new SwarmWorktreeError("worktree_conflict", "Invalid swarm worktree identity");
+  // Always the daemon's own `chorus/swarm/<runShort>/w<index>`: a branch echoed back by the
+  // server that differs (another worker's, a user branch) is refused, never checked out.
+  const branch = swarmBranchName(runShort, index);
+  if (params.branch && params.branch !== branch) {
+    throw new SwarmWorktreeError("worktree_conflict", `Refusing branch ${params.branch}: a swarm worker only uses ${branch}`);
   }
-  const branch = params.branch || swarmBranchName(runShort, index);
   const path = worktreePathFor(repoRoot, runShort, index);
   const git = (args) => runGit(args, { ...opts, cwd: repoRoot });
   if ((await git(["check-ref-format", "--branch", branch])).code !== 0) {
@@ -249,6 +263,63 @@ export async function isAncestor(path, ancestor, sha, opts = {}) {
   }
 }
 
+/**
+ * The daemon's check of a delivered commit (never just the HEAD at exit): `commitSha` must
+ * resolve to a commit in this repository, be reachable from the worker's swarm branch and
+ * descend from the attempt's startHead (`git merge-base --is-ancestor`, both directions).
+ * @returns {Promise<{ resolvedSha: string|null, descendsFromStartHead: boolean, onBranch: boolean, reason: string|null }>}
+ */
+export async function verifyDeliveredSha(path, { commitSha, startHead, branch }, opts = {}) {
+  const fail = (reason, extra = {}) => ({ resolvedSha: null, descendsFromStartHead: false, onBranch: false, reason, ...extra });
+  if (!SHA_RE.test(String(commitSha ?? ""))) return fail("invalid_sha");
+  if (typeof branch !== "string" || !branch.startsWith(SWARM_BRANCH_PREFIX)) return fail("not_a_swarm_branch");
+  if (!existsSync(path)) return fail("worktree_missing");
+  let resolved;
+  try {
+    resolved = await runGit(["rev-parse", "--verify", "--quiet", `${commitSha}^{commit}`], { ...opts, cwd: path });
+  } catch {
+    return fail("git_unavailable");
+  }
+  const resolvedSha = resolved.code === 0 ? resolved.stdout.trim().toLowerCase() : null;
+  if (!resolvedSha || !/^[0-9a-f]{40}$/.test(resolvedSha)) return fail("sha_not_found");
+  const descends = await isAncestor(path, startHead, resolvedSha, opts);
+  let onBranch = false;
+  try {
+    onBranch = (await runGit(["merge-base", "--is-ancestor", resolvedSha, `refs/heads/${branch}`], { ...opts, cwd: path })).code === 0;
+  } catch { /* unanswerable = not on branch */ }
+  const reason = descends !== true ? "not_descendant_of_start_head" : !onBranch ? "not_on_worker_branch" : null;
+  return { resolvedSha, descendsFromStartHead: descends === true, onBranch, reason };
+}
+
+/**
+ * After the exit report: when the server answers with `verify` (a writable delivery awaiting
+ * the daemon's check), run verifyDeliveredSha in the worktree and POST the result. Never throws.
+ */
+export async function verifyAfterExit(rest, attemptUuid, verify, worktreePath, { logger = NOOP_LOGGER, ...opts } = {}) {
+  if (!verify?.deliveryUuid || typeof rest?.verify !== "function") return null;
+  let check;
+  try {
+    check = worktreePath
+      ? await verifyDeliveredSha(worktreePath, verify, opts)
+      : { resolvedSha: null, descendsFromStartHead: false, onBranch: false, reason: "worktree_unknown" };
+  } catch (error) {
+    check = { resolvedSha: null, descendsFromStartHead: false, onBranch: false, reason: "check_failed" };
+    logger.warn(`[Chorus] swarm SHA check for ${attemptUuid} failed: ${error?.message ?? error}`);
+  }
+  if (check.reason) logger.warn(`[Chorus] swarm delivery ${verify.deliveryUuid}: commit ${verify.commitSha} not verified (${check.reason})`);
+  try {
+    return await rest.verify(attemptUuid, { deliveryUuid: verify.deliveryUuid, ...check });
+  } catch {
+    return null;
+  }
+}
+
+/** True when the worktree lock names exactly this attempt and pid (restart reconcile ownership proof). */
+export function lockNames(worktreePath, attemptUuid, pid) {
+  const lock = readLock(worktreePath);
+  return Boolean(lock && lock.attemptUuid === attemptUuid && lock.pid === pid);
+}
+
 // ===== Worktree lock (single writer) =====
 
 /** In-process holders: lock path → { attemptUuid, pid, child }. Shared by every Waker. */
@@ -283,7 +354,7 @@ function writeLock(worktreePath, lock) {
  * pid), or `ambiguous` (alive but its identity cannot be confirmed — never killed, never
  * treated as gone).
  */
-function classifyHolder(worktreePath, lock, { attemptUuid, holders, isAlive, identify, selfPid }) {
+function classifyHolder(worktreePath, lock, { attemptUuid, holders, isAlive, identify, selfPid, isRecordedAttempt }) {
   if (!lock || lock.attemptUuid === attemptUuid) return { state: "free" };
   const local = holders.get(lockPathFor(worktreePath));
   if (local && local.attemptUuid === lock.attemptUuid) {
@@ -295,8 +366,11 @@ function classifyHolder(worktreePath, lock, { attemptUuid, holders, isAlive, ide
   if (Number.isSafeInteger(lock.pid) && lock.pid > 0) {
     const identity = identify(lock.pid, lock.command);
     if (identity === "gone") return { state: "free" };
-    if (identity === "match") return { state: "live", pid: lock.pid };
-    return { state: "ambiguous", reason: "identity_unconfirmed" };
+    // Killable only when BOTH the process looks like our worker AND this host's
+    // swarm-attempts.json recorded that attempt with that pid — a reused pid that happens to
+    // be a group-leading `claude` (an interactive session) is never ours to kill.
+    if (identity === "match" && isRecordedAttempt?.(lock.attemptUuid, lock.pid) === true) return { state: "live", pid: lock.pid };
+    return { state: "ambiguous", reason: identity === "match" ? "attempt_unrecorded" : "identity_unconfirmed" };
   }
   // Acquired but never spawned: owned by the daemon that wrote it.
   if (Number.isSafeInteger(lock.daemonPid) && lock.daemonPid > 0 && lock.daemonPid !== selfPid && isAlive(lock.daemonPid)) {
@@ -315,7 +389,9 @@ function classifyHolder(worktreePath, lock, { attemptUuid, holders, isAlive, ide
  *   killer?: typeof killProcessTree, isAlive?: (pid:number)=>boolean,
  *   identify?: (pid:number, command?:string|null)=>"gone"|"match"|"unknown",
  *   holders?: Map<string, any>, sleep?: (ms:number)=>Promise<void>, pollMs?: number,
- *   killImpl?: (pid:number, signal:string)=>void }} opts  killImpl: injectable process.kill for killProcessTree
+ *   killImpl?: (pid:number, signal:string)=>void, isRecordedAttempt?: (attemptUuid:string, pid:number)=>boolean }} opts
+ *   killImpl: injectable process.kill for killProcessTree; isRecordedAttempt: the swarm-attempts.json proof
+ *   that a foreign lock's pid is this host's recorded worker (absent → never killed, busy)
  * @returns {Promise<{ path: string, lock: object, tookOver: object|null, setPid: (pid:number, child?:any)=>void, release: ()=>void, isHeld: ()=>boolean }>}
  */
 export function acquireLock(worktreePath, opts) {
@@ -341,7 +417,7 @@ async function acquireLockNow(worktreePath, opts) {
   const pollMs = opts.pollMs ?? 100;
   const selfPid = process.pid;
   const file = lockPathFor(worktreePath);
-  const ctx = { attemptUuid, holders, isAlive, identify, selfPid };
+  const ctx = { attemptUuid, holders, isAlive, identify, selfPid, isRecordedAttempt: opts.isRecordedAttempt ?? null };
   const deadline = Date.now() + killTimeoutMs;
 
   let lock = readLock(worktreePath);
@@ -417,7 +493,7 @@ export function isLockHeld(worktreePath, opts = {}) {
   const holder = classifyHolder(worktreePath, lock, {
     attemptUuid: null, holders: opts.holders ?? processHolders, isAlive: opts.isAlive ?? isPidAlive,
     identify: opts.identify ?? ((pid, command) => identifyPid(pid, command, { isAlive: opts.isAlive ?? isPidAlive })),
-    selfPid: process.pid,
+    selfPid: process.pid, isRecordedAttempt: opts.isRecordedAttempt ?? null,
   });
   return holder.state !== "free";
 }
@@ -461,6 +537,9 @@ export function createSwarmWorktreeManager(deps = {}) {
   const logger = deps.logger ?? NOOP_LOGGER;
   const gitOpts = deps.gitOptions ?? {};
   const lockOpts = deps.lockOptions ?? {};
+  // A foreign lock's pid may be killed only when this host recorded that attempt with that pid.
+  const isRecordedAttempt = (attemptUuid, pid) =>
+    (deps.store?.list?.(deps.agentUuid ?? null) ?? []).some((e) => e.attemptUuid === attemptUuid && e.pid === pid);
 
   /**
    * The Waker's `prepareWorktree({ payload, cwd, command })`: resolve the repo, ensure the
@@ -473,7 +552,7 @@ export function createSwarmWorktreeManager(deps = {}) {
     const wt = await ensureWorktree({ repoRoot, runShort, index, baseSha: payload.baseSha, branch: payload.branch }, gitOpts);
     const lock = await acquireLock(wt.path, {
       attemptUuid: payload.attemptUuid, command, logger,
-      killTimeoutMs: deps.killTimeoutMs ?? DEFAULT_KILL_TIMEOUT_MS, ...lockOpts,
+      killTimeoutMs: deps.killTimeoutMs ?? DEFAULT_KILL_TIMEOUT_MS, isRecordedAttempt, ...lockOpts,
     });
     let startHead = null;
     try {
@@ -495,15 +574,8 @@ export function createSwarmWorktreeManager(deps = {}) {
       startHead,
       created: wt.created,
       setPid: (pid, child) => lock.setPid(pid, child),
-      /** The worktree HEAD at exit and whether it descends from startHead (daemon-run check). */
-      async verifyHead() {
-        const state = await inspect(wt.path, gitOpts);
-        return {
-          headSha: state.head,
-          descendsFromStartHead: state.head ? await isAncestor(wt.path, startHead, state.head, gitOpts) : null,
-          clean: state.clean,
-        };
-      },
+      /** After exit: check the DELIVERED commit the server names (`verify`) and report it. */
+      verifyDelivery: (rest, attemptUuid, verify) => verifyAfterExit(rest, attemptUuid, verify, wt.path, { logger, ...gitOpts }),
       cleanup: () => lock.release(),
     };
   }
@@ -544,7 +616,7 @@ export function createSwarmWorktreeManager(deps = {}) {
           continue;
         }
         if (state === "merged") {
-          const removal = await removeIfSafe(record.path, { merged: true, repoRoot: record.repoRoot, logger, ...gitOpts, ...lockOpts });
+          const removal = await removeIfSafe(record.path, { merged: true, repoRoot: record.repoRoot, logger, isRecordedAttempt, ...gitOpts, ...lockOpts });
           if (removal.removed || removal.reason === "missing") {
             await rest.reportWorktree?.(record.workerUuid, { state: "removed" });
             store?.removeWorktree?.(record.path);

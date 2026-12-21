@@ -658,6 +658,12 @@ describe("swarm-run.service on a real database", () => {
         .rejects.toThrow(/commit SHA/);
       await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], mergedWorkerUuids: ["stranger"] }))
         .rejects.toThrow(/not part of this run/);
+      // still `pending` (the daemon has not checked it): neither citable nor mergeable
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [{ text: "t", deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }] }))
+        .rejects.toThrow(/not verified \(pending\)/);
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], mergedWorkerUuids: [w1.worker.uuid] }))
+        .rejects.toThrow(/no daemon-verified commit/);
+      await db.swarmDelivery.update({ where: { uuid: d1.uuid }, data: { shaVerification: "verified", verifiedSha: "abcdef12".padEnd(40, "0") } });
       const done = await svc.finalizeRun(freshAgent(), run.uuid, {
         status: "partially_failed", summary: [{ text: "merged w1", deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }], mergedWorkerUuids: [w1.worker.uuid],
       });
@@ -669,14 +675,12 @@ describe("swarm-run.service on a real database", () => {
       await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "failed", summary: [] })).rejects.toMatchObject({ swarmCode: "invalid_transition" });
     });
 
-    it("rejects a writable delivery without a commitSha or without the startHead ancestry flag", async () => {
+    it("rejects a succeeded writable delivery without a commitSha or the ancestry flag; a failed one may omit both", async () => {
       const writablePlan = { ...PLAN, mode: "writable", baseSha: "abcdef1", workers: PLAN.workers.map((w) => ({ ...w, writeScope: ["src/**"] })) };
       const run = await svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: writablePlan, idempotencyKey: key() });
       const w1 = await workerAuth(run.uuid, 1);
       await expect(svc.deliver(w1.auth, { outcome: "succeeded", summary: "no sha", dedupeKey: "n1" }))
         .rejects.toMatchObject({ swarmCode: "invalid_delivery", status: 400 });
-      await expect(svc.deliver(w1.auth, { outcome: "failed", summary: "no sha", dedupeKey: "n2" }))
-        .rejects.toMatchObject({ swarmCode: "invalid_delivery" });
       await expect(svc.deliver(w1.auth, { outcome: "succeeded", summary: "sha only", commitSha: "abcdef12", dedupeKey: "n3" }))
         .rejects.toThrow(/descendsFromStartHead/);
       await expect(svc.deliver(w1.auth, { outcome: "succeeded", summary: "late commit", commitSha: "abcdef12", descendsFromStartHead: false, dedupeKey: "n4" }))
@@ -684,8 +688,12 @@ describe("swarm-run.service on a real database", () => {
       expect(await db.swarmDelivery.count({ where: { runUuid: run.uuid } })).toBe(0);
       expect((await svc.getRun(freshUser(), run.uuid)).workers[0].status).not.toBe("succeeded");
       const ok = await svc.deliver(w1.auth, { outcome: "succeeded", summary: "ok", commitSha: "abcdef12", descendsFromStartHead: true, dedupeKey: "n5" });
-      expect(ok).toMatchObject({ accepted: true, delivery: { commitSha: "abcdef12" } });
-      expect((await events(run.uuid)).find((e) => e.type === "delivery_accepted")).toMatchObject({ payload: { commitSha: "abcdef12", descendsFromStartHead: true } });
+      expect(ok).toMatchObject({ accepted: true, delivery: { commitSha: "abcdef12", shaVerification: "pending" } });
+      expect((await events(run.uuid)).find((e) => e.type === "delivery_accepted")).toMatchObject({ payload: { commitSha: "abcdef12", workerClaimsDescends: true, shaVerification: "pending" } });
+      // A failed writable worker reports its failure without committing anything.
+      const w2 = await workerAuth(run.uuid, 2);
+      const failed = await svc.deliver(w2.auth, { outcome: "failed", summary: "could not finish", dedupeKey: "f1" });
+      expect(failed).toMatchObject({ accepted: true, delivery: { commitSha: null, shaVerification: null } });
     });
 
     it("finalizes a readonly run without SHAs and without worktrees", async () => {

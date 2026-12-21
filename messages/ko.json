@@ -2697,6 +2697,8 @@
       "progress": "진행",
       "delivery_accepted": "결과물 수락",
       "delivery_late": "늦은 결과물",
+      "delivery_verified": "커밋 검증됨",
+      "delivery_unverified": "커밋 검증 실패",
       "worker_failed": "워커 실패",
       "worker_cancelled": "워커 취소",
       "retry": "재시도",

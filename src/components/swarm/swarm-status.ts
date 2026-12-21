@@ -60,6 +60,8 @@ const EVENT_TONE: Record<string, string> = {
   dispatched: BLUE,
   ack: BLUE,
   delivery_late: AMBER,
+  delivery_verified: GREEN,
+  delivery_unverified: RED,
   heartbeat_stalled: AMBER,
   budget_warning: AMBER,
   no_capable_daemon: AMBER,
@@ -82,7 +84,7 @@ export const WORKER_STATUS_KEYS = Object.keys(WORKER);
 export const ATTEMPT_STATUS_KEYS = Object.keys(ATTEMPT);
 export const EVENT_TYPE_KEYS = [
   "plan_created", "plan_updated", "confirmed", "dispatched", "received", "ack", "heartbeat_stalled", "progress",
-  "delivery_accepted", "delivery_late", "worker_failed", "worker_cancelled", "retry", "no_capable_daemon",
+  "delivery_accepted", "delivery_late", "delivery_verified", "delivery_unverified", "worker_failed", "worker_cancelled", "retry", "no_capable_daemon",
   "budget_warning", "conflict", "delivery_rejected_stale", "late_exit", "worktree_busy", "completed", "finalized",
   "worktree_retained", "cancelled", "worker_succeeded", "attempt_exited", "attempt_lost", "attempt_timed_out",
 ];

@@ -2697,6 +2697,8 @@
       "progress": "進捗",
       "delivery_accepted": "成果物を受理",
       "delivery_late": "遅延した成果物",
+      "delivery_verified": "コミット検証済み",
+      "delivery_unverified": "コミット未検証",
       "worker_failed": "ワーカー失敗",
       "worker_cancelled": "ワーカーキャンセル",
       "retry": "再試行",

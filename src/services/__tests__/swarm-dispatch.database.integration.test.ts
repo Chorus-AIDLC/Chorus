@@ -74,6 +74,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
     ack: typeof import("@/app/api/daemon/swarm-attempts/[uuid]/ack/route");
     exit: typeof import("@/app/api/daemon/swarm-attempts/[uuid]/exit/route");
     worktree: typeof import("@/app/api/daemon/swarm-workers/[uuid]/worktree/route");
+    verify: typeof import("@/app/api/daemon/swarm-attempts/[uuid]/verify/route");
     wContext: typeof import("@/app/api/swarm-worker/context/route");
     wHeartbeat: typeof import("@/app/api/swarm-worker/heartbeat/route");
     wProgress: typeof import("@/app/api/swarm-worker/progress/route");
@@ -121,6 +122,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       ack: await import("@/app/api/daemon/swarm-attempts/[uuid]/ack/route"),
       exit: await import("@/app/api/daemon/swarm-attempts/[uuid]/exit/route"),
       worktree: await import("@/app/api/daemon/swarm-workers/[uuid]/worktree/route"),
+      verify: await import("@/app/api/daemon/swarm-attempts/[uuid]/verify/route"),
       wContext: await import("@/app/api/swarm-worker/context/route"),
       wHeartbeat: await import("@/app/api/swarm-worker/heartbeat/route"),
       wProgress: await import("@/app/api/swarm-worker/progress/route"),
@@ -423,15 +425,81 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: a1.workerUuid } })).toMatchObject({ branch, worktreePath: path, worktreeState: "active" });
       const ackEvent = (await events(run.uuid)).find((e) => e.type === "ack" && e.workerUuid === a1.workerUuid);
       expect(ackEvent?.payload).toMatchObject({ worktree: { workerUuid: a1.workerUuid, baseSha: "abcdef1234567", branch, path, startHead: "abcdef1234567" } });
-      // Exit metadata: the daemon's ancestry check of the worktree HEAD.
-      await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "crashed", pidGone: true,
-        detail: { headSha: "ABCDEF1234568", descendsFromStartHead: true } });
-      expect((await events(run.uuid)).find((e) => e.type === "attempt_exited")?.payload).toMatchObject({ headSha: "abcdef1234568", descendsFromStartHead: true });
+      // An exit without a delivery has nothing to verify.
+      expect((await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "crashed", pidGone: true })).verify).toBeNull();
       const a2 = await attemptOf(run.uuid, 1);
       expect(a2.attempt).toBe(2);
       const busy = await dsp.reportAttemptExit(agent(), a2.uuid, { connectionUuid, exitReason: "worktree_busy", pidGone: true });
       expect(busy.outcome).toBe("failed"); // maxAttemptsPerWorker = 2: attempts exhausted
       expect((await events(run.uuid)).filter((e) => e.type === "worktree_busy")).toHaveLength(1);
+    });
+
+    it("delivered SHAs are verified by the daemon after exit; finalize cites / merges only verified ones", async () => {
+      const run = await startRun(WRITABLE);
+      const [w1, w2] = run.workers;
+      const start = "abcdef1234567";
+      const full = (c: string) => c.repeat(40).slice(0, 40);
+      const workerAuth = (w: { uuid: string; index: number }) =>
+        ({ companyUuid, actorUuid: agentUuid, swarmWorker: { runUuid: run.uuid, workerUuid: w.uuid, attempt: 1, workerIndex: w.index } });
+      const [a1, a2] = [await attemptOf(run.uuid, 1), await attemptOf(run.uuid, 2)];
+      await ack(a1.uuid, { startHead: start });
+      await ack(a2.uuid, { startHead: start });
+      // W1: a bogus commitSha with the worker's flag set to true.
+      const d1 = (await svc.deliver(workerAuth(w1), { outcome: "succeeded", summary: "a", commitSha: "deadbee1", descendsFromStartHead: true, dedupeKey: "1" })).delivery;
+      // W2: a real commit that is NOT the HEAD at exit (the worker committed more afterwards).
+      const d2 = (await svc.deliver(workerAuth(w2), { outcome: "succeeded", summary: "b", commitSha: "bbbbbbb", descendsFromStartHead: true, dedupeKey: "2" })).delivery;
+      expect([d1.shaVerification, d2.shaVerification]).toEqual(["pending", "pending"]);
+      const exit1 = await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "exited", pidGone: true });
+      expect(exit1.verify).toEqual({ deliveryUuid: d1.uuid, commitSha: "deadbee1", startHead: start, branch: w1.branch });
+      // REST: the daemon could not resolve the SHA in the worktree → unverified.
+      const post = (attemptUuid: string, body: unknown) => routes.verify.POST(
+        req(`/api/daemon/swarm-attempts/${attemptUuid}/verify`, { method: "POST", bearer: apiKey, body }), params(attemptUuid));
+      const v1 = await json(await post(a1.uuid, { connectionUuid, deliveryUuid: d1.uuid, resolvedSha: null, descendsFromStartHead: false, onBranch: false, reason: "sha_not_found" }));
+      expect(v1.body.data).toMatchObject({ shaVerification: "unverified", changed: true });
+      // decided once: a later contradicting report changes nothing
+      expect((await dsp.verifyDeliverySha(agent(), a1.uuid, { connectionUuid, deliveryUuid: d1.uuid, resolvedSha: full("deadbee1"), descendsFromStartHead: true, onBranch: true })))
+        .toMatchObject({ shaVerification: "unverified", changed: false });
+      expect((await post(a1.uuid, { connectionUuid })).status).toBe(400);
+      expect((await post(a1.uuid, { connectionUuid: "other", deliveryUuid: d1.uuid })).status).toBe(404);
+      const exit2 = await dsp.reportAttemptExit(agent(), a2.uuid, { connectionUuid, exitReason: "exited", pidGone: true });
+      expect(exit2.verify?.commitSha).toBe("bbbbbbb");
+      // A resolved SHA that is not the delivered one (e.g. the HEAD at exit) never verifies it.
+      await expect(dsp.verifyDeliverySha(agent(), a2.uuid, { connectionUuid, deliveryUuid: "nope", resolvedSha: full("b") }))
+        .rejects.toMatchObject({ swarmCode: "not_found" });
+      expect(await dsp.verifyDeliverySha(agent(), a2.uuid, { connectionUuid, deliveryUuid: d2.uuid, resolvedSha: full("b"), descendsFromStartHead: true, onBranch: true }))
+        .toMatchObject({ shaVerification: "verified" });
+      const evs = await events(run.uuid);
+      expect(evs.find((e) => e.type === "delivery_unverified")).toMatchObject({ workerUuid: w1.uuid, payload: { reasons: expect.arrayContaining(["sha_not_found"]) } });
+      expect(evs.find((e) => e.type === "delivery_verified")).toMatchObject({ workerUuid: w2.uuid, payload: { resolvedSha: full("b") } });
+      const deliveries = await svc.listDeliveries(user, run.uuid);
+      expect(deliveries.map((d) => [d.shaVerification, d.verifiedSha])).toEqual([["unverified", null], ["verified", full("b")]]);
+      // finalize: the unverified delivery is neither citable nor mergeable.
+      await expect(svc.finalizeRun(agent(), run.uuid, { status: "completed", summary: [{ text: "t", deliveryUuid: d1.uuid, attempt: 1, sha: "deadbee1" }] }))
+        .rejects.toThrow(/not verified/);
+      await expect(svc.finalizeRun(agent(), run.uuid, { status: "completed", summary: [], mergedWorkerUuids: [w1.uuid] }))
+        .rejects.toThrow(/no daemon-verified commit/);
+      const done = await svc.finalizeRun(agent(), run.uuid, {
+        status: "partially_failed", summary: [{ text: "w2", deliveryUuid: d2.uuid, attempt: 1, sha: "bbbbbbb" }], mergedWorkerUuids: [w2.uuid],
+      });
+      expect(done.status).toBe("partially_failed");
+    });
+
+    it("a mismatched resolved SHA, a non-descendant or an off-branch commit is unverified", async () => {
+      const run = await startRun(WRITABLE);
+      const cases = [
+        { resolvedSha: "c".repeat(40), descendsFromStartHead: true, onBranch: true, reason: "sha_not_found" },
+        { resolvedSha: "a".repeat(40), descendsFromStartHead: false, onBranch: true, reason: "not_descendant_of_start_head" },
+        { resolvedSha: "a".repeat(40), descendsFromStartHead: true, onBranch: false, reason: "not_on_worker_branch" },
+      ];
+      for (const [i, w] of run.workers.entries()) {
+        const a = await attemptOf(run.uuid, w.index);
+        await ack(a.uuid, { startHead: "abcdef1234567" });
+        const { delivery } = await svc.deliver({ companyUuid, actorUuid: agentUuid, swarmWorker: { runUuid: run.uuid, workerUuid: w.uuid, attempt: 1 } },
+          { outcome: "succeeded", summary: "s", commitSha: "aaaaaaa", descendsFromStartHead: true, dedupeKey: `x${i}` });
+        const { reason, ...check } = cases[i];
+        expect(await dsp.verifyDeliverySha(agent(), a.uuid, { connectionUuid, deliveryUuid: delivery.uuid, ...check })).toMatchObject({ shaVerification: "unverified" });
+        expect((await events(run.uuid)).filter((e) => e.type === "delivery_unverified").at(-1)?.payload).toMatchObject({ reasons: expect.arrayContaining([reason]) });
+      }
     });
 
     it("not_a_git_repo fails the worker without a retry", async () => {

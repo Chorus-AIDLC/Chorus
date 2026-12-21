@@ -63,7 +63,7 @@ import {
   reconcileSwarmAttemptsOnStart, swarmCapabilities,
 } from "./swarm-worker.mjs";
 import { createClaudeReadonlyLadder, probeCliVersion } from "./swarm-selfcheck.mjs";
-import { createSwarmWorktreeManager } from "./swarm-worktree.mjs";
+import { createSwarmWorktreeManager, lockNames, verifyAfterExit } from "./swarm-worktree.mjs";
 import { resolveClaudePath } from "./claude-spawner.mjs";
 import { resolveCodexPath } from "./codex-spawner.mjs";
 import {
@@ -672,7 +672,11 @@ export function buildDaemon(creds, deps = {}) {
       if (swarmEnabled && swarmStore) {
         try {
           await reconcileSwarmAttemptsOnStart({ store: swarmStore, agentUuid: creds.agentUuid ?? null,
-            rest: connections[0].swarmRest, logger, ...deps.swarmReconcileOptions });
+            rest: connections[0].swarmRest, logger,
+            // A writable leftover is ours to kill only while its worktree lock names it.
+            confirmOwner: (entry) => !entry.worktree || lockNames(entry.worktree, entry.attemptUuid, entry.pid),
+            verifyDelivery: (entry, verify) => verifyAfterExit(connections[0].swarmRest, entry.attemptUuid, verify, entry.worktree ?? null, { logger }),
+            ...deps.swarmReconcileOptions });
         } catch (err) {
           logger.warn(`[Chorus] swarm restart reconcile failed: ${err}`);
         }

@@ -2163,7 +2163,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Who**: main agent (for aggregation); any reader of the target may call it. **Gate**: `task:read`.
 
-**Description**: List every delivery of the run, oldest first. Each has `uuid`, `workerUuid`, `attempt`, `accepted`, `outcome` (`succeeded` | `failed`), `summary`, `detail`, `commitSha` and `createdAt`. `accepted: false` marks a late delivery (its worker was already terminal); it changes no state and cannot be cited by `finalize`.
+**Description**: List every delivery of the run, oldest first. Each has `uuid`, `workerUuid`, `attempt`, `accepted`, `outcome` (`succeeded` | `failed`), `summary`, `detail`, `commitSha`, `shaVerification` (`pending` | `verified` | `unverified`, writable only), `verifiedSha` and `createdAt`. `accepted: false` marks a late delivery (its worker was already terminal); it changes no state and cannot be cited by `finalize`.
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2191,7 +2191,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Who**: main agent, only while the run is `aggregating`. **Gate**: `task:write`.
 
-**Description**: Finalize an aggregating run. Every summary item must link an accepted delivery and its attempt; for a writable run every item also needs `sha` (7-40 lowercase hex), equal to the delivery's `commitSha` when the delivery recorded one. Workers listed in `mergedWorkerUuids` are marked `merged`; every other worker with a worktree is marked `retained`. Repeating a finalize with the same status is a no-op.
+**Description**: Finalize an aggregating run. Every summary item must link an accepted delivery and its attempt; for a writable run every item also needs `sha` (7-40 lowercase hex), equal to the delivery's `commitSha`, and the delivery must be daemon-`verified` (`shaVerification`); a failed delivery without `commitSha` is cited without `sha`. Every worker in `mergedWorkerUuids` must have an accepted, `verified` delivery. Workers listed in `mergedWorkerUuids` are marked `merged`; every other worker with a worktree is marked `retained`. Repeating a finalize with the same status is a no-op.
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2249,8 +2249,8 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 | outcome | `"succeeded"` \| `"failed"` | Yes | Shard outcome |
 | summary | string (1-20000) | Yes | Concise result |
 | detail | any | No | Structured detail |
-| commitSha | string | Writable: Yes | Commit SHA of the worker branch head (7-40 lowercase hex). A writable delivery without it is rejected (`invalid_delivery`, 400); `finalize` of a writable run must cite it per summary item |
-| descendsFromStartHead | boolean | Writable: Yes (`true`) | `git merge-base --is-ancestor "$CHORUS_SWARM_START_HEAD" <commitSha>` exited 0. `CHORUS_SWARM_START_HEAD` is the worktree HEAD the daemon recorded under the worktree lock, so commits of an earlier attempt never count as this one's delivery. A writable delivery without `true` is rejected |
+| commitSha | string | Writable `succeeded`: Yes | Commit SHA of the worker branch head (7-40 lowercase hex). A succeeded writable delivery without it is rejected (`invalid_delivery`, 400); a failed one may omit it. The delivery starts `shaVerification: "pending"`; after the worker exits the daemon checks the commit in the worktree (it exists, is reachable from the worker branch and descends from the attempt's startHead) and the server records `verified` (`delivery_verified`) or `unverified` (`delivery_unverified`, worker state unchanged). `finalize` cites and merges only `verified` deliveries |
+| descendsFromStartHead | boolean | Writable `succeeded`: Yes (`true`) | `git merge-base --is-ancestor "$CHORUS_SWARM_START_HEAD" <commitSha>` exited 0. `CHORUS_SWARM_START_HEAD` is the worktree HEAD the daemon recorded under the worktree lock, so commits of an earlier attempt never count as this one's delivery. A succeeded writable delivery without `true` is rejected. This is only the worker's claim; the daemon's own check decides `shaVerification` |
 | dedupeKey | string (1-200) | Yes | Stable key for retries |
 
 **Output**: `{ delivery, accepted, duplicate }`

@@ -1052,7 +1052,12 @@ export class Waker {
     };
     const finish = async (exitReason, detail = null) => {
       const settled = await reportSwarmExit(deps.rest, attemptUuid,
-        { exitReason, pidGone: true, ...(detail ? { detail } : {}) }, { logger: this.logger, sleep });
+        { exitReason, pidGone: true, ...(detail ? { detail } : {}) }, {
+          logger: this.logger, sleep,
+          // Writable: the server names the delivered commit; check THAT SHA in the worktree
+          // (still under our lock) and report it — the worker's own flag is never enough.
+          onAccepted: (data) => (data?.verify ? prepared?.worktreeHandle?.verifyDelivery?.(deps.rest, attemptUuid, data.verify) : null),
+        });
       if (settled && recorded) deps.store?.remove(attemptUuid);
     };
 
@@ -1204,17 +1209,9 @@ export class Waker {
         backendSessionId: result?.backendSessionId ?? null, turnUuid, admission,
         wakeError: clean ? null : result?.wakeError ?? null, rateLimits: flush.rateLimits ?? null,
       });
-      // Writable: the daemon's own ancestry check of the worktree HEAD against startHead
-      // (`git merge-base --is-ancestor`), reported with the exit.
-      let head = null;
-      if (prepared.worktreeHandle?.verifyHead) {
-        try { head = await prepared.worktreeHandle.verifyHead(); } catch { head = null; }
-      }
       const detail = {
         ...(probe.costUsd !== null ? { costUsd: probe.costUsd } : {}),
         ...(probe.tokens > 0 ? { usageTokens: probe.tokens } : {}),
-        ...(head?.headSha ? { headSha: head.headSha } : {}),
-        ...(typeof head?.descendsFromStartHead === "boolean" ? { descendsFromStartHead: head.descendsFromStartHead } : {}),
       };
       await finish(exitReason, Object.keys(detail).length ? detail : null);
       this.logger.info(`[Chorus] ${clean ? "✓" : "!"} ${label} done (${exitReason}, exit=${result?.exitCode ?? "?"}, ${Date.now() - startMs}ms)`);

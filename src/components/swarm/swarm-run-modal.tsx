@@ -528,7 +528,7 @@ function AttemptCard({ attempt, current, deliveries, events, now }: {
   const liveness = attemptLiveness(attempt, now);
   const accepted = deliveries.find((d) => d.accepted) ?? null;
   const late = deliveries.filter((d) => !d.accepted);
-  const notable = events.filter((e) => ["delivery_rejected_stale", "late_exit", "delivery_late", "heartbeat_stalled", "attempt_lost", "attempt_timed_out", "worktree_busy"].includes(e.type));
+  const notable = events.filter((e) => ["delivery_rejected_stale", "late_exit", "delivery_late", "heartbeat_stalled", "attempt_lost", "attempt_timed_out", "worktree_busy", "delivery_unverified"].includes(e.type));
 
   return (
     <section className="flex flex-col gap-3 rounded-md border border-border bg-card p-4" data-testid="swarm-attempt">

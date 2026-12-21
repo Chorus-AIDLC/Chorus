@@ -171,7 +171,7 @@ export class SwarmPrepareError extends Error {
  *   permissionMode?: "chorus"|"yolo",
  *   resolveReadonlyLevel?: () => Promise<string>,  Claude self-check ladder (default harness_sandbox is NEVER assumed: tool_denylist)
  *   prepareWorktree?: (o: { payload: object, cwd: string, command: string|null }) => Promise<{ cwd: string, branch?: string|null,
- *     path?: string|null, baseSha?: string|null, startHead?: string|null, setPid?: Function, verifyHead?: Function, cleanup?: () => void }>,
+ *     path?: string|null, baseSha?: string|null, startHead?: string|null, setPid?: Function, verifyDelivery?: Function, cleanup?: () => void }>,
  *   command?: string|null,            the worker CLI path (the lock's identity check)
  *   writeMcpConfigFn?: typeof writeMcpConfig,
  * }} opts
@@ -275,8 +275,8 @@ export async function prepareSwarmAttempt(opts) {
         branch: worktree.branch ?? null, path: worktree.path ?? null,
       } : null,
       startHead: worktree?.startHead ?? null,
-      /** Writable only: `setPid(pid, child)` (lock identity) and `verifyHead()` (exit ancestry check). */
-      worktreeHandle: worktree ? { setPid: worktree.setPid ?? null, verifyHead: worktree.verifyHead ?? null } : null,
+      /** Writable only: `setPid(pid, child)` (lock identity) and `verifyDelivery(rest, attemptUuid, verify)` (delivered-SHA check). */
+      worktreeHandle: worktree ? { setPid: worktree.setPid ?? null, verifyDelivery: worktree.verifyDelivery ?? null } : null,
       /** Spawner `wake({ swarm })` options. */
       spawn: backend === "claude-code"
         ? { env, unsetEnv, args: claudeArgs, extraArgs }
@@ -362,6 +362,8 @@ export function createSwarmRestClient(opts) {
     ack: (attemptUuid, body) => daemonReport("ack", attemptUuid, body),
     exit: (attemptUuid, { exitReason, pidGone = true, detail, connectionUuid } = {}) =>
       daemonReport("exit", attemptUuid, { exitReason, pidGone, ...(detail ? { detail } : {}) }, connectionUuid),
+    /** The daemon's check of a writable delivery's commit (asked for by the exit response's `verify`). */
+    verify: (attemptUuid, body) => daemonReport("verify", attemptUuid, body),
     /** The worker heartbeat, sent with the attempt's own `chw_` token. */
     heartbeat: (token) => post("heartbeat", "/api/swarm-worker/heartbeat", token, {}),
     /** The run (workers + `worktreeState`), read with the agent key before any worktree cleanup. */
@@ -374,10 +376,16 @@ export function createSwarmRestClient(opts) {
 }
 
 /** Report an attempt exit with bounded retries; resolves true when the server settled it. */
-export async function reportSwarmExit(rest, attemptUuid, report, { attempts = 4, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), logger = NOOP_LOGGER } = {}) {
+export async function reportSwarmExit(rest, attemptUuid, report, { attempts = 4, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), logger = NOOP_LOGGER, onAccepted = null } = {}) {
   for (let i = 0; i < attempts; i++) {
     const result = await rest.exit(attemptUuid, report);
-    if (result?.ok) return true;
+    if (result?.ok) {
+      // e.g. the exit response's `verify` (a writable delivery the daemon must now check).
+      if (onAccepted) {
+        try { await onAccepted(result.data ?? null); } catch { /* best-effort */ }
+      }
+      return true;
+    }
     if (classifyAttemptReport(result) === "final") {
       logger.warn(`[Chorus] swarm exit for attempt ${attemptUuid} refused (${result.status}); not retried`);
       return true;
@@ -570,12 +578,16 @@ export function isPidAlive(pid) {
  */
 export async function reconcileSwarmAttemptsOnStart({ store, agentUuid, rest, logger = NOOP_LOGGER,
   inspectPid = defaultInspectPid, killPid = defaultKillPid, isAlive = isPidAlive,
-  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), killWaitMs = 5_000, reportOptions = {} }) {
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), killWaitMs = 5_000, reportOptions = {},
+  confirmOwner = () => true, verifyDelivery = null }) {
   const entries = store.list(agentUuid);
   const outcomes = [];
   for (const entry of entries) {
-    let pidGone = true;
-    if (isAlive(entry.pid) && inspectPid(entry.pid, entry.command)) {
+    let pidGone = !isAlive(entry.pid);
+    // Killed only when provably our worker: its identity matches AND (writable) the worktree
+    // lock still names this attempt and pid. Anything less is "alive / unconfirmed" — never
+    // killed and never reported gone (a writable retry then keeps waiting).
+    if (!pidGone && inspectPid(entry.pid, entry.command) && confirmOwner(entry)) {
       logger.warn(`[Chorus] swarm attempt ${entry.attemptUuid} outlived the previous daemon (pid ${entry.pid}) — killing it`);
       killPid(entry.pid);
       const deadline = Date.now() + killWaitMs;
@@ -583,7 +595,11 @@ export async function reconcileSwarmAttemptsOnStart({ store, agentUuid, rest, lo
       pidGone = !isAlive(entry.pid);
     }
     const settled = await reportSwarmExit(rest, entry.attemptUuid,
-      { exitReason: "daemon_restart", pidGone, connectionUuid: entry.connectionUuid }, { logger, ...reportOptions });
+      { exitReason: "daemon_restart", pidGone, connectionUuid: entry.connectionUuid }, {
+        logger, ...reportOptions,
+        // The previous daemon may have died before verifying the delivered commit.
+        ...(verifyDelivery && pidGone ? { onAccepted: (data) => verifyDelivery(entry, data?.verify ?? null) } : {}),
+      });
     if (settled && pidGone) store.remove(entry.attemptUuid);
     outcomes.push({ attemptUuid: entry.attemptUuid, pidGone, settled });
   }

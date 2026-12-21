@@ -2697,6 +2697,8 @@
       "progress": "进展",
       "delivery_accepted": "交付已接受",
       "delivery_late": "迟到的交付",
+      "delivery_verified": "提交已校验",
+      "delivery_unverified": "提交未通过校验",
       "worker_failed": "工作者失败",
       "worker_cancelled": "工作者已取消",
       "retry": "重试",

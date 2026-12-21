@@ -2697,6 +2697,8 @@
       "progress": "Progress",
       "delivery_accepted": "Delivery accepted",
       "delivery_late": "Late delivery",
+      "delivery_verified": "Commit verified",
+      "delivery_unverified": "Commit not verified",
       "worker_failed": "Worker failed",
       "worker_cancelled": "Worker cancelled",
       "retry": "Retry",

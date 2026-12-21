@@ -653,23 +653,15 @@ export interface ExitInput {
   /** The daemon verified the process tree is gone (default true). Sets `exitConfirmedAt`. */
   pidGone?: boolean;
   /** Daemon-observed metadata (reported cost / tokens), logged on the exit event. */
-  detail?: {
-    costUsd?: number | null;
-    usageTokens?: number | null;
-    /** Writable: the worktree HEAD at exit and the daemon's `git merge-base --is-ancestor <startHead> <head>`. */
-    headSha?: string | null;
-    descendsFromStartHead?: boolean | null;
-  } | null;
+  detail?: { costUsd?: number | null; usageTokens?: number | null } | null;
 }
 
 /** Only finite, non-negative numbers survive into the event payload. */
-function exitDetail(raw: ExitInput["detail"]): Record<string, number | string | boolean> | null {
+function exitDetail(raw: ExitInput["detail"]): Record<string, number> | null {
   if (!raw) return null;
-  const out: Record<string, number | string | boolean> = {};
+  const out: Record<string, number> = {};
   if (typeof raw.costUsd === "number" && Number.isFinite(raw.costUsd) && raw.costUsd >= 0) out.costUsd = raw.costUsd;
   if (typeof raw.usageTokens === "number" && Number.isSafeInteger(raw.usageTokens) && raw.usageTokens >= 0) out.usageTokens = raw.usageTokens;
-  if (typeof raw.headSha === "string" && /^[0-9a-f]{7,40}$/i.test(raw.headSha)) out.headSha = raw.headSha.toLowerCase();
-  if (typeof raw.descendsFromStartHead === "boolean") out.descendsFromStartHead = raw.descendsFromStartHead;
   return Object.keys(out).length ? out : null;
 }
 
@@ -681,7 +673,28 @@ export type ExitOutcome = EndAttemptOutcome | "late_exit" | "exited";
  * (or fails); the exit of an attempt that already ended is a `late_exit` event (or a
  * plain `attempt_exited` for one that delivered). Idempotent.
  */
-export async function reportAttemptExit(auth: AuthContext, attemptUuid: string, input: ExitInput): Promise<AttemptReportResult & { outcome: ExitOutcome }> {
+/** What the daemon must check in the worktree once the writer is gone (writable, delivered commit). */
+export interface PendingShaVerification {
+  deliveryUuid: string;
+  commitSha: string;
+  startHead: string | null;
+  branch: string | null;
+}
+
+async function pendingVerification(companyUuid: string, attempt: AttemptRow): Promise<PendingShaVerification | null> {
+  const delivery = await prisma.swarmDelivery.findFirst({
+    where: { companyUuid, workerUuid: attempt.workerUuid, attempt: attempt.attempt, accepted: true, shaVerification: "pending" },
+  });
+  if (!delivery?.commitSha) return null;
+  const worker = await prisma.swarmWorker.findFirst({ where: { uuid: attempt.workerUuid, companyUuid }, select: { branch: true } });
+  return { deliveryUuid: delivery.uuid, commitSha: delivery.commitSha, startHead: attempt.startHead, branch: worker?.branch ?? null };
+}
+
+export async function reportAttemptExit(
+  auth: AuthContext,
+  attemptUuid: string,
+  input: ExitInput,
+): Promise<AttemptReportResult & { outcome: ExitOutcome; verify: PendingShaVerification | null }> {
   const exitReason = input.exitReason.trim().slice(0, 100) || "exited";
   const owned = await loadOwnedAttempt(auth, attemptUuid, input.connectionUuid);
   const actor = connectionActor(owned.connection.uuid, owned.connection.host || "daemon");
@@ -745,7 +758,83 @@ export async function reportAttemptExit(auth: AuthContext, attemptUuid: string, 
   }
   const worker = await prisma.swarmWorker.findFirstOrThrow({ where: { uuid: attempt.workerUuid, companyUuid: auth.companyUuid } });
   const run = await prisma.swarmRun.findFirstOrThrow({ where: { uuid: attempt.runUuid, companyUuid: auth.companyUuid } });
-  return { attempt: toAttemptDTO(attempt), current: isCurrent(run, worker, attempt), outcome: result.outcome };
+  return {
+    attempt: toAttemptDTO(attempt), current: isCurrent(run, worker, attempt), outcome: result.outcome,
+    // Writable: the delivered commit the daemon must now verify in the worktree (verifyDeliverySha).
+    verify: run.mode === "writable" ? await pendingVerification(auth.companyUuid, attempt) : null,
+  };
+}
+
+// ===== Delivered-SHA verification (daemon, after the writer exited) =====
+
+const FULL_SHA_RE = /^[0-9a-f]{40}$/;
+
+export interface ShaVerificationInput {
+  connectionUuid: string;
+  deliveryUuid: string;
+  /** The full SHA `git rev-parse --verify <commitSha>^{commit}` resolved to; null = not in the repository. */
+  resolvedSha?: string | null;
+  /** `git merge-base --is-ancestor <startHead> <resolvedSha>`. */
+  descendsFromStartHead?: boolean | null;
+  /** `git merge-base --is-ancestor <resolvedSha> refs/heads/<branch>`. */
+  onBranch?: boolean | null;
+  reason?: string | null;
+}
+
+/**
+ * The daemon's verdict on a writable delivery's commit: it must exist in the worktree, be
+ * reachable from the worker's branch and descend from the attempt's recorded startHead. The
+ * worker's own `descendsFromStartHead` flag is never trusted on its own.
+ *
+ * Choice (documented in design §3.7 / MCP_TOOLS): a failed check marks the delivery
+ * `unverified` and writes a `delivery_unverified` event; the worker's state is unchanged
+ * (its shard result text is still readable), but finalize refuses to cite the SHA or to mark
+ * the worker merged. A passing check marks it `verified` (`delivery_verified`). Decided once;
+ * a repeat report is a no-op.
+ */
+export async function verifyDeliverySha(
+  auth: AuthContext,
+  attemptUuid: string,
+  input: ShaVerificationInput,
+): Promise<{ deliveryUuid: string; shaVerification: string; changed: boolean }> {
+  const owned = await loadOwnedAttempt(auth, attemptUuid, input.connectionUuid);
+  const actor = connectionActor(owned.connection.uuid, owned.connection.host || "daemon");
+  const result = await runTx(async (tx) => {
+    const { run, attempt } = await reloadInTx(tx, auth, owned);
+    const delivery = await tx.swarmDelivery.findFirst({
+      where: { uuid: input.deliveryUuid, companyUuid: auth.companyUuid, workerUuid: attempt.workerUuid, attempt: attempt.attempt, accepted: true },
+    });
+    if (!delivery || !delivery.commitSha || run.mode !== "writable") throw new SwarmError("not_found", "Delivery not found");
+    if (delivery.shaVerification !== "pending") {
+      return { run, shaVerification: delivery.shaVerification ?? "unverified", changed: false };
+    }
+    const resolved = typeof input.resolvedSha === "string" ? input.resolvedSha.trim().toLowerCase() : null;
+    const reasons: string[] = [];
+    if (!resolved || !FULL_SHA_RE.test(resolved) || !resolved.startsWith(delivery.commitSha.toLowerCase())) reasons.push("sha_not_found");
+    if (!attempt.startHead) reasons.push("no_start_head");
+    if (input.descendsFromStartHead !== true) reasons.push("not_descendant_of_start_head");
+    if (input.onBranch !== true) reasons.push("not_on_worker_branch");
+    const verified = reasons.length === 0;
+    const state = verified ? "verified" : "unverified";
+    await tx.swarmDelivery.update({
+      where: { uuid: delivery.uuid },
+      data: { shaVerification: state, verifiedSha: verified ? resolved : null },
+    });
+    await appendEvent(tx, run, {
+      type: verified ? "delivery_verified" : "delivery_unverified",
+      dedupeKey: `sha-verify:${delivery.uuid}`,
+      actor,
+      workerUuid: attempt.workerUuid,
+      attempt: attempt.attempt,
+      payload: {
+        deliveryUuid: delivery.uuid, commitSha: delivery.commitSha, resolvedSha: resolved, startHead: attempt.startHead,
+        ...(verified ? {} : { reasons, ...(input.reason ? { daemonReason: input.reason.slice(0, 100) } : {}) }),
+      },
+    });
+    return { run, shaVerification: state, changed: true };
+  });
+  if (result.changed) emitRunChanged(result.run, "updated");
+  return { deliveryUuid: input.deliveryUuid, shaVerification: result.shaVerification, changed: result.changed };
 }
 
 // ===== Worktree cleanup report (daemon, main agent key) =====

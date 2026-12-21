@@ -1262,6 +1262,10 @@ model SwarmDelivery {
   summary     String // redacted, shown to project members
   detail      Json? // structured output; same visibility as summary
   commitSha   String?
+  /// Writable: the daemon's check of commitSha (pending | verified | unverified); null = none needed.
+  shaVerification String?
+  /// The full SHA the daemon resolved commitSha to in the worker's worktree.
+  verifiedSha String?
   createdAt   DateTime @default(now())
 
   @@index([runUuid])

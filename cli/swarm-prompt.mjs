@@ -48,8 +48,10 @@ export function composeSwarmWorkerPrompt(params) {
     `- chorus_swarm_deliver exactly once at the end, with outcome "succeeded" or "failed", a concise summary, ` +
       `structured detail when useful, and a stable dedupeKey.` +
       (writable
-        ? ` Writable: always pass commitSha = \`git rev-parse HEAD\` (commit first) and descendsFromStartHead = true only if ` +
-          `\`git merge-base --is-ancestor "$CHORUS_SWARM_START_HEAD" <commitSha>\` exits 0 — a delivery without both is rejected.`
+        ? ` Writable, succeeded: commit your finished work, then pass commitSha = \`git rev-parse HEAD\` and ` +
+          `descendsFromStartHead = true only if \`git merge-base --is-ancestor "$CHORUS_SWARM_START_HEAD" <commitSha>\` exits 0; ` +
+          `the daemon re-checks that commit after you exit. Writable, failed: do not commit broken or partial work just to ` +
+          `have a SHA — deliver "failed" with the reason and no commitSha.`
         : ""),
     `You may read the run's Idea, Proposals, Tasks and Documents with chorus_get_idea / chorus_get_proposal / ` +
       `chorus_get_task / chorus_get_document.`,
