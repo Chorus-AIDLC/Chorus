@@ -49,6 +49,18 @@ export function extractApiKey(authHeader: string | null): string | null {
   return null;
 }
 
+/**
+ * An agent may authenticate only while its owner (if any) is an active, non-deleted
+ * member of the same company whose auth method is still enabled. Shared by API-key
+ * and swarm-worker (`chw_`) authentication.
+ */
+export async function isAgentOwnerEligible(agent: { companyUuid: string; ownerUuid: string | null }): Promise<boolean> {
+  if (!agent.ownerUuid) return true;
+  const owner = await getUserAccountState(agent.companyUuid, agent.ownerUuid);
+  return !(!owner || owner.companyUuid !== agent.companyUuid || owner.deletedAt || owner.status !== "active" ||
+    (owner.authType === "local" && (!owner.company.localAuthEnabled || owner.company.oidcEnabled)));
+}
+
 // Validate API Key (UUID-based)
 export async function validateApiKey(
   key: string,
@@ -86,12 +98,8 @@ export async function validateApiKey(
       return { valid: false, error: "API key has expired" };
     }
 
-    if (apiKey.agent.ownerUuid) {
-      const owner = await getUserAccountState(apiKey.agent.companyUuid, apiKey.agent.ownerUuid);
-      if (!owner || owner.companyUuid !== apiKey.agent.companyUuid || owner.deletedAt || owner.status !== "active" ||
-          (owner.authType === "local" && (!owner.company.localAuthEnabled || owner.company.oidcEnabled))) {
-        return { valid: false, error: "Agent owner is not eligible" };
-      }
+    if (!(await isAgentOwnerEligible(apiKey.agent))) {
+      return { valid: false, error: "Agent owner is not eligible" };
     }
 
     // Update last used time (async, fire-and-forget) - use uuid

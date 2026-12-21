@@ -12,8 +12,61 @@ import { accessibleProjectUuids } from "@/services/project-access.service";
 import type { AgentAuthContext, AgentRole } from "@/types/auth";
 import { computeEffectivePermissions } from "@/lib/authz/permissions";
 import logger from "@/lib/logger";
+import {
+  SWARM_WORKER_FORBIDDEN,
+  SWARM_WORKER_TOOLS,
+  SwarmWorkerForbiddenError,
+  extractMcpToolCalls,
+} from "@/lib/swarm-worker-guard";
+import { WORKER_TOKEN_PREFIX, recordStaleRejection, validateWorkerToken } from "@/services/swarm-credential.service";
+import { assertWorkerToolCallAllowed } from "@/mcp/tools/swarm-worker-guard";
 
 const mcpLogger = logger.child({ module: "mcp" });
+
+function forbidden(error: SwarmWorkerForbiddenError) {
+  return NextResponse.json(
+    { success: false, error: { code: SWARM_WORKER_FORBIDDEN, message: error.message } },
+    { status: 403 },
+  );
+}
+
+/**
+ * A `chw_` request. A stale credential calling a worker tool leaves one metadata-only
+ * `delivery_rejected_stale` event per tool; any stale / unknown token is 401. A call to
+ * anything outside the worker allow-list, or a read outside the run's scope, is an
+ * HTTP 403 before the transport runs; the per-request server additionally registers
+ * only the allow-listed tools (createMcpServer + enableSwarmWorkerGuard).
+ */
+async function handleWorkerRequest(request: NextRequest, token: string): Promise<Response> {
+  const bodyText = await request.clone().text();
+  const calls = extractMcpToolCalls(bodyText);
+  const result = await validateWorkerToken(token);
+  if (!result) {
+    return NextResponse.json({ error: "Invalid worker token" }, { status: 401 });
+  }
+  if ("stale" in result) {
+    const workerTools = new Set(calls.map((call) => call.name).filter((name) => (SWARM_WORKER_TOOLS as readonly string[]).includes(name)));
+    for (const name of workerTools) {
+      await recordStaleRejection(result.stale, {
+        endpoint: `mcp:${name}`,
+        bodyBytes: Buffer.byteLength(bodyText),
+        reason: result.reason,
+      });
+    }
+    return NextResponse.json({ error: "Worker token is no longer valid" }, { status: 401 });
+  }
+  const auth = result.ok;
+  try {
+    for (const call of calls) await assertWorkerToolCallAllowed(auth, call.name, call.args);
+  } catch (error) {
+    if (error instanceof SwarmWorkerForbiddenError) return forbidden(error);
+    throw error;
+  }
+  const transport = new WebStandardStreamableHTTPServerTransport({});
+  const server = createMcpServer(auth);
+  await server.connect(transport);
+  return transport.handleRequest(request);
+}
 
 // POST /api/mcp - MCP HTTP Endpoint
 export async function POST(request: NextRequest) {
@@ -27,6 +80,11 @@ export async function POST(request: NextRequest) {
         { error: "Missing or invalid API key" },
         { status: 401 }
       );
+    }
+
+    // Swarm worker token: only the worker allow-list, never the agent's full surface.
+    if (apiKey.startsWith(WORKER_TOKEN_PREFIX)) {
+      return handleWorkerRequest(request, apiKey);
     }
 
     const validation = await validateApiKey(apiKey);

@@ -9,6 +9,8 @@ import { registerAdminTools } from "./tools/admin";
 import { registerSessionTools } from "./tools/session";
 import { enableToolCallLogging } from "./tools/tool-logger";
 import { enablePresence } from "./tools/presence";
+import { enableSwarmWorkerGuard } from "./tools/swarm-worker-guard";
+import { isSwarmWorkerContext } from "@/lib/swarm-worker-guard";
 import type { AgentAuthContext } from "@/types/auth";
 
 // MCP Server factory function
@@ -20,6 +22,11 @@ export function createMcpServer(auth: AgentAuthContext): McpServer {
 
   // Enable tool-call logging (must be before enablePresence so it wraps the outermost layer)
   enableToolCallLogging(server, auth);
+
+  // Swarm worker (`chw_`) contexts: deny-by-default. Installed before every other
+  // registration so it filters ALL modules below (public, session, gated, future ones)
+  // down to the worker allow-list, and scope-checks reads before presence runs.
+  if (isSwarmWorkerContext(auth)) enableSwarmWorkerGuard(server, auth);
 
   // Enable presence event emission for all tools (must be called before registerTool calls)
   enablePresence(server, auth);

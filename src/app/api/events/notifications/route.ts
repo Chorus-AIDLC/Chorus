@@ -8,6 +8,7 @@
 //    subject to that header limitation. This is its primary wake channel.
 
 import { getAuthContext } from "@/lib/auth";
+import { swarmWorkerForbiddenResponse } from "@/lib/swarm-worker-guard";
 import { createSseAuthGate } from "@/lib/sse-auth";
 import { eventBus, controlEventName, type ProjectAccessChangedEvent } from "@/lib/event-bus";
 import { canActorAccessProject, membershipPrincipal } from "@/services/project-access.service";
@@ -30,7 +31,15 @@ import { NextRequest } from "next/server";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  const auth = await getAuthContext(request);
+  let auth;
+  try {
+    auth = await getAuthContext(request);
+  } catch (error) {
+    // Not wrapped by withErrorHandler: map the swarm-worker denial to its 403 here.
+    const denied = swarmWorkerForbiddenResponse(error);
+    if (denied) return denied;
+    throw error;
+  }
   if (!auth) {
     return new Response("Unauthorized", { status: 401 });
   }

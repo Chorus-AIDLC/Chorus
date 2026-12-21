@@ -11,7 +11,8 @@
 // and emits `eventBus.emitChange({entityType: "swarm_run"})` only AFTER the commit.
 //
 // Later tasks plug in through injected hooks (`setSwarmRunHooks`): credential revoke
-// (Task 2), interrupt control + dispatch (Task 3). The defaults are no-ops.
+// (Task 2, wired by default to swarm-credential.service), interrupt control + dispatch
+// (Task 3, no-ops by default).
 
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
@@ -27,6 +28,7 @@ import {
 import * as notificationService from "@/services/notification.service";
 import { createTurnAndResolveTarget } from "@/services/notification-turn";
 import { createWakeContext } from "@/services/daemon-wake-context";
+import { revokeForRun, swarmWorkerLabel } from "@/services/swarm-credential.service";
 import {
   isTargetActionable,
   readTargetStatus,
@@ -89,20 +91,25 @@ export interface SwarmRunHooks {
   dispatchPending(companyUuid: string, runUuid: string): Promise<void>;
 }
 
-const NOOP_HOOKS: SwarmRunHooks = {
-  revokeCredentials: async () => {},
+// Credential revocation is wired to swarm-credential.service by default (Task 2), so
+// every process that mutates a run revokes tokens without any start-up registration.
+// Interrupt + dispatch stay no-ops until Task 3 injects them.
+const DEFAULT_HOOKS: SwarmRunHooks = {
+  revokeCredentials: async (tx, scope) => {
+    await revokeForRun(tx, scope);
+  },
   interruptAttempts: async () => {},
   dispatchPending: async () => {},
 };
 
-let hooks: SwarmRunHooks = { ...NOOP_HOOKS };
+let hooks: SwarmRunHooks = { ...DEFAULT_HOOKS };
 
 export function setSwarmRunHooks(partial: Partial<SwarmRunHooks>): void {
   hooks = { ...hooks, ...partial };
 }
 
 export function resetSwarmRunHooks(): void {
-  hooks = { ...NOOP_HOOKS };
+  hooks = { ...DEFAULT_HOOKS };
 }
 
 // ===== Actors / helpers =====
@@ -125,11 +132,10 @@ function actorFromAuth(auth: AuthContext): EventActor {
 }
 
 function workerActor(auth: SwarmAttemptAuth): EventActor {
-  const index = auth.swarmWorker.workerIndex;
   return {
     actorType: "worker",
     actorUuid: auth.actorUuid,
-    actorLabel: `${auth.agentName || "agent"} · worker ${index ?? "?"}`,
+    actorLabel: swarmWorkerLabel(auth.agentName, auth.swarmWorker.workerIndex),
   };
 }
 
