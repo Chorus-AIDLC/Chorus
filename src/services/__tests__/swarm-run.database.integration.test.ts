@@ -665,12 +665,20 @@ describe("swarm-run.service on a real database", () => {
       await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], mergedWorkerUuids: [w1.worker.uuid] }))
         .rejects.toThrow(/no daemon-verified commit/);
       await db.swarmDelivery.update({ where: { uuid: d1.uuid }, data: { shaVerification: "verified", verifiedSha: "abcdef12".padEnd(40, "0") } });
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "partially_failed", summary: [], mergedWorkerUuids: [w1.worker.uuid], conflicts: [{ workerUuid: w1.worker.uuid }] }))
+        .rejects.toThrow(/cannot also be marked merged/);
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "partially_failed", summary: [], conflicts: [{ workerUuid: "stranger" }] }))
+        .rejects.toThrow(/not part of this run/);
       const done = await svc.finalizeRun(freshAgent(), run.uuid, {
         status: "partially_failed", summary: [{ text: "merged w1", deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }], mergedWorkerUuids: [w1.worker.uuid],
+        conflicts: [{ workerUuid: w2.worker.uuid, files: ["src/a.ts"], detail: "merge aborted, branch kept" }],
+      });
+      expect((await events(run.uuid)).find((e) => e.type === "conflict")).toMatchObject({
+        workerUuid: w2.worker.uuid, payload: { files: ["src/a.ts"], detail: "merge aborted, branch kept" },
       });
       expect(done).toMatchObject({ status: "partially_failed", summary: [{ deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }] });
       expect(done.workers.map((w) => w.worktreeState)).toEqual(["merged", "retained"]);
-      expect((await events(run.uuid)).at(-1)).toMatchObject({ type: "finalized", payload: { retainedWorkerUuids: [w2.worker.uuid] } });
+      expect((await events(run.uuid)).at(-1)).toMatchObject({ type: "finalized", payload: { retainedWorkerUuids: [w2.worker.uuid], conflictWorkerUuids: [w2.worker.uuid] } });
       const replay = await svc.finalizeRun(freshAgent(), run.uuid, { status: "partially_failed", summary: [] });
       expect(replay.endedAt).toBe(done.endedAt);
       await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "failed", summary: [] })).rejects.toMatchObject({ swarmCode: "invalid_transition" });

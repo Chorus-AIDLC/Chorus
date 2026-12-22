@@ -2200,6 +2200,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 | status | `"completed"` \| `"partially_failed"` \| `"failed"` | Yes | Final run status |
 | summary | array (max 100) | Yes | `{ text, deliveryUuid, attempt, sha? }` items |
 | mergedWorkerUuids | string[] | No | Workers whose branches were merged (default `[]`) |
+| conflicts | array (max 8) | No | Writable: `{ workerUuid, files?, detail? }` for each worker whose branch could not be merged. Each becomes one `conflict` run event; a worker cannot be both a conflict and merged |
 
 **Output**: Run detail JSON
 

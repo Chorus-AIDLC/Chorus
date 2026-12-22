@@ -1248,6 +1248,12 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     const unknown = input.mergedWorkerUuids.find((uuid) => !workerUuids.has(uuid));
     if (unknown) throw new SwarmError("invalid_summary", `Worker ${unknown} is not part of this run`);
     const merged = new Set(input.mergedWorkerUuids);
+    const conflictUnknown = input.conflicts.find((c) => !workerUuids.has(c.workerUuid));
+    if (conflictUnknown) throw new SwarmError("invalid_summary", `Worker ${conflictUnknown.workerUuid} is not part of this run`);
+    const conflictMerged = input.conflicts.find((c) => merged.has(c.workerUuid));
+    if (conflictMerged) {
+      throw new SwarmError("invalid_summary", `Worker ${conflictMerged.workerUuid} is reported as a conflict and cannot also be marked merged`);
+    }
     if (run.mode === "writable" && merged.size) {
       // Mergeable = the worker's accepted delivery carries a daemon-verified commit.
       const verified = new Set((await tx.swarmDelivery.findMany({
@@ -1272,11 +1278,26 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
       where: { uuid: runUuid, companyUuid: auth.companyUuid, status: "aggregating" },
       data: { status: input.status, summary: json(redactSecrets(input.summary)), endedAt: new Date() },
     });
+    const workerByUuid = new Map(workers.map((worker) => [worker.uuid, worker]));
+    for (const conflict of input.conflicts) {
+      const worker = workerByUuid.get(conflict.workerUuid)!;
+      await appendEvent(tx, run, {
+        type: "conflict",
+        dedupeKey: `conflict:${runUuid}:${conflict.workerUuid}`,
+        workerUuid: conflict.workerUuid,
+        attempt: worker.currentAttempt || undefined,
+        actor,
+        payload: redactSecrets({ branch: worker.branch, files: conflict.files ?? [], detail: conflict.detail ?? null }),
+      });
+    }
     await appendEvent(tx, run, {
       type: "finalized",
       dedupeKey: `finalize:${runUuid}`,
       actor,
-      payload: { status: input.status, conclusions: input.summary.length, mergedWorkerUuids: [...merged], retainedWorkerUuids: retained },
+      payload: {
+        status: input.status, conclusions: input.summary.length, mergedWorkerUuids: [...merged], retainedWorkerUuids: retained,
+        conflictWorkerUuids: input.conflicts.map((c) => c.workerUuid),
+      },
     });
     return { run, changed: true };
   });

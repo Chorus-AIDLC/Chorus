@@ -202,6 +202,12 @@ export const finalizeSchema = z.object({
   status: z.enum(["completed", "partially_failed", "failed"]),
   summary: z.array(swarmSummaryItemSchema).max(100),
   mergedWorkerUuids: z.array(z.string().min(1)).max(SWARM_LIMITS.maxWorkers).default([]),
+  /** Writable: workers whose branch could not be merged; each becomes a `conflict` run event. */
+  conflicts: z.array(z.object({
+    workerUuid: z.string().min(1),
+    files: z.array(text(500)).max(50).optional(),
+    detail: z.string().trim().max(4000).optional(),
+  })).max(SWARM_LIMITS.maxWorkers).default([]),
 });
 export type SwarmFinalizeInput = z.input<typeof finalizeSchema>;
 

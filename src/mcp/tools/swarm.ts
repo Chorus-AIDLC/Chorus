@@ -115,9 +115,14 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
         sha: z.string().optional(),
       })),
       mergedWorkerUuids: z.array(z.string()).optional(),
+      conflicts: z.array(z.object({
+        workerUuid: z.string(),
+        files: z.array(z.string()).optional().describe("Conflicting file paths"),
+        detail: z.string().optional().describe("What conflicted and what you did (e.g. merge aborted, branch kept)"),
+      })).optional().describe("Writable: workers whose branch could not be merged. Each is logged as a `conflict` run event; do not also list them in mergedWorkerUuids."),
     }),
-  }, async ({ runUuid, status, summary, mergedWorkerUuids }) =>
-    call(() => swarm.finalizeRun(auth, runUuid, { status, summary, mergedWorkerUuids: mergedWorkerUuids ?? [] })));
+  }, async ({ runUuid, status, summary, mergedWorkerUuids, conflicts }) =>
+    call(() => swarm.finalizeRun(auth, runUuid, { status, summary, mergedWorkerUuids: mergedWorkerUuids ?? [], conflicts: conflicts ?? [] })));
 
   // ===== Worker (chw_ credential only) =====
 

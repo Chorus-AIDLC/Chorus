@@ -539,7 +539,7 @@ git merge --no-ff <worker.branch>
 ```
 
 - The worktrees share your repository, so no `git fetch` is needed. Check that the branch head equals the delivery's `commitSha`.
-- **On a conflict, stop.** Run `git merge --abort`, keep the worker's branch, and do not drop or rewrite the worker's changes to make the merge pass. Leave that worker out of `mergedWorkerUuids`, describe the conflict (branch and files) in the finalize summary and in a comment on the Task (`chorus_add_comment`), and finalize as `partially_failed`. Unmerged branches and worktrees are kept (`retained`), never deleted for you.
+- **On a conflict, stop.** Run `git merge --abort`, keep the worker's branch, and do not drop or rewrite the worker's changes to make the merge pass. Leave that worker out of `mergedWorkerUuids`, list it in the finalize `conflicts` input (`{ workerUuid, files, detail }`, logged as one `conflict` run event per worker), describe the conflict (branch and files) in the finalize summary and in a comment on the Task (`chorus_add_comment`), and finalize as `partially_failed`. Unmerged branches and worktrees are kept (`retained`), never deleted for you.
 - Run the project's tests after the merges, before you finalize.
 
 ### Step 6: Finalize
