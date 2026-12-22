@@ -524,7 +524,7 @@ Once the plan is proposed (or the run is running), END YOUR TURN. Do not poll `c
 
 ### Step 3: Handle the `swarm_run_completed` wake
 
-The completion wake (`swarm_run_completed`) arrives in the target's session: `task:<taskUuid>` for a Task run, the Idea session for an Idea or Proposal run. Its message counts succeeded, failed and cancelled workers and reports known token usage. The run is now `aggregating`; only you can move it on.
+The completion wake (`swarm_run_completed`) arrives in the target's session: `task:<taskUuid>` for a Task run, the Idea session for an Idea or Proposal run. Its message names the run UUID (use it for `chorus_swarm_get_deliveries`, `chorus_swarm_get_run` and `chorus_swarm_finalize`; the notification entity is the target, which may carry several runs), counts succeeded, failed and cancelled workers and reports known token usage. The run is now `aggregating`; only you can move it on.
 
 ### Step 4: Read the deliveries
 

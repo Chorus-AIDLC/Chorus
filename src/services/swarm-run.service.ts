@@ -1064,10 +1064,13 @@ async function targetTitle(companyUuid: string, type: string, uuid: string): Pro
   return row?.title ?? "Swarm run";
 }
 
-export function buildCompletionMessage(counts: Record<string, number>, usage: SwarmUsageDTO): string {
+export function buildCompletionMessage(counts: Record<string, number>, usage: SwarmUsageDTO, runUuid?: string): string {
   const unreported = usage.unreportedTurns ? `, ${usage.unreportedTurns} turns not reported` : "";
+  // The run UUID must be in the wake text: the notification's entity is the run's TARGET
+  // (Task / Idea / Proposal), and a target can carry several runs, so without it the main
+  // agent cannot tell which run to read and finalize.
   return (
-    `Swarm run finished: ${counts.succeeded ?? 0} succeeded, ${counts.failed ?? 0} failed, ` +
+    `Swarm run ${runUuid ? `${runUuid} ` : ""}finished: ${counts.succeeded ?? 0} succeeded, ${counts.failed ?? 0} failed, ` +
     `${counts.cancelled ?? 0} cancelled. Known usage ${usage.knownTotalTokens} tokens` +
     ` across ${usage.reportedTurns} turns${unreported}.`
   );
@@ -1114,7 +1117,7 @@ export async function deliverCompletion(
     entityTitle: title,
     projectName: project?.name ?? "",
     action: "swarm_run_completed",
-    message: buildCompletionMessage(countStatuses(workers), usage),
+    message: buildCompletionMessage(countStatuses(workers), usage, run.uuid),
     actorType: run.createdByType,
     actorUuid: run.createdByUuid,
     actorName: name,

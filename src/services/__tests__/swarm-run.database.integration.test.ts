@@ -561,6 +561,7 @@ describe("swarm-run.service on a real database", () => {
       const wakes = await db.notification.findMany({ where: { companyUuid, action: "swarm_run_completed" } });
       expect(wakes.map((n) => n.recipientType).sort()).toEqual(["agent", "user"]);
       expect(wakes[0].message).toContain("1 succeeded, 1 failed, 0 cancelled");
+      expect(wakes.every((n) => n.message.includes(`Swarm run ${run.uuid} finished`))).toBe(true);
       const turns = await db.daemonSessionTurn.findMany({ where: { trigger: "swarm_run_completed", session: { companyUuid } }, include: { session: true } });
       expect(turns).toHaveLength(1);
       expect(turns[0].session.sessionId).toBe(`task:${taskUuid}`);
