@@ -2,10 +2,8 @@
 
 ## Why
 
-Google Antigravity CLI (`agy`) can now run on Amazon Bedrock models through
-bedrock-access-gateway, which added a Gemini API surface (`/api/v1beta`) in commit
-`7e7619f` (2026-12-03). That puts `agy` on the same `global.anthropic.claude-opus-5-5` model
-Chorus agents already use. Chorus supports Claude Code, Codex/TRAE, OpenClaw, Kiro, Pi, dsh and
+Google's latest Gemini models perform well, and Google Antigravity CLI (`agy`) is the agent CLI
+that runs them. Chorus supports Claude Code, Codex/TRAE, OpenClaw, Kiro, Pi, dsh and
 Hermes. agy users can't join the AI-DLC loop today: no Chorus MCP wiring, no lifecycle hooks, and the
 daemon can't wake them.
 
@@ -29,7 +27,7 @@ daemon can't wake them.
   mode, classifies wake errors, and syncs interactive `chorus agents run agy` sessions.
 - **Server/UI recognition.** Adds the `agy` client type, wake-error source, presence label, an install guide
   tab, and i18n strings.
-- **Docs.** Adds `docs/CONNECT_AGY.md` (including the bedrock-access-gateway setup for agy) and updates
+- **Docs.** Adds `docs/CONNECT_AGY.md` (including model setup for agy) and updates
   daemon/other-agent docs and the `chorus-cli`/`docs` skill docs on both surfaces.
 - **Packaging evaluation first.** Before building, T1 evaluates the five options in `design.md` (A–E)
   and records the choice there:

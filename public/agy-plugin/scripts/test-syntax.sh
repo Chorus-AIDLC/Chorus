@@ -127,7 +127,7 @@ mkdir -p "$MOCK_BIN" "$MOCK_DIR"
 : >"$MOCK_LOG"
 cat >"$MOCK_BIN/chorus" <<'MOCK'
 #!/usr/bin/env bash
-if [ "${1:-}" = "--version" ]; then echo "0.24.1"; exit 0; fi
+if [ "${1:-}" = "--version" ]; then echo "0.25.0"; exit 0; fi
 if [ "${1:-}" = "mcp" ] && [ "${2:-}" = "call" ]; then
   printf '%s %s\n' "$3" "${4:-}" >>"$MOCK_LOG"
   if [ -f "$MOCK_DIR/$3.json" ]; then cat "$MOCK_DIR/$3.json"; else echo '{}'; fi

@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.25.0] - 2026-12-18
+
+### Added
+
+- **Pending view**: New `/pending` page listing everything waiting on you — proposals to approve, tasks to verify, elaborations, interrupted or failed executions, offline agents — with inline approve/reject/verify/reopen guarded against stale data, a sidebar count badge, "No longer pending" badges on resolved notifications, and an optional daily digest. (#657)
+- **Antigravity CLI (agy)**: New agy plugin, `chorus agents add` installer, daemon backend (headless wake, resume, permission postures) and `chorus agents run agy` session sync. (#659)
+- **Plan limits**: The CLI reports Claude and Codex plan rate-limit snapshots per wake (not yet stored server-side) and uploads token usage for hand-started Claude sessions. (#660)
+
+### Fixed
+
+- **Daemon background spawn**: Close the leaked log fd and handle a failed spawn instead of crashing or writing an empty pidfile. (#658)
+- **Default login**: Compare the default-user password in constant time. (#662)
+- **Vite advisory**: Bump `vite` to `^8.3.8` for GHSA-p4f5-76q4-ffq7. (#664)
+
+### Plugin
+
+- **Versions**: Upgraded all eight plugins (now including Antigravity CLI), the standalone skills and the four coordinated npm packages to `0.25.0`. Standalone skills now follow the app version instead of their own 0.17.x sequence.
+
+---
+
 ## [0.24.1] - 2026-11-14
 
 ### Added

@@ -91,6 +91,8 @@ cd ../..
 # packages/chorus-hermes/chorus-mcp/plugin.json  -> "version": "X.Y.Z"
 # packages/chorus-hermes/chorus/skills/*/SKILL.md -> frontmatter metadata.version: X.Y.Z
 #   e.g. sed -i 's/^\(  version: \).*/\1X.Y.Z/' packages/chorus-hermes/chorus/skills/*/SKILL.md
+# Standalone skills also track the app version:
+# public/skill/*/SKILL.md -> frontmatter metadata.version: X.Y.Z (every skill)
 # Never commit a commit SHA for Hermes installs; users resolve v<X.Y.Z> to its
 # peeled SHA at install time (see packages/chorus-hermes/README.md).
 ```
@@ -222,6 +224,7 @@ gh release view vX.Y.Z
 - [ ] CHANGELOG draft presented to user and **approved**
 - [ ] CHANGELOG.md written with approved content
 - [ ] Root, OpenClaw, dsh, and chorus-pi package versions are the same `X.Y.Z`
+- [ ] Every `public/skill/*/SKILL.md` `metadata.version` is the same `X.Y.Z`
 - [ ] Hermes `chorus/plugin.yaml`, `chorus-mcp/plugin.json` and every `chorus/skills/*/SKILL.md` `metadata.version` are the same `X.Y.Z`
 - [ ] OpenClaw `package-lock.json` refreshed for `X.Y.Z` (chorus-pi needs no lockfile refresh)
 - [ ] Changes committed and pushed to `develop`

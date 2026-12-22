@@ -900,7 +900,7 @@ agy --input-format stream-json --output-format stream-json [--conversation <id>]
 - agy has no `SessionEnd` hook; sessions close on `Stop` or by server-side inactivity,
   and post-tool reminders arrive on the next model call (`PreInvocation`).
 
-Setup (including the bedrock-access-gateway model config) is in
+Setup (including model configuration) is in
 [CONNECT_AGY.md](CONNECT_AGY.md).
 
 ---

@@ -21,28 +21,9 @@ The installer puts `agy` in `~/.local/bin`, so make sure that directory is on yo
 
 ## Step 2: Configure a model
 
-agy must be able to call a model before Chorus can use it. Check with `agy models` and `agy -p "Reply with exactly: pong"`. With Google sign-in, agy's default models work as they are.
+agy must be able to call a model before Chorus can use it. Sign in with Google the first time you run `agy`; agy's default Gemini models then work as they are. Check with `agy models` and `agy -p "Reply with exactly: pong"`.
 
-To run **Claude models through a [bedrock-access-gateway](https://github.com/ChenNima/bedrock-access-gateway)**, edit `~/.gemini/config/config.json` (keep it `chmod 600`, because it holds the gateway key). This configuration is verified working:
-
-```json
-{
-  "gateway": {"enabled": true, "url": "https://<your gateway host>/api", "apiKey": "<gateway API key>", "wireProtocol": "genai"},
-  "models": {"defaultModelId": "global.anthropic.claude-opus-5-5",
-    "list": [{"modelId": "global.anthropic.claude-opus-5-5", "displayName": "Claude Opus 5.5", "supportsThinking": true, "supportsThoughtCirculation": true, "supportsImages": true}]}
-}
-```
-
-Notes:
-
-- `url` is the gateway **root, without `/v1`**. agy appends `/v1beta` itself.
-- `https` is required unless the gateway runs on `localhost`.
-- Model ids must contain `claude`, `gpt` or `gemini`.
-- Prefer `"wireProtocol": "genai"`.
-- With the gateway enabled, no Google sign-in is needed.
-- See the gateway's `docs/Usage.md`, section "Using the Antigravity CLI (agy)", for gateway-side setup.
-
-Chorus **never writes** `config.json`. Your model and gateway configuration belong to you.
+Chorus **never writes** `~/.gemini/config/config.json`. Your model configuration belongs to you.
 
 ## Step 3: Run chorus agents add
 
@@ -131,7 +112,7 @@ The command runs in the wake's cwd.
 - **`replacing the Chorus MCP key previously registered for another agent`**: the global `chorus` MCP server held a different key, which has now been replaced. agy supports one Chorus identity per OS user (see Limitations).
 - **`chorus agents run agy` uploads nothing / `ownership_unconfirmed`**: the plugin is missing or disabled, so this launch's conversation could not be confirmed. Re-run `chorus agents add --agents agy`.
 - **`MCP NOT configured: no agy agent key`**: re-run with `--url` / `--api-key`, or run `chorus agents add --agents agy` interactively.
-- **The model call fails or returns 404**: check the gateway `url`. It must be the root without `/v1`, and it must use https unless it is on localhost. Also check that the model id contains `claude`, `gpt` or `gemini`.
+- **The model call fails**: run `agy` interactively to confirm you are signed in, and check that `agy models` lists the model you expect.
 - **Tools are denied in daemon wakes**: the agent runs in the `chorus` posture. Switch it to yolo if it should write code.
 
 ## Next

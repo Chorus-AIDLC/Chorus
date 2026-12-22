@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "chorus",
   "displayName": "Chorus",
-  "version": "0.24.1",
+  "version": "0.25.0",
   "description": "Chorus AI-DLC for the Antigravity CLI: Idea → Proposal → Task → Verify skills, read-only reviewers, and session lifecycle hooks.",
   "logo": "assets/logo.svg",
   "author": {
