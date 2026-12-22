@@ -450,6 +450,19 @@ describe("exec_interrupted", () => {
     interruptedReason: "user", status: "interrupted", updatedAt: t("2026-11-22T00:00:00Z"), ...extra,
   });
 
+  it("skips an interrupted swarm attempt execution but keeps a normal task execution", async () => {
+    setDb({
+      idea: [idea("idea-1")],
+      task: [task("T", { status: "in_progress" })],
+      daemonExecution: [
+        exec("ex-swarm", { entityType: "swarm_worker", entityUuid: "worker-1", sessionId: "swarm:worker-1:2" }),
+        exec("ex-task", { sessionId: "task:T" }),
+      ],
+    });
+    const keys = (await buildPendingItems(auth, { now: NOW, types: ["exec_interrupted"] })).map((i) => i.key);
+    expect(keys).toEqual(["exec_interrupted:ex-task"]);
+  });
+
   it("is shown to the agent owner with stalledItems = 1 + open dependents", async () => {
     setDb({
       idea: [idea("idea-1")],
@@ -592,6 +605,22 @@ describe("exec_failed_turn", () => {
       impact: { stalledItems: 1 },
       actions: ["open_session", "open"],
     });
+  });
+
+  it("skips swarm attempt sessions but keeps a normal task session with a wakeError", async () => {
+    setDb({
+      idea: [idea("idea-1")],
+      daemonSession: [
+        session("s-swarm", { sessionId: "swarm:worker-1:1" }),
+        session("s-task", { sessionId: "task:T" }),
+      ],
+      daemonSessionTurn: [
+        turn("turn-swarm", "s-swarm", 1, { code: "spawn_failed" }),
+        turn("turn-task", "s-task", 1, { code: "invalid_path" }),
+      ],
+    });
+    const keys = (await buildPendingItems(auth, { now: NOW, types: ["exec_failed_turn"] })).map((i) => i.key);
+    expect(keys).toEqual(["exec_failed_turn:turn-task"]);
   });
 
   it("uses createdAt and the idea title when endedAt/title/code are absent", async () => {

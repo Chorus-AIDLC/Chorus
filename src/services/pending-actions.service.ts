@@ -27,6 +27,7 @@
 // Query budget: a fixed number of batched queries regardless of item count
 // (plus one memoised access lookup per distinct project for action gating).
 
+import { parseSessionAnchor } from "@/lib/session-anchor";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@/generated/prisma/client";
 import type { AuthContext } from "@/types/auth";
@@ -38,6 +39,11 @@ import {
 import { isEffectivelyOnline } from "@/services/daemon-connection.service";
 import { loadIdeaTaskContexts } from "@/services/idea-task-context.service";
 import { computeIdeaDerivedStatus } from "@/services/idea.service";
+
+/** A `swarm:<workerUuid>:<attempt>` worker attempt session (shared anchor parser). */
+function isSwarmAttemptSession(sessionId: string | null | undefined): boolean {
+  return !!sessionId && parseSessionAnchor(sessionId).kind === "swarm";
+}
 
 // ===== Module Contract (D3) =====
 
@@ -394,7 +400,7 @@ export async function buildPendingItems(
           where: { companyUuid, agentUuid: { in: ownedAgentUuids }, status: "interrupted" },
           select: {
             uuid: true, agentUuid: true, entityType: true, entityUuid: true, directIdeaUuid: true,
-            interruptedReason: true, updatedAt: true,
+            interruptedReason: true, updatedAt: true, sessionId: true,
           },
         })
       : Promise.resolve([]),
@@ -406,7 +412,7 @@ export async function buildPendingItems(
             turns: { some: { wakeError: { not: Prisma.DbNull } } },
           },
           select: {
-            uuid: true, agentUuid: true, directIdeaUuid: true, title: true,
+            uuid: true, agentUuid: true, directIdeaUuid: true, title: true, sessionId: true,
             turns: {
               orderBy: { seq: "desc" },
               take: 1,
@@ -460,7 +466,10 @@ export async function buildPendingItems(
     .filter(({ latest }) => latest.status === "pending_answers");
 
   // Turn sessions: keep only those whose LATEST turn carries a wakeError.
+  // Swarm attempt sessions are excluded: their health lives in the swarm run modal
+  // and the sweeper retries them automatically, so no human is waiting on them.
   const failedTurns = failedSessions
+    .filter((s) => !isSwarmAttemptSession(s.sessionId))
     .map((s) => ({ session: s, turn: s.turns[0] }))
     .filter((x) => x.turn && x.turn.wakeError !== null && x.turn.wakeError !== undefined);
 
@@ -846,6 +855,7 @@ export async function buildPendingItems(
   };
 
   for (const e of executions) {
+    if (isSwarmAttemptSession(e.sessionId)) continue; // see failedTurns: swarm attempts self-heal
     if (execTargetIsTerminal(e.entityType, e.entityUuid)) continue;
     const entity = execEntity.get(`${e.entityType}:${e.entityUuid}`)
       ?? (e.directIdeaUuid ? execEntity.get(`idea:${e.directIdeaUuid}`) : undefined);
