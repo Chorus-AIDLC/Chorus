@@ -1439,7 +1439,7 @@ describe("purpose-scoped child conversations", () => {
       const call = mockAuthFetch.mock.calls.find(([url]) => url === "/api/daemon/control");
       expect(JSON.parse((call![1] as RequestInit).body as string)).toMatchObject({ entityType: "task", entityUuid: "T", sessionId: s.sessionId });
     });
-  });
+  }, 20_000); // ~1s alone on develop and this branch alike; exceeds the 5s default under full-suite coverage load
 
   it("resume preserves the review discriminator for a same-entity sibling", async () => {
     respondWith({ connections: [conn({ uuid: "1", agentUuid: "agent-1" })], sessions: [task, review],
