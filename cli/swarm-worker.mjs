@@ -149,6 +149,30 @@ export function createBudgetProbe({ budgetTokens = null, onExceeded = () => {} }
   };
 }
 
+/**
+ * The string `env` block of the operator's ~/.claude/settings.json. Claude normally applies
+ * it itself, but under `--restricted` it does not (verified on Claude Code 2.1.323: an
+ * ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL set only there gives "Not logged in"). The
+ * self-check probe and a `--restricted` Claude swarm worker both pass it as process env,
+ * so they authenticate like a normal Claude session. CHORUS_* keys are never passed.
+ * Never throws; {} when absent.
+ * @param {{ home?: string, readFile?: (p: string) => string }} [o]
+ * @returns {Record<string, string>}
+ */
+export function readClaudeSettingsEnv(o = {}) {
+  try {
+    const raw = (o.readFile ?? ((p) => readFileSync(p, "utf8")))(join(o.home ?? homedir(), ".claude", "settings.json"));
+    const env = JSON.parse(raw)?.env;
+    if (!env || typeof env !== "object" || Array.isArray(env)) return {};
+    // CHORUS_* keys are dropped: an operator's settings block may carry the agent's
+    // long-lived cho_ key / profile, which a worker must never receive.
+    return Object.fromEntries(Object.entries(env).filter(([k, v]) =>
+      /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !/^CHORUS_/i.test(k) && typeof v === "string"));
+  } catch {
+    return {};
+  }
+}
+
 // ===== prepareSwarmAttempt =====
 
 export class SwarmPrepareError extends Error {
@@ -174,6 +198,7 @@ export class SwarmPrepareError extends Error {
  *     path?: string|null, baseSha?: string|null, startHead?: string|null, setPid?: Function, verifyDelivery?: Function, cleanup?: () => void }>,
  *   command?: string|null,            the worker CLI path (the lock's identity check)
  *   writeMcpConfigFn?: typeof writeMcpConfig,
+ *   readClaudeSettingsEnvFn?: () => Record<string, string>,  settings.json env for --restricted workers
  * }} opts
  */
 export async function prepareSwarmAttempt(opts) {
@@ -241,6 +266,11 @@ export async function prepareSwarmAttempt(opts) {
         readonlyEnforcement = opts.resolveReadonlyLevel ? await opts.resolveReadonlyLevel() : "tool_denylist";
         if (!READONLY_LEVELS.includes(readonlyEnforcement)) readonlyEnforcement = "tool_denylist";
         claudeArgs = claudeReadonlyArgs(readonlyEnforcement);
+        // --restricted ignores the settings.json env block; pass it as process env so the
+        // worker authenticates the way the self-check probe just proved it can.
+        if (readonlyEnforcement === "harness_sandbox") {
+          Object.assign(env, { ...(opts.readClaudeSettingsEnvFn ?? readClaudeSettingsEnv)(), ...env });
+        }
       }
       if (budgetUsd) extraArgs.push("--max-budget-usd", String(budgetUsd));
       if (budgetTokens) extraArgs.push("--include-partial-messages");

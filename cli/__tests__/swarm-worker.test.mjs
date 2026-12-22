@@ -12,7 +12,7 @@ import {
   CLAUDE_READONLY_DENIED_TOOLS, SWARM_WORKER_CAPABILITY, classifyAttemptReport, classifySwarmExit,
   claudeReadonlyArgs, createBudgetProbe, createSwarmAttemptStore, createSwarmRestClient,
   createSwarmWorkerDispatcher, prepareSwarmAttempt, reconcileSwarmAttemptsOnStart, reportSwarmExit,
-  swarmCapabilities, SwarmPrepareError,
+  readClaudeSettingsEnv, swarmCapabilities, SwarmPrepareError,
 } from "../swarm-worker.mjs";
 import { classifySelfCheck, createClaudeReadonlyLadder, startSelfCheckMcpServer } from "../swarm-selfcheck.mjs";
 import { parseScopedAnchor } from "../session-anchor.mjs";
@@ -374,6 +374,22 @@ describe("readonly self-check", () => {
     expect(classifySelfCheck({ calls: 0, frames: [{ type: "system", subtype: "init", tools: [tool] }, FRAMES.successResult] })).toBe("inconclusive");
   });
 
+  it("readClaudeSettingsEnv: string env from ~/.claude/settings.json, never CHORUS_*, {} on any error", () => {
+    const file = JSON.stringify({ env: { ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "https://x", CHORUS_API_KEY: "cho_x", chorus_url: "u", N: 1, "bad key": "v" } });
+    expect(readClaudeSettingsEnv({ home: "/h", readFile: (p) => { expect(p).toBe(join("/h", ".claude", "settings.json")); return file; } }))
+      .toEqual({ ANTHROPIC_API_KEY: "k", ANTHROPIC_BASE_URL: "https://x" });
+    expect(readClaudeSettingsEnv({ home: "/h", readFile: () => { throw new Error("ENOENT"); } })).toEqual({});
+    expect(readClaudeSettingsEnv({ home: "/h", readFile: () => "{\"env\":[1]}" })).toEqual({});
+  });
+
+  it("a --restricted (harness_sandbox) Claude worker gets the settings env; the worker keys win; tool_denylist does not", async () => {
+    const settings = () => ({ ANTHROPIC_API_KEY: "k", CHORUS_API_KEY: "never-used" });
+    const sandbox = await prepareSwarmAttempt({ payload: swarmPayload(), creds: CREDS, cwd: "/r", backend: "claude-code", resolveReadonlyLevel: async () => "harness_sandbox", readClaudeSettingsEnvFn: settings, writeMcpConfigFn: () => ({ path: "/m.json", cleanup() {} }) });
+    expect(sandbox.spawn.env).toMatchObject({ ANTHROPIC_API_KEY: "k", CHORUS_API_KEY: TOKEN });
+    const denylist = await prepareSwarmAttempt({ payload: swarmPayload(), creds: CREDS, cwd: "/r", backend: "claude-code", resolveReadonlyLevel: async () => "tool_denylist", readClaudeSettingsEnvFn: settings, writeMcpConfigFn: () => ({ path: "/m.json", cleanup() {} }) });
+    expect(denylist.spawn.env).not.toHaveProperty("ANTHROPIC_API_KEY");
+  });
+
   it("ladder: harness_sandbox when the check passes, demotes only on mcp_blocked, caches per CLI version", async () => {
     const dir = mkdtempSync(join(tmpdir(), "swarm-selfcheck-"));
     try {
@@ -393,11 +409,24 @@ describe("readonly self-check", () => {
       expect(blocked).toHaveBeenCalledTimes(2);
       const fallback = vi.fn().mockResolvedValueOnce("mcp_blocked").mockResolvedValueOnce("ok");
       expect(await createClaudeReadonlyLadder({ getClaudePath: () => "/c", env: {}, getVersion: async () => "2.3.0", runCheck: fallback, cachePath, logger: silent })()).toBe("tool_denylist");
-      // inconclusive: tool_denylist for now, not cached, re-checked next time
+      // inconclusive: tool_denylist, cached per version for the TTL only (memory + disk),
+      // then re-checked
+      let clock = Date.parse("2026-12-22T00:00:00Z");
+      const now = () => clock;
       const flaky = vi.fn().mockResolvedValueOnce("inconclusive").mockResolvedValueOnce("ok");
-      const flakyLadder = createClaudeReadonlyLadder({ getClaudePath: () => "/c", env: {}, getVersion: async () => "2.4.0", runCheck: flaky, cachePath, logger: silent });
+      const flakyLadder = createClaudeReadonlyLadder({ getClaudePath: () => "/c", env: {}, getVersion: async () => "2.4.0", runCheck: flaky, cachePath, logger: silent, now, inconclusiveTtlMs: 60_000 });
       expect(await flakyLadder()).toBe("tool_denylist");
+      expect(await flakyLadder()).toBe("tool_denylist");
+      expect(flaky).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(readFileSync(cachePath, "utf8"))["claude@2.4.0"]).toMatchObject({ level: "tool_denylist", inconclusive: true });
+      // a new process within the TTL reuses the inconclusive verdict without probing
+      const idle = vi.fn();
+      expect(await createClaudeReadonlyLadder({ getClaudePath: () => "/c", env: {}, getVersion: async () => "2.4.0", runCheck: idle, cachePath, now, inconclusiveTtlMs: 60_000 })()).toBe("tool_denylist");
+      expect(idle).not.toHaveBeenCalled();
+      clock += 61_000;
       expect(await flakyLadder()).toBe("harness_sandbox");
+      expect(flaky).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(readFileSync(cachePath, "utf8"))["claude@2.4.0"]).toEqual({ level: "harness_sandbox", checkedAt: expect.any(String) });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

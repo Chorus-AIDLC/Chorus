@@ -8,8 +8,11 @@
 //
 // Ladder: harness_sandbox (--restricted …) → tool_denylist (--tools allowlist) →
 // credential_only. A posture is only demoted on a conclusive "the call was blocked"; an
-// inconclusive probe (auth, model, network, timeout) falls back to tool_denylist for that
-// attempt WITHOUT caching, so one bad moment never pins a weaker level. Conclusive
+// inconclusive probe (auth, model, network, timeout) falls back to tool_denylist and is
+// cached per CLI version only for INCONCLUSIVE_TTL_MS (flagged `inconclusive`), so the
+// probe does not re-run before every readonly worker yet never pins a weaker level for
+// long. The probe gets the ~/.claude/settings.json env block (see readClaudeSettingsEnv),
+// which `--restricted` would otherwise ignore. Conclusive
 // verdicts are cached per CLI version in ~/.chorus/swarm-selfcheck.json — a CLI upgrade
 // re-runs the check (future drift).
 //
@@ -21,7 +24,7 @@ import { spawn, execFile } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { claudeReadonlyArgs } from "./swarm-worker.mjs";
+import { claudeReadonlyArgs, readClaudeSettingsEnv } from "./swarm-worker.mjs";
 import { resolveSpawnCommand } from "./claude-spawner.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
@@ -99,7 +102,7 @@ export function classifySelfCheck({ frames, calls }) {
  * Run claude once under `postureArgs` against the stub. Never throws.
  * @param {{ claudePath: string, env: object, postureArgs: string[], spawnImpl?: typeof spawn, timeoutMs?: number, platform?: string }} o
  */
-export async function runClaudeSelfCheck({ claudePath, env, postureArgs, spawnImpl = spawn, timeoutMs = 120_000, platform = process.platform }) {
+export async function runClaudeSelfCheck({ claudePath, env, postureArgs, spawnImpl = spawn, timeoutMs = 120_000, platform = process.platform, settingsEnv = readClaudeSettingsEnv() }) {
   let stub;
   let dir;
   try {
@@ -111,7 +114,7 @@ export async function runClaudeSelfCheck({ claudePath, env, postureArgs, spawnIm
       "--no-session-persistence", "--model", "haiku", "--max-budget-usd", "0.10",
       "--mcp-config", cfgPath, ...postureArgs];
     const { command, argv } = resolveSpawnCommand(claudePath, args, platform, env);
-    const childEnv = { ...env };
+    const childEnv = { ...env, ...settingsEnv };
     for (const key of Object.keys(childEnv)) {
       if (["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"].includes(key.toUpperCase())) delete childEnv[key];
     }
@@ -169,6 +172,9 @@ export function probeCliVersion(path, { env = process.env, execFileImpl = execFi
   });
 }
 
+/** How long an inconclusive self-check verdict is reused before the probe runs again. */
+export const INCONCLUSIVE_TTL_MS = 6 * 60 * 60 * 1000;
+
 export function defaultSelfCheckCachePath() {
   return join(homedir(), ".chorus", "swarm-selfcheck.json");
 }
@@ -192,19 +198,33 @@ export function createClaudeReadonlyLadder(opts) {
   const readCache = () => {
     try { return JSON.parse(readFileSync(cachePath, "utf8")) ?? {}; } catch { return {}; }
   };
-  const writeCache = (key, level) => {
+  const writeCache = (key, level, extra = {}) => {
     try {
       const cache = readCache();
-      cache[key] = { level, checkedAt: new Date().toISOString() };
+      cache[key] = { level, ...extra, checkedAt: new Date((opts.now ?? Date.now)()).toISOString() };
       mkdirSync(dirname(cachePath), { recursive: true });
       writeFileSync(cachePath, JSON.stringify(cache, null, 2), { mode: 0o600 });
     } catch { /* cache is an optimisation */ }
   };
+  const now = opts.now ?? (() => Date.now());
+  const inconclusiveTtlMs = opts.inconclusiveTtlMs ?? INCONCLUSIVE_TTL_MS;
+  let inconclusiveUntil = 0;
   async function resolve() {
     const version = await opts.getVersion();
     const key = `claude@${version ?? "unknown"}`;
-    const cached = version ? readCache()[key]?.level : null;
-    if (["harness_sandbox", "tool_denylist", "credential_only"].includes(cached)) return { level: cached, final: true };
+    const entry = version ? readCache()[key] : null;
+    const cached = entry?.level;
+    if (entry?.inconclusive) {
+      // An inconclusive probe is cached per CLI version for a while (not forever), so the
+      // probe does not re-run before every readonly worker but a fixed setup is re-checked.
+      const until = Date.parse(entry.checkedAt ?? "") + inconclusiveTtlMs;
+      if (cached === "tool_denylist" && Number.isFinite(until) && until > now()) {
+        inconclusiveUntil = until;
+        return { level: cached, final: false };
+      }
+    } else if (["harness_sandbox", "tool_denylist", "credential_only"].includes(cached)) {
+      return { level: cached, final: true };
+    }
     for (const level of ["harness_sandbox", "tool_denylist"]) {
       const verdict = await runCheck(claudeReadonlyArgs(level));
       if (verdict === "ok") {
@@ -214,6 +234,8 @@ export function createClaudeReadonlyLadder(opts) {
       }
       if (verdict === "inconclusive") {
         logger.warn(`[Chorus] swarm readonly self-check (Claude ${version ?? "?"}) was inconclusive at ${level}; using tool_denylist for now`);
+        if (version) writeCache(key, "tool_denylist", { inconclusive: true });
+        inconclusiveUntil = now() + inconclusiveTtlMs;
         return { level: "tool_denylist", final: false };
       }
       logger.warn(`[Chorus] swarm readonly self-check (Claude ${version ?? "?"}): MCP calls are blocked under ${level}`);
@@ -221,11 +243,15 @@ export function createClaudeReadonlyLadder(opts) {
     if (version) writeCache(key, "credential_only");
     return { level: "credential_only", final: true };
   }
+  let provisional = null;
   return async function resolveReadonlyLevel() {
     if (settled) return settled;
+    if (provisional && inconclusiveUntil > now()) return provisional;
+    provisional = null;
     inFlight ??= resolve().finally(() => { inFlight = null; });
     const { level, final } = await inFlight;
     if (final) settled = level;
+    else provisional = level;
     return level;
   };
 }
