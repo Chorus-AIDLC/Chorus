@@ -249,8 +249,12 @@ export async function prepareSwarmAttempt(opts) {
       // The installed Chorus block is keyless (bearer_token_env_var = CHORUS_API_KEY), so
       // the env above already re-points it; the override also beats a hand-edited block
       // carrying a literal bearer.
+      // `required = true` makes Codex wait for the Chorus MCP server before the first
+      // sampling step. Without it a still-starting optional server is dropped from the step's
+      // tool list ("omitting pending optional MCP server", codex-cli 0.169.0), so a worker
+      // that answers in one step never sees chorus_swarm_deliver and cannot deliver.
       codex = {
-        config: { "mcp_servers.chorus.bearer_token_env_var": SWARM_TOKEN_ENV },
+        config: { "mcp_servers.chorus.bearer_token_env_var": SWARM_TOKEN_ENV, "mcp_servers.chorus.required": true },
         forceReadOnly: readonly,
       };
       if (readonly) readonlyEnforcement = "harness_sandbox";

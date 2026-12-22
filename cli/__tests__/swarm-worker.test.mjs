@@ -80,7 +80,7 @@ describe("prepareSwarmAttempt — credential isolation and ladders", () => {
 
   it("Codex: bearer_token_env_var override, forced read-only, best_effort, no MCP file", async () => {
     const prepared = await prepareSwarmAttempt({ payload: swarmPayload({ budget: { workerBudgetTokens: 5000, workerBudgetUsd: null } }), creds: CREDS, cwd: "/r", backend: "codex", permissionMode: "yolo" });
-    expect(prepared.codexConfigOverrides).toEqual({ "mcp_servers.chorus.bearer_token_env_var": "CHORUS_SWARM_TOKEN" });
+    expect(prepared.codexConfigOverrides).toEqual({ "mcp_servers.chorus.bearer_token_env_var": "CHORUS_SWARM_TOKEN", "mcp_servers.chorus.required": true });
     expect(prepared.spawn).toMatchObject({ forceReadOnly: true, config: prepared.codexConfigOverrides });
     expect(prepared.mcpConfigPath).toBeUndefined();
     expect(prepared.levels).toEqual({ readonlyEnforcement: "harness_sandbox", budgetEnforcement: "probe", credentialIsolation: "best_effort" });
@@ -477,6 +477,7 @@ describe("spawner swarm options", () => {
     expect(start.params).toMatchObject({ sandbox: "read-only", config: {
       "mcp_servers.chorus.default_tools_approval_mode": "approve",
       "mcp_servers.chorus.bearer_token_env_var": "CHORUS_SWARM_TOKEN",
+      "mcp_servers.chorus.required": true,
     } });
     expect(child.requests.find((r) => r.method === "turn/start").params.sandboxPolicy).toEqual({ type: "readOnly", networkAccess: false });
     expect(probe.tokens).toBe(15);
