@@ -1203,7 +1203,9 @@
       "mentioned": "회원님이 멘션되었습니다",
       "agent_checkin": "에이전트가 성공적으로 연결됨",
       "report_created": "새 리포트",
-      "pending_digest": "일일 대기 항목 요약"
+      "pending_digest": "일일 대기 항목 요약",
+      "swarm_run_completed": "Swarm 실행 종료",
+      "swarm_request_cancelled": "스웜 요청이 취소됨"
     },
     "preferences": {
       "title": "알림 설정",
@@ -2028,6 +2030,7 @@
     "triggerYoloRequested": "Yolo",
     "triggerSwarmWorker": "Swarm 워커",
     "triggerSwarmRunCompleted": "Swarm 완료",
+    "triggerSwarmRequested": "Swarm 요청",
     "triggerUnknown": "턴",
     "turnLabel": "{seq}번째 턴",
     "usageBadgeLabel": "{total} tok",
@@ -2658,6 +2661,7 @@
       "writable": "쓰기 가능"
     },
     "runStatus": {
+      "requested": "에이전트의 계획 대기 중",
       "pending_confirmation": "확인 대기",
       "running": "실행 중",
       "aggregating": "집계 중",
@@ -2715,7 +2719,9 @@
       "worker_succeeded": "워커 성공",
       "attempt_exited": "시도 종료",
       "attempt_lost": "시도 유실",
-      "attempt_timed_out": "시도 시간 초과"
+      "attempt_timed_out": "시도 시간 초과",
+      "request_created": "목표 요청됨",
+      "launched": "에이전트가 시작함"
     },
     "eligibility": {
       "checking": "Swarm을 사용할 수 있는지 확인하는 중…",
@@ -2887,7 +2893,11 @@
       "keep": "계속 실행",
       "confirm": "취소",
       "runDone": "Swarm 실행이 취소되었습니다",
-      "workerDone": "워커가 취소되었습니다"
+      "workerDone": "워커가 취소되었습니다",
+      "request": "요청 취소",
+      "requestTitle": "이 스웜 요청을 취소할까요?",
+      "requestDescription": "메인 에이전트는 이를 계획하거나 시작하지 않습니다. 아직 아무것도 실행되지 않았습니다.",
+      "requestDone": "스웜 요청이 취소되었습니다"
     },
     "time": {
       "never": "없음",
@@ -2920,7 +2930,11 @@
         "base_sha_unavailable": "기준 커밋을 사용할 수 없습니다",
         "sha_not_verified": "전달된 커밋을 검증할 수 없습니다",
         "user": "사용자가 중지했습니다",
-        "crash": "프로세스가 중단되었습니다"
+        "crash": "프로세스가 중단되었습니다",
+        "user_cancelled": "사용자가 취소함",
+        "agent_cancelled": "에이전트가 취소함",
+        "declined_by_agent": "에이전트가 요청을 거절함",
+        "request_expired": "24시간 안에 시작되지 않음"
       },
       "worktree": {
         "active": "사용 중",
@@ -2943,6 +2957,28 @@
         "best_effort": "최선 노력"
       },
       "unknown": "코드 {code}"
+    },
+    "request": {
+      "goal": "목표",
+      "goalPlaceholder": "스웜이 달성할 목표를 설명하세요. 메인 에이전트가 샤드로 나눕니다.",
+      "tier": "예산",
+      "tiers": {
+        "small": "소",
+        "medium": "중",
+        "large": "대",
+        "unlimited": "무제한"
+      },
+      "usd": "${usd}",
+      "noCap": "상한 없음",
+      "tokens": "{tokens} 토큰",
+      "hardLimitsOnly": "하드 제한만",
+      "hint": "워커 수, 읽기 전용/쓰기 가능 여부, 타임아웃은 에이전트가 정합니다. 워커 수 ≤ {maxWorkers}와 타임아웃은 항상 적용됩니다.",
+      "advanced": "고급: 계획 직접 작성",
+      "advancedOpen": "고급 계획 (접으면 간단한 양식으로 돌아감)",
+      "submit": "제출",
+      "submitted": "스웜 요청을 메인 에이전트에게 보냈습니다",
+      "waitingHint": "메인 에이전트가 목표를 샤드로 나누고 예산 안에서 실행을 시작합니다.",
+      "originalRequest": "원래 요청"
     }
   }
 }

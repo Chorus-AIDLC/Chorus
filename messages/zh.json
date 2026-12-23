@@ -1203,7 +1203,9 @@
       "mentioned": "你被提及了",
       "agent_checkin": "Agent 已成功连接",
       "report_created": "新报告",
-      "pending_digest": "每日待处理摘要"
+      "pending_digest": "每日待处理摘要",
+      "swarm_run_completed": "Swarm 运行已结束",
+      "swarm_request_cancelled": "集群请求已取消"
     },
     "preferences": {
       "title": "通知偏好",
@@ -2028,6 +2030,7 @@
     "triggerYoloRequested": "Yolo",
     "triggerSwarmWorker": "Swarm 工作者",
     "triggerSwarmRunCompleted": "Swarm 已完成",
+    "triggerSwarmRequested": "Swarm 请求",
     "triggerUnknown": "回合",
     "turnLabel": "第 {seq} 回合",
     "usageBadgeLabel": "{total} tok",
@@ -2658,6 +2661,7 @@
       "writable": "可写"
     },
     "runStatus": {
+      "requested": "等待智能体规划",
       "pending_confirmation": "待确认",
       "running": "运行中",
       "aggregating": "汇总中",
@@ -2715,7 +2719,9 @@
       "worker_succeeded": "工作者成功",
       "attempt_exited": "尝试已退出",
       "attempt_lost": "尝试丢失",
-      "attempt_timed_out": "尝试超时"
+      "attempt_timed_out": "尝试超时",
+      "request_created": "已提交目标",
+      "launched": "智能体已启动"
     },
     "eligibility": {
       "checking": "正在检查是否可以使用 Swarm…",
@@ -2887,7 +2893,11 @@
       "keep": "继续运行",
       "confirm": "取消",
       "runDone": "Swarm 运行已取消",
-      "workerDone": "工作者已取消"
+      "workerDone": "工作者已取消",
+      "request": "取消请求",
+      "requestTitle": "取消这个集群请求？",
+      "requestDescription": "主智能体将不会规划或启动它。目前还没有任何运行。",
+      "requestDone": "集群请求已取消"
     },
     "time": {
       "never": "从未",
@@ -2920,7 +2930,11 @@
         "base_sha_unavailable": "基线提交不可用",
         "sha_not_verified": "交付的提交无法校验",
         "user": "被用户停止",
-        "crash": "进程崩溃"
+        "crash": "进程崩溃",
+        "user_cancelled": "被用户取消",
+        "agent_cancelled": "被智能体取消",
+        "declined_by_agent": "智能体拒绝了该请求",
+        "request_expired": "请求未在 24 小时内启动"
       },
       "worktree": {
         "active": "使用中",
@@ -2943,6 +2957,28 @@
         "best_effort": "尽力隔离"
       },
       "unknown": "代码 {code}"
+    },
+    "request": {
+      "goal": "目标",
+      "goalPlaceholder": "描述这次集群要达成的目标，主智能体会将其拆分为分片。",
+      "tier": "预算",
+      "tiers": {
+        "small": "小",
+        "medium": "中",
+        "large": "大",
+        "unlimited": "不限"
+      },
+      "usd": "${usd}",
+      "noCap": "无上限",
+      "tokens": "{tokens} 个 token",
+      "hardLimitsOnly": "仅硬性限制",
+      "hint": "由智能体决定 worker 数量、只读或可写以及超时；worker 数量 ≤ {maxWorkers} 和超时始终强制执行。",
+      "advanced": "高级：自行编写计划",
+      "advancedOpen": "高级计划（收起以使用简单表单）",
+      "submit": "提交",
+      "submitted": "集群请求已发送给主智能体",
+      "waitingHint": "主智能体会将目标拆分为分片，并在预算内启动运行。",
+      "originalRequest": "原始请求"
     }
   }
 }

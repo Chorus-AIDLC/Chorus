@@ -1203,7 +1203,9 @@
       "mentioned": "あなたがメンションされました",
       "agent_checkin": "エージェントが正常に接続しました",
       "report_created": "新しいレポート",
-      "pending_digest": "毎日の保留中ダイジェスト"
+      "pending_digest": "毎日の保留中ダイジェスト",
+      "swarm_run_completed": "Swarm 実行が終了",
+      "swarm_request_cancelled": "スウォームリクエストがキャンセルされました"
     },
     "preferences": {
       "title": "通知設定",
@@ -2028,6 +2030,7 @@
     "triggerYoloRequested": "Yolo",
     "triggerSwarmWorker": "Swarm ワーカー",
     "triggerSwarmRunCompleted": "Swarm 完了",
+    "triggerSwarmRequested": "Swarm リクエスト",
     "triggerUnknown": "ターン",
     "turnLabel": "ターン {seq}",
     "usageBadgeLabel": "{total} tok",
@@ -2658,6 +2661,7 @@
       "writable": "書き込み可"
     },
     "runStatus": {
+      "requested": "エージェントの計画待ち",
       "pending_confirmation": "確認待ち",
       "running": "実行中",
       "aggregating": "集約中",
@@ -2715,7 +2719,9 @@
       "worker_succeeded": "ワーカー成功",
       "attempt_exited": "試行終了",
       "attempt_lost": "試行消失",
-      "attempt_timed_out": "試行タイムアウト"
+      "attempt_timed_out": "試行タイムアウト",
+      "request_created": "目標をリクエスト",
+      "launched": "エージェントが起動"
     },
     "eligibility": {
       "checking": "Swarm が利用できるか確認しています…",
@@ -2887,7 +2893,11 @@
       "keep": "実行を続ける",
       "confirm": "キャンセル",
       "runDone": "Swarm 実行をキャンセルしました",
-      "workerDone": "ワーカーをキャンセルしました"
+      "workerDone": "ワーカーをキャンセルしました",
+      "request": "リクエストをキャンセル",
+      "requestTitle": "このスウォームリクエストをキャンセルしますか？",
+      "requestDescription": "メインエージェントは計画も起動もしません。まだ何も実行されていません。",
+      "requestDone": "スウォームリクエストをキャンセルしました"
     },
     "time": {
       "never": "なし",
@@ -2920,7 +2930,11 @@
         "base_sha_unavailable": "ベースコミットが利用できません",
         "sha_not_verified": "納品されたコミットを検証できませんでした",
         "user": "ユーザーが停止しました",
-        "crash": "プロセスがクラッシュしました"
+        "crash": "プロセスがクラッシュしました",
+        "user_cancelled": "ユーザーがキャンセルしました",
+        "agent_cancelled": "エージェントがキャンセルしました",
+        "declined_by_agent": "エージェントがリクエストを辞退しました",
+        "request_expired": "24 時間以内に起動されませんでした"
       },
       "worktree": {
         "active": "使用中",
@@ -2943,6 +2957,28 @@
         "best_effort": "ベストエフォート"
       },
       "unknown": "コード {code}"
+    },
+    "request": {
+      "goal": "目標",
+      "goalPlaceholder": "スウォームで達成したいことを記述してください。メインエージェントがシャードに分割します。",
+      "tier": "予算",
+      "tiers": {
+        "small": "小",
+        "medium": "中",
+        "large": "大",
+        "unlimited": "無制限"
+      },
+      "usd": "${usd}",
+      "noCap": "上限なし",
+      "tokens": "{tokens} トークン",
+      "hardLimitsOnly": "ハードリミットのみ",
+      "hint": "ワーカー数、読み取り専用か書き込み可能か、タイムアウトはエージェントが決めます。ワーカー数 ≤ {maxWorkers} とタイムアウトは常に適用されます。",
+      "advanced": "詳細：計画を自分で作成",
+      "advancedOpen": "詳細計画（閉じるとシンプルフォームに戻ります）",
+      "submit": "送信",
+      "submitted": "スウォームリクエストをメインエージェントに送信しました",
+      "waitingHint": "メインエージェントが目標をシャードに分割し、予算内で実行を開始します。",
+      "originalRequest": "元のリクエスト"
     }
   }
 }

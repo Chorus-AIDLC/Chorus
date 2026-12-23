@@ -2,10 +2,13 @@
 
 // src/components/swarm/swarm-plan-dialog.tsx
 // Plan-card dialog (add-swarm-run-single-agent §4, spec swarm-run-ui "Use swarm plan
-// card"). Two entry modes:
-//   create  — a user fills a plan on a Task / Idea / Proposal and clicks Start: one
-//             POST /api/swarm-runs with an idempotency key kept for the dialog's
-//             lifetime, so a double click (or a retry) creates exactly one run.
+// card"; simplify-swarm-goal-entry §6). Two entry modes:
+//   create  — opens on the SIMPLE view: a goal and a budget tier. Submit sends one
+//             POST /api/swarm-runs { request: { goal, budgetTier } } — a `requested` run
+//             the main agent plans and launches. The ADVANCED collapsible holds the
+//             full plan card: Start sends { plan } and starts the run immediately.
+//             Each submit path keeps one idempotency key for the dialog's lifetime, so
+//             a double click (or a retry) creates exactly one run.
 //   confirm — an agent-proposed plan in pending_confirmation opens read-only with
 //             Confirm (POST …/confirm { planVersion, idempotencyKey }).
 // Enforced limits and estimated cost are two separately labelled groups. A USD cap is
@@ -15,7 +18,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import { Loader2, Plus, Trash2 } from "lucide-react";
+import { ChevronRight, Loader2, Plus, Trash2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -29,6 +32,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { SwarmMode, SwarmPlanInput, SwarmRunDetailDTO } from "@/services/swarm-run.types";
 import {
@@ -37,12 +42,13 @@ import {
   fetchSwarmEligibility,
   fetchSwarmRun,
   newIdempotencyKey,
+  requestSwarmRun,
   startSwarmRun,
   type SwarmEligibility,
   type SwarmResult,
 } from "./swarm-client";
 import { useSwarmModalOptional, type SwarmPlanTarget } from "./swarm-modal-context";
-import { runStatusClass } from "./swarm-status";
+import { BUDGET_TIERS, DEFAULT_TIER, runStatusClass, type BudgetTierName } from "./swarm-status";
 
 // Mirrors SWARM_LIMITS in swarm-run.types (a value import would pull zod + the API
 // error class into the client bundle).
@@ -174,13 +180,17 @@ function CreatePlanDialog({
 }) {
   const t = useTranslations("swarm");
   const serverError = useServerError();
+  const [advanced, setAdvanced] = useState(false);
+  const [requestGoal, setRequestGoal] = useState("");
+  const [tier, setTier] = useState<BudgetTierName>(DEFAULT_TIER);
   const [draft, setDraft] = useState<PlanDraft>(defaultDraft);
   const [eligibility, setEligibility] = useState<SwarmEligibility | null>(target.eligibility ?? null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  // One key per dialog lifetime: a double click or a retry after a network error
-  // replays the same start, so the server creates exactly one run.
+  // One key per submit path per dialog lifetime: a double click or a retry after a
+  // network error replays the same request / start, so the server creates exactly one run.
   const [idempotencyKey] = useState(newIdempotencyKey);
+  const [requestKey] = useState(newIdempotencyKey);
   const inFlight = useRef(false);
 
   useEffect(() => {
@@ -199,6 +209,35 @@ function CreatePlanDialog({
     setDraft((d) => ({ ...d, shards: d.shards.map((s, i) => (i === index ? { ...s, ...patch } : s)) }));
 
   const problem = draftProblem(draft);
+
+  const toggleAdvanced = (open: boolean) => {
+    setAdvanced(open);
+    setError(null);
+    // Carry the simple goal into an empty plan card.
+    if (open && !draft.goal.trim() && requestGoal.trim()) set("goal", requestGoal);
+  };
+
+  const submitRequest = async () => {
+    if (inFlight.current || !requestGoal.trim()) return;
+    inFlight.current = true;
+    setSubmitting(true);
+    setError(null);
+    const result = await requestSwarmRun({
+      targetType: target.targetType,
+      targetUuid: target.targetUuid,
+      request: { goal: requestGoal.trim(), budgetTier: tier },
+      idempotencyKey: requestKey,
+    });
+    if (result.ok) {
+      toast.success(t("request.submitted"));
+      onClose();
+      onStarted(result.data.uuid);
+      return;
+    }
+    inFlight.current = false;
+    setSubmitting(false);
+    setError(serverError(result));
+  };
 
   const start = async () => {
     if (inFlight.current || problem) return;
@@ -245,123 +284,196 @@ function CreatePlanDialog({
                 {t("plan.noCapableDaemon")}
               </p>
             )}
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="swarm-goal">{t("plan.goal")}</Label>
-              <Textarea id="swarm-goal" value={draft.goal} onChange={(e) => set("goal", e.target.value)} placeholder={t("plan.goalPlaceholder")} className="min-h-[64px]" />
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <Label>{t("plan.mode")}</Label>
-                <Select value={draft.mode} onValueChange={(v) => set("mode", v as SwarmMode)}>
-                  <SelectTrigger aria-label={t("plan.mode")} data-testid="swarm-mode">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent className="z-[120]">
-                    <SelectItem value="readonly">{t("mode.readonly")}</SelectItem>
-                    <SelectItem value="writable">{t("mode.writable")}</SelectItem>
-                  </SelectContent>
-                </Select>
-                <p className="text-[11px] text-muted-foreground">{t(`plan.modeHint.${draft.mode}`)}</p>
-              </div>
-              {writable && (
+            {!advanced && (
+              <div className="flex flex-col gap-4" data-testid="swarm-request-form">
                 <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="swarm-base-sha">{t("plan.baseSha")}</Label>
-                  <Input id="swarm-base-sha" value={draft.baseSha} onChange={(e) => set("baseSha", e.target.value)} placeholder={t("plan.baseShaPlaceholder")} className="font-mono" />
-                  <p className="text-[11px] text-muted-foreground">{t("plan.baseShaHint")}</p>
+                  <Label htmlFor="swarm-request-goal">{t("request.goal")}</Label>
+                  <Textarea
+                    id="swarm-request-goal"
+                    value={requestGoal}
+                    onChange={(e) => setRequestGoal(e.target.value)}
+                    placeholder={t("request.goalPlaceholder")}
+                    className="min-h-[96px]"
+                    required
+                    aria-required="true"
+                  />
                 </div>
-              )}
-            </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label id="swarm-request-tier-label">{t("request.tier")}</Label>
+                  <RadioGroup
+                    value={tier}
+                    onValueChange={(v) => setTier(v as BudgetTierName)}
+                    aria-labelledby="swarm-request-tier-label"
+                    className="grid grid-cols-2 gap-2 sm:grid-cols-4"
+                    data-testid="swarm-request-tier"
+                  >
+                    {BUDGET_TIERS.map((option) => (
+                      <Label
+                        key={option.name}
+                        htmlFor={`swarm-tier-${option.name}`}
+                        className="flex cursor-pointer flex-col items-start gap-1 rounded-md border border-border bg-card p-3 font-normal transition-colors hover:bg-secondary has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-primary/5 dark:has-[[data-state=checked]]:bg-primary/10"
+                        data-testid={`swarm-tier-${option.name}`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <RadioGroupItem id={`swarm-tier-${option.name}`} value={option.name} />
+                          <span className="text-sm font-medium text-foreground">{t(`request.tiers.${option.name}`)}</span>
+                        </span>
+                        <span className="text-xs font-semibold tabular-nums text-foreground">
+                          {option.usd === null ? t("request.noCap") : t("request.usd", { usd: option.usd })}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {option.tokens === null ? t("request.hardLimitsOnly") : t("request.tokens", { tokens: option.tokens.toLocaleString() })}
+                        </span>
+                      </Label>
+                    ))}
+                  </RadioGroup>
+                </div>
+                <p className="rounded-md bg-secondary px-3 py-2 text-xs text-muted-foreground" data-testid="swarm-request-hint">
+                  {t("request.hint", { maxWorkers: PLAN_LIMITS.maxWorkers })}
+                </p>
+              </div>
+            )}
 
-            <section className="flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-foreground">{t("plan.shards")}</h3>
+            <Collapsible open={advanced} onOpenChange={toggleAdvanced}>
+              <CollapsibleTrigger asChild>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
-                  disabled={draft.shards.length >= PLAN_LIMITS.maxWorkers}
-                  onClick={() => setDraft((d) => ({ ...d, shards: [...d.shards, emptyShard()] }))}
+                  className="group -ml-2 h-8 w-fit gap-1 px-2 text-muted-foreground hover:text-foreground"
+                  data-testid="swarm-advanced-toggle"
                 >
-                  <Plus className="mr-1 h-3.5 w-3.5" />
-                  {t("plan.addShard")}
+                  <ChevronRight className="h-4 w-4 transition-transform group-data-[state=open]:rotate-90" />
+                  {t(advanced ? "request.advancedOpen" : "request.advanced")}
                 </Button>
-              </div>
-              {draft.shards.map((shard, index) => (
-                <div key={index} className="flex flex-col gap-2 rounded-md border border-border bg-card p-3" data-testid="swarm-shard">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-muted-foreground">{t("workerLabel", { index: index + 1 })}</span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 px-2 text-muted-foreground"
-                      disabled={draft.shards.length <= 1}
-                      aria-label={t("plan.removeShard", { index: index + 1 })}
-                      onClick={() => setDraft((d) => ({ ...d, shards: d.shards.filter((_, i) => i !== index) }))}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="flex flex-col gap-5 pt-3" data-testid="swarm-advanced">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="swarm-goal">{t("plan.goal")}</Label>
+                  <Textarea id="swarm-goal" value={draft.goal} onChange={(e) => set("goal", e.target.value)} placeholder={t("plan.goalPlaceholder")} className="min-h-[64px]" />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <Label>{t("plan.mode")}</Label>
+                    <Select value={draft.mode} onValueChange={(v) => set("mode", v as SwarmMode)}>
+                      <SelectTrigger aria-label={t("plan.mode")} data-testid="swarm-mode">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="z-[120]">
+                        <SelectItem value="readonly">{t("mode.readonly")}</SelectItem>
+                        <SelectItem value="writable">{t("mode.writable")}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[11px] text-muted-foreground">{t(`plan.modeHint.${draft.mode}`)}</p>
                   </div>
-                  <Input value={shard.goal} onChange={(e) => setShard(index, { goal: e.target.value })} placeholder={t("plan.shardGoal")} aria-label={t("plan.shardGoal")} />
-                  <Input value={shard.expectedOutput} onChange={(e) => setShard(index, { expectedOutput: e.target.value })} placeholder={t("plan.expectedOutput")} aria-label={t("plan.expectedOutput")} />
                   {writable && (
-                    <Textarea
-                      value={shard.writeScope}
-                      onChange={(e) => setShard(index, { writeScope: e.target.value })}
-                      placeholder={t("plan.writeScopePlaceholder")}
-                      aria-label={t("plan.writeScope")}
-                      className="min-h-[52px] font-mono text-xs"
-                    />
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="swarm-base-sha">{t("plan.baseSha")}</Label>
+                      <Input id="swarm-base-sha" value={draft.baseSha} onChange={(e) => set("baseSha", e.target.value)} placeholder={t("plan.baseShaPlaceholder")} className="font-mono" />
+                      <p className="text-[11px] text-muted-foreground">{t("plan.baseShaHint")}</p>
+                    </div>
                   )}
                 </div>
-              ))}
-            </section>
 
-            <section className="flex flex-col gap-3 rounded-md border border-border p-3" data-testid="swarm-enforced-limits">
-              <div>
-                <h3 className="text-sm font-semibold text-foreground">{t("plan.enforcedLimits")}</h3>
-                <p className="text-[11px] text-muted-foreground">{t("plan.enforcedLimitsHint")}</p>
-              </div>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <NumberField id="swarm-max-workers" label={t("plan.maxWorkers")} value={draft.maxWorkers} onChange={(v) => set("maxWorkers", v)} min={1} max={PLAN_LIMITS.maxWorkers} />
-                <NumberField id="swarm-timeout" label={t("plan.timeoutMin")} value={draft.timeoutMin} onChange={(v) => set("timeoutMin", v)} min={PLAN_LIMITS.minTimeoutMin} max={PLAN_LIMITS.maxTimeoutMin} />
-                <NumberField id="swarm-attempts" label={t("plan.maxAttempts")} value={draft.maxAttempts} onChange={(v) => set("maxAttempts", v)} min={1} max={PLAN_LIMITS.maxAttempts} />
-                <NumberField id="swarm-wait" label={t("plan.dispatchWaitMin")} value={draft.waitMin} onChange={(v) => set("waitMin", v)} min={PLAN_LIMITS.minWaitMin} max={PLAN_LIMITS.maxWaitMin} />
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <NumberField id="swarm-worker-tokens" label={t("plan.workerBudgetTokens")} value={draft.workerBudgetTokens} onChange={(v) => set("workerBudgetTokens", v)} min={1} hint={t("plan.workerBudgetTokensHint")} />
-                {usdMode === "enforced" && usdField}
-              </div>
-            </section>
+                <section className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-foreground">{t("plan.shards")}</h3>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={draft.shards.length >= PLAN_LIMITS.maxWorkers}
+                      onClick={() => setDraft((d) => ({ ...d, shards: [...d.shards, emptyShard()] }))}
+                    >
+                      <Plus className="mr-1 h-3.5 w-3.5" />
+                      {t("plan.addShard")}
+                    </Button>
+                  </div>
+                  {draft.shards.map((shard, index) => (
+                    <div key={index} className="flex flex-col gap-2 rounded-md border border-border bg-card p-3" data-testid="swarm-shard">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-muted-foreground">{t("workerLabel", { index: index + 1 })}</span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-muted-foreground"
+                          disabled={draft.shards.length <= 1}
+                          aria-label={t("plan.removeShard", { index: index + 1 })}
+                          onClick={() => setDraft((d) => ({ ...d, shards: d.shards.filter((_, i) => i !== index) }))}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                      <Input value={shard.goal} onChange={(e) => setShard(index, { goal: e.target.value })} placeholder={t("plan.shardGoal")} aria-label={t("plan.shardGoal")} />
+                      <Input value={shard.expectedOutput} onChange={(e) => setShard(index, { expectedOutput: e.target.value })} placeholder={t("plan.expectedOutput")} aria-label={t("plan.expectedOutput")} />
+                      {writable && (
+                        <Textarea
+                          value={shard.writeScope}
+                          onChange={(e) => setShard(index, { writeScope: e.target.value })}
+                          placeholder={t("plan.writeScopePlaceholder")}
+                          aria-label={t("plan.writeScope")}
+                          className="min-h-[52px] font-mono text-xs"
+                        />
+                      )}
+                    </div>
+                  ))}
+                </section>
 
-            <BudgetSummary
-              clientType={eligibility?.connection?.clientType ?? null}
-              plan={{
-                workers: draft.shards.length,
-                maxAttempts: Number(draft.maxAttempts) || 1,
-                budgetTokens: optionalInt(draft.budgetTokens),
-                workerBudgetTokens: optionalInt(draft.workerBudgetTokens),
-                workerBudgetUsd: optionalNumber(draft.workerBudgetUsd),
-              }}
-              budgetTokensField={
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <NumberField id="swarm-run-tokens" label={t("plan.budgetTokens")} value={draft.budgetTokens} onChange={(v) => set("budgetTokens", v)} min={1} hint={t("plan.budgetTokensHint")} />
-                  {usdMode === "estimate" && usdField}
-                </div>
-              }
-            />
+                <section className="flex flex-col gap-3 rounded-md border border-border p-3" data-testid="swarm-enforced-limits">
+                  <div>
+                    <h3 className="text-sm font-semibold text-foreground">{t("plan.enforcedLimits")}</h3>
+                    <p className="text-[11px] text-muted-foreground">{t("plan.enforcedLimitsHint")}</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <NumberField id="swarm-max-workers" label={t("plan.maxWorkers")} value={draft.maxWorkers} onChange={(v) => set("maxWorkers", v)} min={1} max={PLAN_LIMITS.maxWorkers} />
+                    <NumberField id="swarm-timeout" label={t("plan.timeoutMin")} value={draft.timeoutMin} onChange={(v) => set("timeoutMin", v)} min={PLAN_LIMITS.minTimeoutMin} max={PLAN_LIMITS.maxTimeoutMin} />
+                    <NumberField id="swarm-attempts" label={t("plan.maxAttempts")} value={draft.maxAttempts} onChange={(v) => set("maxAttempts", v)} min={1} max={PLAN_LIMITS.maxAttempts} />
+                    <NumberField id="swarm-wait" label={t("plan.dispatchWaitMin")} value={draft.waitMin} onChange={(v) => set("waitMin", v)} min={PLAN_LIMITS.minWaitMin} max={PLAN_LIMITS.maxWaitMin} />
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <NumberField id="swarm-worker-tokens" label={t("plan.workerBudgetTokens")} value={draft.workerBudgetTokens} onChange={(v) => set("workerBudgetTokens", v)} min={1} hint={t("plan.workerBudgetTokensHint")} />
+                    {usdMode === "enforced" && usdField}
+                  </div>
+                </section>
 
-            {problem && <p className="text-xs text-muted-foreground" data-testid="swarm-plan-problem">{t(problem)}</p>}
+                <BudgetSummary
+                  clientType={eligibility?.connection?.clientType ?? null}
+                  plan={{
+                    workers: draft.shards.length,
+                    maxAttempts: Number(draft.maxAttempts) || 1,
+                    budgetTokens: optionalInt(draft.budgetTokens),
+                    workerBudgetTokens: optionalInt(draft.workerBudgetTokens),
+                    workerBudgetUsd: optionalNumber(draft.workerBudgetUsd),
+                  }}
+                  budgetTokensField={
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <NumberField id="swarm-run-tokens" label={t("plan.budgetTokens")} value={draft.budgetTokens} onChange={(v) => set("budgetTokens", v)} min={1} hint={t("plan.budgetTokensHint")} />
+                      {usdMode === "estimate" && usdField}
+                    </div>
+                  }
+                />
+
+                {problem && <p className="text-xs text-muted-foreground" data-testid="swarm-plan-problem">{t(problem)}</p>}
+              </CollapsibleContent>
+            </Collapsible>
             {error && <p role="alert" className="text-xs text-destructive" data-testid="swarm-plan-error">{error}</p>}
           </div>
         </div>
         <DialogFooter className="gap-2 border-t border-border px-6 py-4">
           <Button variant="outline" onClick={onClose}>{t("plan.close")}</Button>
-          <Button onClick={() => void start()} disabled={submitting || !!problem} data-testid="swarm-plan-start">
-            {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {t("plan.start")}
-          </Button>
+          {advanced ? (
+            <Button onClick={() => void start()} disabled={submitting || !!problem} data-testid="swarm-plan-start">
+              {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {t("plan.start")}
+            </Button>
+          ) : (
+            <Button onClick={() => void submitRequest()} disabled={submitting || !requestGoal.trim()} data-testid="swarm-request-submit">
+              {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {t("request.submit")}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

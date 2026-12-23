@@ -40,6 +40,8 @@ import { SwarmRunModal, attemptLiveness, eventDetail } from "../swarm-run-modal"
 import { SwarmRunsSection } from "../swarm-runs-section";
 import { UseSwarmButton } from "../use-swarm-button";
 import { mergeEvents } from "../swarm-client";
+import { BUDGET_TIERS } from "../swarm-status";
+import { SWARM_BUDGET_TIERS } from "@/services/swarm-run.types";
 
 type Handler = (url: string, init?: RequestInit) => { status?: number; body: unknown } | undefined;
 let handler: Handler;
@@ -80,7 +82,7 @@ function attempt(over: Record<string, unknown> = {}) {
 function runDetail(over: Record<string, unknown> = {}) {
   return {
     uuid: "r1", projectUuid: "p1", targetType: "task", targetUuid: "t1", rootIdeaUuid: "i1", mainAgentUuid: "a1", mainSessionId: "task:t1",
-    createdByType: "user", createdByUuid: "u1", mode: "readonly", status: "running", goal: "Split the audit", planVersion: 1,
+    createdByType: "user", createdByUuid: "u1", mode: "readonly", status: "running", goal: "Split the audit", requestGoal: null, budgetTier: null, planVersion: 1,
     confirmedVersion: 1, confirmedByUuid: "u1", confirmedAt: NOW, spawnDepth: 0, maxWorkers: 2, workerTimeoutSec: 1800,
     maxAttemptsPerWorker: 2, dispatchWaitSec: 1800, budgetTokens: 1000, workerBudgetTokens: 500, workerBudgetUsd: null,
     baseSha: null, executionHost: "h", executionCwd: "/r", summary: null, cancelReason: null, lastEventSeq: 2, startedAt: NOW,
@@ -95,6 +97,15 @@ function runDetail(over: Record<string, unknown> = {}) {
     workerUsage: { w1: { knownInputTokens: 10, knownOutputTokens: 5, knownTotalTokens: 15, reportedTurns: 1, unreportedTurns: 2 } },
     ...over,
   };
+}
+
+function requestedRun(over: Record<string, unknown> = {}) {
+  return runDetail({
+    status: "requested", goal: "Audit the API", requestGoal: "Audit the API", budgetTier: "large", planVersion: 0,
+    confirmedVersion: null, confirmedByUuid: null, confirmedAt: null, maxWorkers: 8, budgetTokens: null, workerBudgetTokens: null,
+    startedAt: null, workerCounts: {}, workers: [], usage: { knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0 },
+    workerUsage: {}, ...over,
+  });
 }
 
 function event(seq: number, type: string, over: Record<string, unknown> = {}) {
@@ -160,7 +171,8 @@ describe("SwarmPlanDialog (create)", () => {
     await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
     fireEvent.click(button);
     const dialog = await screen.findByTestId("swarm-plan-dialog");
-    fireEvent.change(within(dialog).getByLabelText(en.swarm.plan.goal), { target: { value: "Audit" } });
+    fireEvent.click(within(dialog).getByTestId("swarm-advanced-toggle"));
+    fireEvent.change(await within(dialog).findByLabelText(en.swarm.plan.goal), { target: { value: "Audit" } });
     const goals = within(dialog).getAllByLabelText(en.swarm.plan.shardGoal);
     const outs = within(dialog).getAllByLabelText(en.swarm.plan.expectedOutput);
     goals.forEach((g, i) => fireEvent.change(g, { target: { value: `shard ${i}` } }));
@@ -213,6 +225,147 @@ describe("SwarmPlanDialog (create)", () => {
     fireEvent.click(within(dialog).getByTestId("swarm-plan-start"));
     const alert = await within(dialog).findByTestId("swarm-plan-error");
     expect(alert.textContent).toBe(`${en.swarm.serverError.target_not_actionable}: The task is done`);
+  });
+});
+
+describe("SwarmPlanDialog (simple goal request)", () => {
+  async function openSimple() {
+    handler = (url, init) => {
+      if (url.includes("/eligibility")) return ok(eligibility());
+      if (url === "/api/swarm-runs" && init?.method === "POST") return ok(requestedRun());
+      if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [], lastSeq: 0 });
+      if (url === "/api/swarm-runs/r1") return ok(requestedRun());
+      return undefined;
+    };
+    renderShell(<UseSwarmButton targetType="task" targetUuid="t1" title="Task T" />);
+    const button = await screen.findByTestId("use-swarm-button");
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
+    fireEvent.click(button);
+    return screen.findByTestId("swarm-plan-dialog");
+  }
+
+  it("opens on the simple form with Medium preselected and every tier's USD amount", async () => {
+    const dialog = await openSimple();
+    expect(within(dialog).getByTestId("swarm-request-form")).toBeTruthy();
+    // The plan card stays collapsed.
+    expect(within(dialog).queryByLabelText(en.swarm.plan.shardGoal)).toBeNull();
+    expect(within(dialog).queryByTestId("swarm-plan-start")).toBeNull();
+    const radios = within(within(dialog).getByTestId("swarm-request-tier")).getAllByRole("radio");
+    expect(radios.map((r) => r.getAttribute("value"))).toEqual(["small", "medium", "large", "unlimited"]);
+    expect(radios.find((r) => r.getAttribute("aria-checked") === "true")?.getAttribute("value")).toBe("medium");
+    expect(within(dialog).getByTestId("swarm-tier-small").textContent).toContain("$1");
+    expect(within(dialog).getByTestId("swarm-tier-medium").textContent).toContain("$5");
+    expect(within(dialog).getByTestId("swarm-tier-large").textContent).toContain("$20");
+    expect(within(dialog).getByTestId("swarm-tier-unlimited").textContent).toContain(en.swarm.request.noCap);
+    expect(within(dialog).getByTestId("swarm-request-hint").textContent).toContain("≤ 8");
+    // Goal is required.
+    expect((within(dialog).getByTestId("swarm-request-submit") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("Submit creates exactly one request on a double click, with one idempotency key", async () => {
+    const dialog = await openSimple();
+    fireEvent.change(within(dialog).getByLabelText(en.swarm.request.goal), { target: { value: "  Audit the API  " } });
+    const submit = within(dialog).getByTestId("swarm-request-submit");
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    await waitFor(() => expect(screen.queryByTestId("swarm-plan-dialog")).toBeNull());
+    const posts = fetchMock.mock.calls.filter(([url, init]) => url === "/api/swarm-runs" && init?.method === "POST");
+    expect(posts).toHaveLength(1);
+    const body = JSON.parse(String(posts[0][1]!.body));
+    expect(body).toMatchObject({ targetType: "task", targetUuid: "t1", request: { goal: "Audit the API", budgetTier: "medium" } });
+    expect(body.plan).toBeUndefined();
+    expect(typeof body.idempotencyKey).toBe("string");
+    expect(await screen.findByTestId("swarm-run-modal")).toBeTruthy();
+  });
+
+  it("sends the chosen tier and keeps the key across a retry after an error", async () => {
+    const dialog = await openSimple();
+    const prev = handler;
+    let fail = true;
+    handler = (url, init) => {
+      if (url === "/api/swarm-runs" && init?.method === "POST" && fail) {
+        fail = false;
+        return { status: 500, body: { success: false, error: { code: "internal", message: "boom" } } };
+      }
+      return prev(url, init);
+    };
+    fireEvent.change(within(dialog).getByLabelText(en.swarm.request.goal), { target: { value: "Audit" } });
+    fireEvent.click(within(dialog).getByRole("radio", { name: new RegExp(en.swarm.request.tiers.large) }));
+    fireEvent.click(within(dialog).getByTestId("swarm-request-submit"));
+    expect(await within(dialog).findByTestId("swarm-plan-error")).toBeTruthy();
+    fireEvent.click(within(dialog).getByTestId("swarm-request-submit"));
+    await waitFor(() => expect(screen.queryByTestId("swarm-plan-dialog")).toBeNull());
+    const bodies = fetchMock.mock.calls
+      .filter(([url, init]) => url === "/api/swarm-runs" && init?.method === "POST")
+      .map(([, init]) => JSON.parse(String(init!.body)));
+    expect(bodies).toHaveLength(2);
+    expect(bodies.every((b) => b.request.budgetTier === "large")).toBe(true);
+    expect(bodies[0].idempotencyKey).toBe(bodies[1].idempotencyKey);
+  });
+
+  it("Advanced reveals the plan card, carries the goal over and swaps Submit for Start", async () => {
+    const dialog = await openSimple();
+    fireEvent.change(within(dialog).getByLabelText(en.swarm.request.goal), { target: { value: "Audit" } });
+    fireEvent.click(within(dialog).getByTestId("swarm-advanced-toggle"));
+    const planGoal = (await within(dialog).findByLabelText(en.swarm.plan.goal)) as HTMLTextAreaElement;
+    expect(planGoal.value).toBe("Audit");
+    expect(within(dialog).queryByTestId("swarm-request-form")).toBeNull();
+    expect(within(dialog).queryByTestId("swarm-request-submit")).toBeNull();
+    expect(within(dialog).getByTestId("swarm-plan-start")).toBeTruthy();
+    expect(within(dialog).getAllByLabelText(en.swarm.plan.shardGoal)).toHaveLength(2);
+    // Collapsing returns to the simple form with the goal intact.
+    fireEvent.click(within(dialog).getByTestId("swarm-advanced-toggle"));
+    expect(((await within(dialog).findByLabelText(en.swarm.request.goal)) as HTMLTextAreaElement).value).toBe("Audit");
+    expect(within(dialog).getByTestId("swarm-request-submit")).toBeTruthy();
+  });
+
+  it("the client tier mirror matches SWARM_BUDGET_TIERS", () => {
+    expect(Object.fromEntries(BUDGET_TIERS.map((o) => [o.name, o.usd === null ? null : { usd: o.usd, tokens: o.tokens }]))).toEqual(SWARM_BUDGET_TIERS);
+  });
+});
+
+describe("requested goal request (waiting state)", () => {
+  it("the drawer row shows the waiting label, goal and tier, and cancels after confirmation", async () => {
+    const cancels: string[] = [];
+    handler = (url, init) => {
+      if (url.startsWith("/api/swarm-runs?ideaUuid=i1")) return ok([{ ...requestedRun(), targetTitle: "Task T" }]);
+      if (url === "/api/swarm-runs/r1/cancel" && init?.method === "POST") {
+        cancels.push(url);
+        return ok(requestedRun({ status: "cancelled", cancelReason: "user_cancelled" }));
+      }
+      return undefined;
+    };
+    renderShell(<SwarmRunsSection ideaUuid="i1" />);
+    const row = await screen.findByTestId("swarm-run-row");
+    expect(row.textContent).toContain(en.swarm.runStatus.requested);
+    expect(row.textContent).toContain("Audit the API");
+    expect(within(row).getByTestId("swarm-run-tier").textContent).toBe(`${en.swarm.request.tiers.large} · $20`);
+    expect(within(row).queryByTestId("swarm-run-usage")).toBeNull();
+    expect(row.textContent).not.toContain(en.swarm.mode.readonly);
+    fireEvent.click(screen.getByTestId("swarm-run-cancel-request"));
+    expect(await screen.findByText(en.swarm.cancel.requestTitle)).toBeTruthy();
+    fireEvent.click(screen.getByTestId("swarm-run-cancel-request-confirm"));
+    await waitFor(() => expect(cancels).toHaveLength(1));
+  });
+
+  it("the modal shows the waiting card with goal, tier and a cancel-request action", async () => {
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1") return ok(requestedRun());
+      if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [event(1, "request_created")], lastSeq: 1 });
+      return undefined;
+    };
+    renderShell(<Opener run="r1" />);
+    fireEvent.click(screen.getByText("open-run"));
+    expect((await screen.findByTestId("swarm-run-status")).textContent).toBe(en.swarm.runStatus.requested);
+    const card = screen.getByTestId("swarm-request-card");
+    expect(card.textContent).toContain(en.swarm.request.waitingHint);
+    expect(within(card).getByTestId("swarm-request-goal").textContent).toBe("Audit the API");
+    expect(within(card).getByTestId("swarm-request-tier-value").textContent).toBe(`${en.swarm.request.tiers.large} · $20`);
+    expect(screen.queryByTestId("swarm-budget")).toBeNull();
+    const cancel = screen.getByTestId("swarm-cancel-run");
+    expect(cancel.textContent).toBe(en.swarm.cancel.request);
+    fireEvent.click(cancel);
+    expect(await screen.findByText(en.swarm.cancel.requestTitle)).toBeTruthy();
   });
 });
 

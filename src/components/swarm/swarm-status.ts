@@ -13,6 +13,7 @@ const PURPLE = "bg-[#F3E5F5] text-[#7B1FA2] dark:bg-[#2A1830] dark:text-[#CE93D8
 export const SWARM_PILL = { GREY, BLUE, AMBER, GREEN, RED, PURPLE } as const;
 
 const RUN: Record<string, string> = {
+  requested: AMBER,
   pending_confirmation: AMBER,
   running: BLUE,
   aggregating: PURPLE,
@@ -57,6 +58,8 @@ const EVENT_TONE: Record<string, string> = {
   completed: GREEN,
   finalized: GREEN,
   confirmed: BLUE,
+  request_created: AMBER,
+  launched: BLUE,
   dispatched: BLUE,
   ack: BLUE,
   delivery_late: AMBER,
@@ -83,7 +86,7 @@ export const RUN_STATUS_KEYS = Object.keys(RUN);
 export const WORKER_STATUS_KEYS = Object.keys(WORKER);
 export const ATTEMPT_STATUS_KEYS = Object.keys(ATTEMPT);
 export const EVENT_TYPE_KEYS = [
-  "plan_created", "plan_updated", "confirmed", "dispatched", "received", "ack", "heartbeat_stalled", "progress",
+  "request_created", "launched", "plan_created", "plan_updated", "confirmed", "dispatched", "received", "ack", "heartbeat_stalled", "progress",
   "delivery_accepted", "delivery_late", "delivery_verified", "delivery_unverified", "worker_failed", "worker_cancelled", "retry", "no_capable_daemon",
   "budget_warning", "conflict", "delivery_rejected_stale", "late_exit", "worktree_busy", "completed", "finalized",
   "worktree_retained", "cancelled", "worker_succeeded", "attempt_exited", "attempt_lost", "attempt_timed_out",
@@ -91,3 +94,26 @@ export const EVENT_TYPE_KEYS = [
 
 /** Heartbeat grace before a started attempt reads as stalled (server HEARTBEAT_GRACE). */
 export const HEARTBEAT_STALL_MS = 90_000;
+
+/**
+ * Goal-request budget tiers (simplify-swarm-goal-entry). Mirrors SWARM_BUDGET_TIERS in
+ * swarm-run.types: a value import would pull zod into the client bundle. A parity test
+ * keeps the two in step. `usd: null` is the Unlimited tier (only the hard limits apply).
+ */
+export const BUDGET_TIERS = [
+  { name: "small", usd: 1, tokens: 200_000 },
+  { name: "medium", usd: 5, tokens: 1_000_000 },
+  { name: "large", usd: 20, tokens: 4_000_000 },
+  { name: "unlimited", usd: null, tokens: null },
+] as const;
+export type BudgetTierName = (typeof BUDGET_TIERS)[number]["name"];
+export const DEFAULT_TIER: BudgetTierName = "medium";
+export const BUDGET_TIER_NAMES: readonly string[] = BUDGET_TIERS.map((tier) => tier.name);
+
+/** "Medium · $5" (or "Unlimited · no cap"); an unknown tier falls back to the raw value. */
+export function budgetTierLabel(t: (key: string, values?: Record<string, string | number>) => string, tier: string | null | undefined): string {
+  const option = BUDGET_TIERS.find((o) => o.name === tier);
+  if (!option) return tier ?? "—";
+  const amount = option.usd === null ? t("request.noCap") : t("request.usd", { usd: option.usd });
+  return `${t(`request.tiers.${option.name}`)} · ${amount}`;
+}

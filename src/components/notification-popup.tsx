@@ -80,9 +80,11 @@ function getTypeIcon(action: string) {
       return { Icon: UserCheck, color: "text-primary" }; // terracotta
     case "proposal_approved":
     case "task_verified":
+    case "swarm_run_completed":
       return { Icon: CheckCircle2, color: "text-green-600" };
     case "proposal_rejected":
     case "task_reopened":
+    case "swarm_request_cancelled":
       return { Icon: XCircle, color: "text-red-500" };
     case "comment_added":
       return { Icon: MessageSquare, color: "text-orange-500" };

@@ -93,6 +93,16 @@ export function startSwarmRun(input: {
   return call<SwarmRunDetailDTO>("/api/swarm-runs", json(input));
 }
 
+/** A goal request: the main agent plans and launches it (simplify-swarm-goal-entry). */
+export function requestSwarmRun(input: {
+  targetType: SwarmTargetType;
+  targetUuid: string;
+  request: { goal: string; budgetTier: string };
+  idempotencyKey: string;
+}) {
+  return call<SwarmRunDetailDTO>("/api/swarm-runs", json(input));
+}
+
 export function confirmSwarmRun(runUuid: string, planVersion: number, idempotencyKey: string) {
   return call<SwarmRunDetailDTO>(`/api/swarm-runs/${encodeURIComponent(runUuid)}/confirm`, json({ planVersion, idempotencyKey }));
 }

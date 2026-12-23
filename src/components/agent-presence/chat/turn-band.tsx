@@ -40,6 +40,7 @@ import {
   Search,
   SquareTerminal,
   Workflow,
+  ClipboardList,
   Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -67,7 +68,7 @@ export interface MergedEvent {
 // Trigger → glyph + i18n label-key, the eyebrow vocabulary. A trigger outside the
 // known set falls back to a neutral glyph + "Turn" so an unrecognized value never
 // renders blank (no silent gap).
-const TRIGGER_META: Record<string, { icon: LucideIcon; labelKey: string }> = {
+export const TRIGGER_META: Record<string, { icon: LucideIcon; labelKey: string }> = {
   task_assigned: { icon: ListChecks, labelKey: "triggerTask" },
   mentioned: { icon: AtSign, labelKey: "triggerMention" },
   elaboration: { icon: HelpCircle, labelKey: "triggerElaboration" },
@@ -81,6 +82,8 @@ const TRIGGER_META: Record<string, { icon: LucideIcon; labelKey: string }> = {
   // add-swarm-run-single-agent: one worker attempt, and the main agent's completion wake.
   swarm_worker: { icon: Network, labelKey: "triggerSwarmWorker" },
   swarm_run_completed: { icon: Workflow, labelKey: "triggerSwarmRunCompleted" },
+  // simplify-swarm-goal-entry: the main agent's wake to plan + launch a user's goal request.
+  swarm_requested: { icon: ClipboardList, labelKey: "triggerSwarmRequested" },
   // cli-agent-session-sync: the terminal's own run (`chorus agents run`), synced from the CLI.
   cli_session: { icon: SquareTerminal, labelKey: "triggerCliSession" },
 };

@@ -5,17 +5,30 @@
 // Lists every run rooted at the Idea — on the Idea itself, its Proposals and their
 // Tasks — with target, mode, state, worker counts and known usage + unreported turns.
 // Renders nothing while there are no runs. Refreshes on `swarm_run` change events.
+// A `requested` goal request (simplify-swarm-goal-entry) reads as waiting for the agent
+// to plan, with its goal, budget tier and a cancel action.
 
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Network } from "lucide-react";
+import { toast } from "sonner";
+import { Ban, Loader2, Network } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { useRealtimeEntityTypeEvent } from "@/contexts/realtime-context";
 import type { SwarmRunListItemDTO } from "@/services/swarm-run.types";
-import { fetchIdeaSwarmRuns } from "./swarm-client";
+import { cancelSwarmRun, fetchIdeaSwarmRuns } from "./swarm-client";
 import { useSwarmModalOptional } from "./swarm-modal-context";
-import { RUN_STATUS_KEYS, WORKER_STATUS_KEYS, runStatusClass, workerStatusClass } from "./swarm-status";
+import { RUN_STATUS_KEYS, WORKER_STATUS_KEYS, budgetTierLabel, runStatusClass, workerStatusClass } from "./swarm-status";
 
 const TARGET_TYPES = ["task", "proposal", "idea"];
 
@@ -23,6 +36,8 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   const t = useTranslations("swarm");
   const modal = useSwarmModalOptional();
   const [runs, setRuns] = useState<SwarmRunListItemDTO[]>([]);
+  const [cancelUuid, setCancelUuid] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   const load = useCallback(async () => {
     const result = await fetchIdeaSwarmRuns(ideaUuid);
@@ -35,6 +50,20 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   useRealtimeEntityTypeEvent("swarm_run", () => {
     void load();
   });
+
+  const doCancel = async () => {
+    if (!cancelUuid || cancelling) return;
+    setCancelling(true);
+    const result = await cancelSwarmRun(cancelUuid);
+    setCancelling(false);
+    setCancelUuid(null);
+    if (result.ok) {
+      toast.success(t("cancel.requestDone"));
+      void load();
+    } else {
+      toast.error(`${t("serverError.generic")}: ${result.message}`);
+    }
+  };
 
   if (runs.length === 0) return null;
 
@@ -49,40 +78,78 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
         {runs.map((run) => {
           const counts = Object.entries(run.workerCounts).filter(([, n]) => n > 0);
           const targetType = TARGET_TYPES.includes(run.targetType) ? run.targetType : "task";
+          const requested = run.status === "requested";
           return (
-            <Button
-              key={run.uuid}
-              type="button"
-              variant="outline"
-              className="flex h-auto w-full flex-col items-stretch gap-1.5 whitespace-normal border-border bg-card px-3 py-2 text-left hover:bg-secondary"
-              onClick={() => modal?.openSwarmRun(run.uuid)}
-              disabled={!modal}
-              data-testid="swarm-run-row"
-            >
-              <span className="flex flex-wrap items-center gap-1.5 text-xs">
-                <Badge className={runStatusClass(run.status)}>
-                  {RUN_STATUS_KEYS.includes(run.status) ? t(`runStatus.${run.status}`) : run.status}
-                </Badge>
-                <Badge variant="secondary">{t(`mode.${run.mode === "writable" ? "writable" : "readonly"}`)}</Badge>
-                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                  {t(`targetType.${targetType}`)}: {run.targetTitle || run.targetUuid.slice(0, 8)}
-                </span>
-              </span>
-              <span className="line-clamp-1 text-[11px] text-muted-foreground">{run.goal}</span>
-              <span className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-                {counts.map(([status, n]) => (
-                  <Badge key={status} className={`text-[10px] ${workerStatusClass(status)}`}>
-                    {n} {WORKER_STATUS_KEYS.includes(status) ? t(`workerStatus.${status}`) : status}
+            <div key={run.uuid} className="flex items-stretch gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                className="flex h-auto min-w-0 flex-1 flex-col items-stretch gap-1.5 whitespace-normal border-border bg-card px-3 py-2 text-left hover:bg-secondary"
+                onClick={() => modal?.openSwarmRun(run.uuid)}
+                disabled={!modal}
+                data-testid="swarm-run-row"
+              >
+                <span className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <Badge className={runStatusClass(run.status)}>
+                    {RUN_STATUS_KEYS.includes(run.status) ? t(`runStatus.${run.status}`) : run.status}
                   </Badge>
-                ))}
-                <span className="ml-auto tabular-nums" data-testid="swarm-run-usage">
-                  {t("section.usage", { tokens: run.usage.knownTotalTokens.toLocaleString(), unreported: run.usage.unreportedTurns })}
+                  {requested ? (
+                    <Badge variant="secondary" data-testid="swarm-run-tier">{budgetTierLabel(t, run.budgetTier)}</Badge>
+                  ) : (
+                    <Badge variant="secondary">{t(`mode.${run.mode === "writable" ? "writable" : "readonly"}`)}</Badge>
+                  )}
+                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                    {t(`targetType.${targetType}`)}: {run.targetTitle || run.targetUuid.slice(0, 8)}
+                  </span>
                 </span>
-              </span>
-            </Button>
+                <span className="line-clamp-1 text-[11px] text-muted-foreground">{run.requestGoal ?? run.goal}</span>
+                {!requested && (
+                <span className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                  {counts.map(([status, n]) => (
+                    <Badge key={status} className={`text-[10px] ${workerStatusClass(status)}`}>
+                      {n} {WORKER_STATUS_KEYS.includes(status) ? t(`workerStatus.${status}`) : status}
+                    </Badge>
+                  ))}
+                  <span className="ml-auto tabular-nums" data-testid="swarm-run-usage">
+                    {t("section.usage", { tokens: run.usage.knownTotalTokens.toLocaleString(), unreported: run.usage.unreportedTurns })}
+                  </span>
+                </span>
+                )}
+              </Button>
+              {requested && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-auto shrink-0 border-border bg-card px-2 text-destructive hover:bg-secondary"
+                  onClick={() => setCancelUuid(run.uuid)}
+                  aria-label={t("cancel.request")}
+                  title={t("cancel.request")}
+                  data-testid="swarm-run-cancel-request"
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                </Button>
+              )}
+            </div>
           );
         })}
       </div>
+
+      <AlertDialog open={!!cancelUuid} onOpenChange={(o) => !o && setCancelUuid(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("cancel.requestTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("cancel.requestDescription")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("cancel.keep")}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={cancelling} onClick={(e) => { e.preventDefault(); void doCancel(); }} data-testid="swarm-run-cancel-request-confirm">
+              {cancelling && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {t("cancel.confirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }

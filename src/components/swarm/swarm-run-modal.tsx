@@ -22,7 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { VisuallyHidden } from "radix-ui";
-import { Ban, Loader2, Lock, RefreshCw } from "lucide-react";
+import { Ban, Hourglass, Loader2, Lock, RefreshCw } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -63,6 +63,7 @@ import {
   SWARM_PILL,
   WORKER_STATUS_KEYS,
   attemptStatusClass,
+  budgetTierLabel,
   eventToneClass,
   runStatusClass,
   workerStatusClass,
@@ -298,6 +299,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
 
   const selectedWorker = run.workers.find((w) => w.uuid === workerUuid) ?? run.workers[0] ?? null;
   const terminal = TERMINAL_RUN.has(run.status);
+  const requested = run.status === "requested";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -305,7 +307,9 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base font-semibold text-foreground">{t("modal.title")}</h2>
           <Badge className={runStatusClass(run.status)} data-testid="swarm-run-status">{label(t, "runStatus", RUN_STATUS_KEYS, run.status)}</Badge>
-          <Badge variant="secondary">{t(`mode.${run.mode === "writable" ? "writable" : "readonly"}`)}</Badge>
+          {run.status !== "requested" && (
+            <Badge variant="secondary">{t(`mode.${run.mode === "writable" ? "writable" : "readonly"}`)}</Badge>
+          )}
           <span className="text-xs text-muted-foreground">{t(`targetType.${run.targetType === "idea" || run.targetType === "proposal" ? run.targetType : "task"}`)}</span>
           <Button variant="ghost" size="sm" className="ml-auto h-7 px-2 text-muted-foreground" onClick={() => void refresh()} aria-label={t("modal.refresh")}>
             <RefreshCw className="h-3.5 w-3.5" />
@@ -367,8 +371,8 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
       <AlertDialog open={!!cancelTarget} onOpenChange={(o) => !o && setCancelTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t(cancelTarget?.workerUuid ? "cancel.workerTitle" : "cancel.runTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t(cancelTarget?.workerUuid ? "cancel.workerDescription" : "cancel.runDescription")}</AlertDialogDescription>
+            <AlertDialogTitle>{t(cancelTarget?.workerUuid ? "cancel.workerTitle" : requested ? "cancel.requestTitle" : "cancel.runTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t(cancelTarget?.workerUuid ? "cancel.workerDescription" : requested ? "cancel.requestDescription" : "cancel.runDescription")}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("cancel.keep")}</AlertDialogCancel>
@@ -408,11 +412,15 @@ function OverviewTab({ run, now, terminal, onCancelRun, onCancelWorker, onOpenWo
         {!terminal && run.status !== "aggregating" && (
           <Button size="sm" variant="outline" className="text-destructive" onClick={onCancelRun} data-testid="swarm-cancel-run">
             <Ban className="mr-1.5 h-3.5 w-3.5" />
-            {t("cancel.run")}
+            {t(run.status === "requested" ? "cancel.request" : "cancel.run")}
           </Button>
         )}
         {run.cancelReason && <span className="text-xs text-muted-foreground">{t("modal.cancelReason", { reason: codeLabel(t, "reason", run.cancelReason) })}</span>}
       </div>
+
+      {run.requestGoal !== null && <RequestCard run={run} />}
+      {run.status === "requested" ? null : (
+      <>
 
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Stat label={t("modal.workers")} value={`${run.workers.length}`} />
@@ -485,7 +493,39 @@ function OverviewTab({ run, now, terminal, onCancelRun, onCancelWorker, onOpenWo
           {retained.map((w) => <p key={w.uuid} className="font-mono">{w.worktreePath ?? w.branch}</p>)}
         </section>
       )}
+      </>
+      )}
     </div>
+  );
+}
+
+/**
+ * The user's goal request (simplify-swarm-goal-entry): while `requested` it reads as
+ * waiting for the main agent to plan; after launch it stays as the original ask.
+ */
+function RequestCard({ run }: { run: SwarmRunDetailDTO }) {
+  const t = useTranslations("swarm");
+  const waiting = run.status === "requested";
+  return (
+    <section
+      className={cn(
+        "flex flex-col gap-2 rounded-md p-3 text-xs",
+        waiting ? SWARM_PILL.AMBER : "border border-border bg-card text-muted-foreground",
+      )}
+      data-testid="swarm-request-card"
+    >
+      <p className="flex items-center gap-1.5 font-semibold">
+        <Hourglass className="h-3.5 w-3.5" />
+        {waiting ? t("runStatus.requested") : t("request.originalRequest")}
+      </p>
+      {waiting && <p>{t("request.waitingHint")}</p>}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <dt className="font-medium">{t("request.goal")}</dt>
+        <dd className="whitespace-pre-wrap text-foreground" data-testid="swarm-request-goal">{run.requestGoal}</dd>
+        <dt className="font-medium">{t("request.tier")}</dt>
+        <dd className="text-foreground" data-testid="swarm-request-tier-value">{budgetTierLabel(t, run.budgetTier)}</dd>
+      </dl>
+    </section>
   );
 }
 
