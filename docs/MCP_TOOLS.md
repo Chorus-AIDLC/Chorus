@@ -2092,7 +2092,7 @@ There is deliberately **no agent-side start or confirm** tool. An agent-proposed
 | `large` | 20 | 4 000 000 |
 | `unlimited` | — | — |
 
-At launch, with `n` workers: `budgetTokens` = the tier's tokens, `workerBudgetTokens` = floor(tokens / n), `workerBudgetUsd` = floor(usd × 100 / n) / 100 (minimum 0.05); `unlimited` sets all three to null. Budget fields in the agent's plan are ignored.
+At launch, with `n` workers and `a` = the plan's `maxAttemptsPerWorker`: `budgetTokens` = the tier's tokens (the run-level dispatch stop) and `workerBudgetTokens` = floor(tokens / n). `workerBudgetUsd` is a per-attempt cap, so the tier's USD is split over every attempt that can run: `a` is first clamped to floor(usd / (n × 0.05)) (at least 1), then `workerBudgetUsd` = floor(usd × 100 / (n × a)) / 100 (minimum 0.05). So n × a × `workerBudgetUsd` never exceeds the tier's USD; with at most 8 workers the clamp only applies to Small with 8 workers (attempts ≤ 2). `unlimited` sets the three budgets to null and keeps the plan's attempts. Budget fields in the agent's plan are ignored. A null tier means `medium`.
 
 Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `not_found`, `attempt_not_found` and `credential_revoked`.
 
@@ -2147,7 +2147,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Who**: the run's main agent, only while the run is `requested` (`not_main_agent` / `invalid_transition` otherwise). **Gate**: `task:write`. Not available to swarm workers.
 
-**Description**: Plan and start a human's goal request after the `swarm_requested` wake. Validates the plan card and the hard limits, replaces its budget fields with the values derived from the request's tier, creates the workers, moves the run `requested → running` (`planVersion` and `confirmedVersion` become 2; the requesting user is recorded as the confirmer) with a `launched` event carrying the tier and derived budgets, and dispatches. A repeated launch returns the same run without dispatching again. If the target is no longer actionable the run is cancelled with `target_not_actionable` and the call fails with that code.
+**Description**: Plan and start a human's goal request after the `swarm_requested` wake. Validates the plan card and the hard limits, replaces its budget fields with the values derived from the request's tier, creates the workers, moves the run `requested → running` (`planVersion` and `confirmedVersion` become 2; the requesting user is recorded as the confirmer) with a `launched` event carrying the tier and derived budgets, and dispatches. A repeated launch returns the same run without dispatching again. If the target is no longer actionable the run is cancelled with `target_not_actionable` and the call fails with that code. The owner is re-resolved as the caller: if the target was reassigned (or unassigned) since the request, the run is cancelled with `owner_changed`, the requester is notified, and the call fails `not_main_agent`. The new assignee cannot launch it either (the run belongs to the agent that was woken); the requester submits a new request.
 
 **Input**:
 | Parameter | Type | Required | Description |

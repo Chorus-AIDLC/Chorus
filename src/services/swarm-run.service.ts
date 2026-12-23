@@ -42,6 +42,7 @@ import {
 import {
   ACTIVE_ATTEMPT_STATUSES,
   BASE_SHA_RE,
+  DEFAULT_BUDGET_TIER,
   SWARM_BUDGET_TIERS,
   SWARM_LIMITS,
   SWARM_REQUEST_EXPIRY_MS,
@@ -803,9 +804,11 @@ const REQUEST_PLACEHOLDER_TIMEOUT_SEC = 1800;
 export const requestWakeKey = (runUuid: string): string => `swarm-request:${runUuid}`;
 export const requestWakeNotificationUuid = (runUuid: string): string => deterministicUuid(`${requestWakeKey(runUuid)}:wake`);
 
-function describeTier(tier: string | null): string {
-  const budget = tier ? SWARM_BUDGET_TIERS[tier as SwarmBudgetTier] : undefined;
-  if (!budget) return `${tier ?? "unlimited"} (no budget beyond the hard limits)`;
+function describeTier(raw: string | null): string {
+  // Same null fallback as deriveTierBudgets: the default tier.
+  const tier = raw ?? DEFAULT_BUDGET_TIER;
+  const budget = SWARM_BUDGET_TIERS[tier as SwarmBudgetTier];
+  if (!budget) return `${tier} (no budget beyond the hard limits)`;
   return `${tier} ($${budget.usd}, ${budget.tokens} tokens)`;
 }
 
@@ -1011,12 +1014,20 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
   await requireProjectAccess(auth, pre.projectUuid, "editor");
   if (wasLaunched(pre)) return getRunDetail(auth.companyUuid, runUuid);
   const plan = parsePlan(rawPlan);
+  // Re-resolve the owner AS the caller (like proposePlan). If the target was reassigned since
+  // the request, the caller is no longer its main agent: the request is cancelled
+  // `owner_changed` (the requester is notified and can request again for the new owner) and
+  // the call fails `not_main_agent`. The new owner cannot launch it either — the run's
+  // mainAgentUuid is the agent that was woken — so a foreign host / cwd is never written.
   let owner: SwarmOwner | null = null;
+  let ownerChanged = false;
   try {
-    owner = await resolveSwarmOwner(auth.companyUuid, pre.targetType as SwarmTargetType, pre.targetUuid);
+    owner = await resolveSwarmOwner(auth.companyUuid, pre.targetType as SwarmTargetType, pre.targetUuid, { actor: auth });
   } catch (error) {
+    if (!(error instanceof SwarmError)) throw error;
+    if (error.swarmCode === "not_main_agent" || error.swarmCode === "no_agent_owner") ownerChanged = true;
     // A deleted target is "not actionable" (cancel below); every other failure propagates.
-    if (!(error instanceof SwarmError && error.swarmCode === "not_found")) throw error;
+    else if (error.swarmCode !== "not_found") throw error;
   }
   const actor = actorFromAuth(auth);
   const now = new Date();
@@ -1026,12 +1037,16 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
       if (wasLaunched(run)) return { run, kind: "replay" as const };
       throw new SwarmError("invalid_transition", `Run is ${run.status}`);
     }
+    if (ownerChanged) {
+      const attempts = await cancelInTx(tx, run, actor, "owner_changed");
+      return { run, kind: "owner_changed" as const, attempts };
+    }
     const status = await readTargetStatus(tx, auth.companyUuid, run.targetType as SwarmTargetType, run.targetUuid);
     if (!owner || !isTargetActionable(run.targetType as SwarmTargetType, status)) {
       const attempts = await cancelInTx(tx, run, actor, "target_not_actionable");
       return { run, kind: "cancelled" as const, status, attempts };
     }
-    const budgets = deriveTierBudgets(run.budgetTier, plan.workers.length);
+    const budgets = deriveTierBudgets(run.budgetTier, plan.workers.length, plan.maxAttemptsPerWorker);
     const effective: SwarmPlan = { ...plan, ...budgets };
     assertTransition("run", run.status, "running");
     await tx.swarmRun.updateMany({
@@ -1060,6 +1075,11 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
     }
     return { run, kind: "started" as const };
   });
+  if (outcome.kind === "owner_changed") {
+    await afterCommit(outcome.run, { actorUuid: auth.actorUuid, interrupt: outcome.attempts });
+    await notifyRequestCancelled(outcome.run, "owner_changed", actor);
+    throw new SwarmError("not_main_agent", "The target was reassigned since the request; the swarm request was cancelled");
+  }
   if (outcome.kind === "cancelled") {
     await afterCommit(outcome.run, { actorUuid: auth.actorUuid, interrupt: outcome.attempts });
     await notifyRequestCancelled(outcome.run, "target_not_actionable", actor);

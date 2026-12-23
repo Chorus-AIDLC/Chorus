@@ -872,14 +872,15 @@ describe("swarm-run.service on a real database", () => {
       const launched = await svc.launchRequestedRun(freshAgent(), run.uuid, plan);
       expect(launched).toMatchObject({
         status: "running", goal: "audit in two shards", requestGoal: "audit", budgetTier: "small",
-        budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.5,
+        // $1 over 2 workers × 2 attempts: the tier USD stays a real run-level ceiling.
+        budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.25, maxAttemptsPerWorker: 2,
         planVersion: 2, confirmedVersion: 2, confirmedByUuid: userUuid, executionHost: "box", executionCwd: "/repo",
       });
       expect(launched.workers.map((w) => w.status)).toEqual(["dispatched", "dispatched"]);
       const launchEvent = (await events(run.uuid)).find((e) => e.type === "launched")!;
       expect(launchEvent.payload).toMatchObject({
         planVersion: 2, budgetTier: "small", budgetTokens: 200_000, workerBudgetTokens: 100_000,
-        derivedBudgets: { budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.5 },
+        derivedBudgets: { budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.25, maxAttemptsPerWorker: 2 },
       });
       const again = await svc.launchRequestedRun(freshAgent(), run.uuid, { ...PLAN, workers: [PLAN.workers[0]] });
       expect(again.uuid).toBe(run.uuid);
@@ -921,6 +922,34 @@ describe("swarm-run.service on a real database", () => {
       await db.idea.delete({ where: { uuid: ideaUuid } });
       await expect(svc.launchRequestedRun(freshAgent(), onIdea.uuid, PLAN)).rejects.toMatchObject({ swarmCode: "target_not_actionable" });
       expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: onIdea.uuid } })).status).toBe("cancelled");
+    });
+
+    it("a target reassigned since the request: the old owner's launch cancels it owner_changed; the new owner cannot launch it", async () => {
+      const run = await requestOn("task", taskUuid, { goal: "audit" });
+      const other = await db.daemonConnection.create({ data: {
+        companyUuid, agentUuid: otherAgentUuid, clientType: "claude_code", status: "online", host: "elsewhere", cwd: "/other",
+        lastSeenAt: new Date(), capabilities: ["swarmWorker"],
+      } });
+      await db.task.update({ where: { uuid: taskUuid }, data: { assigneeUuid: otherAgentUuid } });
+      // The new owner is not the run's main agent (the run was requested for, and woke, A).
+      await expect(svc.launchRequestedRun({ ...agent, actorUuid: otherAgentUuid, agentName: "Other" } as Auth, run.uuid, PLAN))
+        .rejects.toMatchObject({ swarmCode: "not_main_agent" });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).status).toBe("requested");
+      // The old owner is no longer the target's owner: the request is cancelled, never launched.
+      await expect(svc.launchRequestedRun(freshAgent(), run.uuid, PLAN)).rejects.toMatchObject({ swarmCode: "not_main_agent" });
+      const row = await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } });
+      expect(row).toMatchObject({ status: "cancelled", cancelReason: "owner_changed", mainAgentUuid: agentUuid, executionHost: null, executionCwd: null, startedAt: null });
+      expect(await db.swarmWorker.count({ where: { runUuid: run.uuid } })).toBe(0);
+      expect(dispatchCalls).toEqual([]);
+      const [notice] = await cancelNotices();
+      expect(notice.message).toContain("owner_changed");
+      // Unassigned since the request: the same outcome.
+      await db.task.update({ where: { uuid: taskUuid }, data: { assigneeUuid: agentUuid } });
+      const again = await requestOn("task", taskUuid, { goal: "audit 2" });
+      await db.task.update({ where: { uuid: taskUuid }, data: { assigneeType: null, assigneeUuid: null } });
+      await expect(svc.launchRequestedRun(freshAgent(), again.uuid, PLAN)).rejects.toMatchObject({ swarmCode: "not_main_agent" });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: again.uuid } })).cancelReason).toBe("owner_changed");
+      await db.daemonConnection.delete({ where: { uuid: other.uuid } });
     });
 
     it("the main agent declines with a reason and the requester is notified once; the requester's own cancel is silent", async () => {
@@ -991,16 +1020,27 @@ describe("swarm-run.service on a real database", () => {
     });
 
     it("derives tier budgets and validates requests", () => {
-      expect(svc.deriveTierBudgets("medium", 3)).toEqual({ budgetTokens: 1_000_000, workerBudgetTokens: 333_333, workerBudgetUsd: 1.66 });
-      expect(svc.deriveTierBudgets("large", 8)).toEqual({ budgetTokens: 4_000_000, workerBudgetTokens: 500_000, workerBudgetUsd: 2.5 });
-      expect(svc.deriveTierBudgets("small", 8)).toEqual({ budgetTokens: 200_000, workerBudgetTokens: 25_000, workerBudgetUsd: 0.12 });
-      expect(svc.deriveTierBudgets(null, 1)).toEqual({ budgetTokens: 1_000_000, workerBudgetTokens: 1_000_000, workerBudgetUsd: 5 });
-      expect(svc.deriveTierBudgets("unlimited", 2)).toEqual({ budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null });
+      expect(svc.deriveTierBudgets("medium", 3)).toEqual({ budgetTokens: 1_000_000, workerBudgetTokens: 333_333, workerBudgetUsd: 1.66, maxAttemptsPerWorker: 1 });
+      expect(svc.deriveTierBudgets("medium", 3, 2)).toMatchObject({ workerBudgetUsd: 0.83, maxAttemptsPerWorker: 2 });
+      expect(svc.deriveTierBudgets("large", 8, 5)).toEqual({ budgetTokens: 4_000_000, workerBudgetTokens: 500_000, workerBudgetUsd: 0.5, maxAttemptsPerWorker: 5 });
+      // Small, 8 workers × 5 attempts would need $2 at the 0.05 floor: attempts are clamped to 2.
+      expect(svc.deriveTierBudgets("small", 8, 5)).toEqual({ budgetTokens: 200_000, workerBudgetTokens: 25_000, workerBudgetUsd: 0.06, maxAttemptsPerWorker: 2 });
+      for (const tier of ["small", "medium", "large"]) {
+        for (let workers = 1; workers <= 8; workers++) {
+          for (let attempts = 1; attempts <= 5; attempts++) {
+            const b = svc.deriveTierBudgets(tier, workers, attempts);
+            expect(workers * b.maxAttemptsPerWorker * b.workerBudgetUsd!).toBeLessThanOrEqual(svc.SWARM_BUDGET_TIERS[tier as "small"]!.usd + 1e-9);
+          }
+        }
+      }
+      expect(svc.deriveTierBudgets(null, 1)).toEqual({ budgetTokens: 1_000_000, workerBudgetTokens: 1_000_000, workerBudgetUsd: 5, maxAttemptsPerWorker: 1 });
+      expect(svc.deriveTierBudgets("unlimited", 2, 3)).toEqual({ budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null, maxAttemptsPerWorker: 3 });
       expect(svc.deriveTierBudgets("small", 0).budgetTokens).toBeNull();
       expect(svc.parseRequest({ goal: " g " })).toEqual({ goal: "g", budgetTier: "medium" });
       expect(() => svc.parseRequest(null)).toThrow(svc.SwarmError);
+      // A null tier means the default (medium) in both the message and the derived budgets.
       expect(svc.buildRequestMessage({ uuid: "r", requestGoal: null, goal: "fallback", budgetTier: null })).toBe(
-        "Swarm request r, budget tier unlimited (no budget beyond the hard limits). Goal: fallback",
+        "Swarm request r, budget tier medium ($5, 1000000 tokens). Goal: fallback",
       );
       expect(svc.RUN_TRANSITIONS.requested).toEqual(["running", "cancelled"]);
       expect(() => svc.assertTransition("run", "requested", "aggregating")).toThrow(svc.SwarmError);

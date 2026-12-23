@@ -198,7 +198,11 @@ export function parsePlan(raw: unknown): SwarmPlan {
 export const SWARM_BUDGET_TIER_NAMES = ["small", "medium", "large", "unlimited"] as const;
 export type SwarmBudgetTier = (typeof SWARM_BUDGET_TIER_NAMES)[number];
 
-/** Run-level budget of each tier; `unlimited` leaves only the hard limits. */
+/**
+ * Run-level budget of each tier; `unlimited` leaves only the hard limits. The USD amount is a
+ * real run ceiling: `deriveTierBudgets` splits it over workers × attempts (clamping attempts
+ * when needed), because the per-worker USD cap applies to each attempt.
+ */
 export const SWARM_BUDGET_TIERS: Readonly<Record<SwarmBudgetTier, { usd: number; tokens: number } | null>> = {
   small: { usd: 1, tokens: 200_000 },
   medium: { usd: 5, tokens: 1_000_000 },
@@ -211,8 +215,8 @@ export const DEFAULT_BUDGET_TIER: SwarmBudgetTier = "medium";
 /** A request that has not launched within this window is cancelled `request_expired`. */
 export const SWARM_REQUEST_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
-/** Minimum per-worker USD budget a tier derives. */
-const MIN_WORKER_BUDGET_USD = 0.05;
+/** Minimum per-attempt USD budget a tier derives. */
+export const MIN_WORKER_BUDGET_USD = 0.05;
 
 export const swarmRequestSchema = z.object({
   goal: text(4000),
@@ -237,16 +241,41 @@ export interface SwarmTierBudgets {
   budgetTokens: number | null;
   workerBudgetTokens: number | null;
   workerBudgetUsd: number | null;
+  /** The plan's attempts per worker, clamped so the tier's USD stays a real run-level ceiling. */
+  maxAttemptsPerWorker: number;
 }
 
-/** The budget fields a tier derives for `workerCount` workers (design §3). */
-export function deriveTierBudgets(tier: string | null | undefined, workerCount: number): SwarmTierBudgets {
+/**
+ * The budget fields a tier derives for `workerCount` workers with `maxAttemptsPerWorker`
+ * attempts each (design §3). A null tier falls back to the default tier (medium), exactly
+ * like the wake message.
+ *
+ * - `budgetTokens` = the tier's run tokens (the dispatcher's run-level stop);
+ *   `workerBudgetTokens` = floor(tokens / workers).
+ * - `workerBudgetUsd` is a PER-ATTEMPT cap (every attempt gets the worker's USD budget), so
+ *   the tier's USD is split over every attempt that can ever run:
+ *   floor(usd × 100 / (workers × attempts)) / 100, at least 0.05. To keep that honest the
+ *   attempts are first clamped to floor(usd / (workers × 0.05)) (at least 1), so
+ *   workers × attempts × workerBudgetUsd never exceeds the tier's USD. With the tiers above
+ *   and at most 8 workers the clamp only bites below 2.5 attempts (Small, 8 workers → 2).
+ * - `unlimited` sets every budget to null and keeps the plan's attempts.
+ */
+export function deriveTierBudgets(
+  tier: string | null | undefined,
+  workerCount: number,
+  maxAttemptsPerWorker = 1,
+): SwarmTierBudgets {
   const budget = SWARM_BUDGET_TIERS[(tier ?? DEFAULT_BUDGET_TIER) as SwarmBudgetTier] ?? null;
-  if (!budget || workerCount < 1) return { budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null };
+  if (!budget || workerCount < 1) {
+    return { budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null, maxAttemptsPerWorker };
+  }
+  const affordable = Math.max(1, Math.floor(budget.usd / (workerCount * MIN_WORKER_BUDGET_USD)));
+  const attempts = Math.max(1, Math.min(maxAttemptsPerWorker, affordable));
   return {
     budgetTokens: budget.tokens,
     workerBudgetTokens: Math.floor(budget.tokens / workerCount),
-    workerBudgetUsd: Math.max(MIN_WORKER_BUDGET_USD, Math.floor((budget.usd * 100) / workerCount) / 100),
+    workerBudgetUsd: Math.max(MIN_WORKER_BUDGET_USD, Math.floor((budget.usd * 100) / (workerCount * attempts)) / 100),
+    maxAttemptsPerWorker: attempts,
   };
 }
 

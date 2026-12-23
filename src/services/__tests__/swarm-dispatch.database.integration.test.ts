@@ -854,7 +854,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       const plan = { ...PLAN, budgetTokens: 5_000_000, workerBudgetTokens: 5_000_000 };
       const launched = await rpc(apiKey, "chorus_swarm_launch", { runUuid, plan });
       expect(launched.isError).toBe(false);
-      expect(launched.value).toMatchObject({ status: "running", budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.5 });
+      expect(launched.value).toMatchObject({ status: "running", budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.25, maxAttemptsPerWorker: 2 });
       expect((await attemptsOf(runUuid)).map((a) => a.attempt)).toEqual([1, 1]);
       const again = await rpc(apiKey, "chorus_swarm_launch", { runUuid, plan });
       expect(again.value.uuid).toBe(runUuid);
