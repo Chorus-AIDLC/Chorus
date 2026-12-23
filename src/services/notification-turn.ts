@@ -150,6 +150,9 @@ export const NOTIFICATION_ACTION_TO_TURN_TRIGGER: Record<string, TurnTrigger> = 
   // Every worker of a SwarmRun reached a terminal state → wake the main agent ONCE in
   // the run's resolved anchor to aggregate (swarm-run.service deliverCompletion).
   swarm_run_completed: "swarm_run_completed",
+  // simplify-swarm-goal-entry: a user submitted a swarm goal request → wake the main agent
+  // in the run's resolved anchor to plan and launch it (chorus_swarm_launch) or decline.
+  swarm_requested: "swarm_requested",
 };
 
 /**
@@ -197,6 +200,8 @@ const IDEA_SESSION_ORIGIN_UPGRADE_TRIGGERS = new Set<TurnTrigger>([
   // The swarm completion wake must land where the main agent's Task / Idea
   // conversation already lives (the run's anchor), never an arbitrary online cwd.
   "swarm_run_completed",
+  // Same for the goal-request wake: the main agent plans in its Task / Idea conversation.
+  "swarm_requested",
 ]);
 
 /**

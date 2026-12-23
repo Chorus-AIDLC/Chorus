@@ -449,6 +449,7 @@ export const TOOL_COLLECTION_CLASSIFICATION = {
   // limit ≤ 500, ≤ maxWorkers × attempts deliveries), not paginated collections.
   chorus_swarm_propose_plan: "non-collection",
   chorus_swarm_update_plan: "non-collection",
+  chorus_swarm_launch: "non-collection",
   chorus_swarm_get_run: "non-collection",
   chorus_swarm_list_events: "non-collection",
   chorus_swarm_get_deliveries: "non-collection",

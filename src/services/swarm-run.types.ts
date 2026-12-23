@@ -45,7 +45,7 @@ export const SWARM_MODES = ["readonly", "writable"] as const;
 export type SwarmMode = (typeof SWARM_MODES)[number];
 
 export const RUN_STATUSES = [
-  "pending_confirmation", "running", "aggregating", "completed", "partially_failed", "failed", "cancelled",
+  "requested", "pending_confirmation", "running", "aggregating", "completed", "partially_failed", "failed", "cancelled",
 ] as const;
 export type SwarmRunStatus = (typeof RUN_STATUSES)[number];
 
@@ -60,6 +60,8 @@ export const ATTEMPT_STATUSES = [
 export type SwarmAttemptStatus = (typeof ATTEMPT_STATUSES)[number];
 
 export const RUN_TRANSITIONS: Readonly<Record<SwarmRunStatus, readonly SwarmRunStatus[]>> = {
+  // simplify-swarm-goal-entry: a user goal request, waiting for the main agent to launch it.
+  requested: ["running", "cancelled"],
   pending_confirmation: ["running", "cancelled"],
   running: ["aggregating", "cancelled"],
   aggregating: ["completed", "partially_failed", "failed"],
@@ -189,6 +191,63 @@ export function parsePlan(raw: unknown): SwarmPlan {
     );
   }
   return parsed.data;
+}
+
+// ===== Goal request (simplify-swarm-goal-entry) =====
+
+export const SWARM_BUDGET_TIER_NAMES = ["small", "medium", "large", "unlimited"] as const;
+export type SwarmBudgetTier = (typeof SWARM_BUDGET_TIER_NAMES)[number];
+
+/** Run-level budget of each tier; `unlimited` leaves only the hard limits. */
+export const SWARM_BUDGET_TIERS: Readonly<Record<SwarmBudgetTier, { usd: number; tokens: number } | null>> = {
+  small: { usd: 1, tokens: 200_000 },
+  medium: { usd: 5, tokens: 1_000_000 },
+  large: { usd: 20, tokens: 4_000_000 },
+  unlimited: null,
+};
+
+export const DEFAULT_BUDGET_TIER: SwarmBudgetTier = "medium";
+
+/** A request that has not launched within this window is cancelled `request_expired`. */
+export const SWARM_REQUEST_EXPIRY_MS = 24 * 60 * 60 * 1000;
+
+/** Minimum per-worker USD budget a tier derives. */
+const MIN_WORKER_BUDGET_USD = 0.05;
+
+export const swarmRequestSchema = z.object({
+  goal: text(4000),
+  budgetTier: z.enum(SWARM_BUDGET_TIER_NAMES).default(DEFAULT_BUDGET_TIER),
+});
+export type SwarmRequestInput = z.input<typeof swarmRequestSchema>;
+export type SwarmRequest = z.output<typeof swarmRequestSchema>;
+
+export function parseRequest(raw: unknown): SwarmRequest {
+  const parsed = swarmRequestSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new SwarmError(
+      "invalid_plan",
+      parsed.error.issues.map((issue) => `request.${issue.path.join(".") || "request"}: ${issue.message}`).join("; "),
+      parsed.error.issues,
+    );
+  }
+  return parsed.data;
+}
+
+export interface SwarmTierBudgets {
+  budgetTokens: number | null;
+  workerBudgetTokens: number | null;
+  workerBudgetUsd: number | null;
+}
+
+/** The budget fields a tier derives for `workerCount` workers (design §3). */
+export function deriveTierBudgets(tier: string | null | undefined, workerCount: number): SwarmTierBudgets {
+  const budget = SWARM_BUDGET_TIERS[(tier ?? DEFAULT_BUDGET_TIER) as SwarmBudgetTier] ?? null;
+  if (!budget || workerCount < 1) return { budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null };
+  return {
+    budgetTokens: budget.tokens,
+    workerBudgetTokens: Math.floor(budget.tokens / workerCount),
+    workerBudgetUsd: Math.max(MIN_WORKER_BUDGET_USD, Math.floor((budget.usd * 100) / workerCount) / 100),
+  };
 }
 
 export const swarmSummaryItemSchema = z.object({
@@ -335,6 +394,9 @@ export interface SwarmRunDTO {
   mode: string;
   status: string;
   goal: string;
+  /** Goal-request runs only: the user's goal and budget tier. */
+  requestGoal: string | null;
+  budgetTier: string | null;
   planVersion: number;
   confirmedVersion: number | null;
   confirmedByUuid: string | null;

@@ -13,6 +13,8 @@ const ACTION_TO_TURN_TRIGGER = {
   // add-swarm-run-single-agent: the main agent's completion wake (a persisted
   // notification turn), and one worker attempt (payload-only turn, never a notification).
   swarm_run_completed: "swarm_run_completed", swarm_worker: "swarm_worker",
+  // simplify-swarm-goal-entry: the main agent's goal-request wake (plan + launch or decline).
+  swarm_requested: "swarm_requested",
 };
 // Swarm worker attempts arrive only as payload-carrying pending turns (deliver_turn /
 // backfill). Execution is the daemon's swarm worker path; a router without one

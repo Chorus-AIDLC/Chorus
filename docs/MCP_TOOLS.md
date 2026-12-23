@@ -80,6 +80,7 @@ The following table summarizes every permission-gated MCP tool. Each tool has ex
 | `chorus_admin_delete_document` | `document:admin` |
 | `chorus_swarm_propose_plan` | `task:write` |
 | `chorus_swarm_update_plan` | `task:write` |
+| `chorus_swarm_launch` | `task:write` |
 | `chorus_swarm_get_run` | `task:read` |
 | `chorus_swarm_list_events` | `task:read` |
 | `chorus_swarm_get_deliveries` | `task:read` |
@@ -2077,14 +2078,25 @@ Source: `src/mcp/tools/swarm.ts`. A swarm run fans one Task, Idea or Proposal ou
 
 There are two tool groups:
 
-- **Main-agent tools** are permission-gated (rows in the matrix above). The service also authorises each call: `propose_plan`, `update_plan`, `cancel` and `finalize` require the caller to be the run's main agent (`not_main_agent` otherwise) with editor access to the project; `get_run`, `list_events` and `get_deliveries` require read access to the run's target.
+- **Main-agent tools** are permission-gated (rows in the matrix above). The service also authorises each call: `propose_plan`, `update_plan`, `launch`, `cancel` and `finalize` require the caller to be the run's main agent (`not_main_agent` otherwise) with editor access to the project; `get_run`, `list_events` and `get_deliveries` require read access to the run's target.
 - **Worker tools** are registered only for a request authenticated with a swarm worker token (`chw_`). They carry no permission bit; they are authorised by the token's attempt binding. A worker context gets **only** these four tools plus the read tools `chorus_get_idea`, `chorus_get_proposal`, `chorus_get_task` and `chorus_get_document`, each limited to the run's root Idea and its Proposals, Tasks and Documents (`src/lib/swarm-worker-guard.ts`). Every other tool and every REST route outside `/api/swarm-worker/*` returns 403 `swarm_worker_forbidden`.
 
-There is deliberately **no agent-side start or confirm** tool. An agent-proposed run waits in `pending_confirmation` until a human confirms it in the web UI (`POST /api/swarm-runs/[uuid]/confirm`); a human can also start a run directly (`POST /api/swarm-runs`). When every worker is terminal the run moves to `aggregating` and the main agent receives exactly one `swarm_run_completed` notification wake in the run's anchor session (`task:<taskUuid>` for a Task target, the Idea session for an Idea or Proposal target).
+There is deliberately **no agent-side start or confirm** tool. An agent-proposed run waits in `pending_confirmation` until a human confirms it in the web UI (`POST /api/swarm-runs/[uuid]/confirm`); a human can also start a run directly (`POST /api/swarm-runs` with a `plan`). When every worker is terminal the run moves to `aggregating` and the main agent receives exactly one `swarm_run_completed` notification wake in the run's anchor session (`task:<taskUuid>` for a Task target, the Idea session for an Idea or Proposal target).
+
+**Goal requests** (simplify-swarm-goal-entry). A human may instead submit only a goal and a budget tier (`POST /api/swarm-runs` with `{ targetType, targetUuid, request: { goal, budgetTier }, idempotencyKey }`; users only, idempotent on the key). That creates a run in `requested` with no workers and wakes the main agent once with a `swarm_requested` notification in the same anchor session; the message carries the run UUID, the tier and the goal. The request is the authorisation: the main agent plans the shards, chooses the mode and starts the run with `chorus_swarm_launch` (no human confirmation), or declines it with `chorus_swarm_cancel` and a reason (default `declined_by_agent`; the requester is notified). A request not launched within 24 hours is cancelled by the sweeper with `request_expired`. A `requested` run is not a pending human action.
+
+| Tier | Run USD | Run tokens |
+|------|---------|------------|
+| `small` | 1 | 200 000 |
+| `medium` (default) | 5 | 1 000 000 |
+| `large` | 20 | 4 000 000 |
+| `unlimited` | — | — |
+
+At launch, with `n` workers: `budgetTokens` = the tier's tokens, `workerBudgetTokens` = floor(tokens / n), `workerBudgetUsd` = floor(usd × 100 / n) / 100 (minimum 0.05); `unlimited` sets all three to null. Budget fields in the agent's plan are ignored.
 
 Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `not_found`, `attempt_not_found` and `credential_revoked`.
 
-**Plan card** (the `plan` object of `propose_plan` / `update_plan`):
+**Plan card** (the `plan` object of `propose_plan` / `update_plan` / `launch`):
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
@@ -2131,6 +2143,20 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Output**: Run detail JSON
 
+### chorus_swarm_launch
+
+**Who**: the run's main agent, only while the run is `requested` (`not_main_agent` / `invalid_transition` otherwise). **Gate**: `task:write`. Not available to swarm workers.
+
+**Description**: Plan and start a human's goal request after the `swarm_requested` wake. Validates the plan card and the hard limits, replaces its budget fields with the values derived from the request's tier, creates the workers, moves the run `requested → running` (`planVersion` and `confirmedVersion` become 2; the requesting user is recorded as the confirmer) with a `launched` event carrying the tier and derived budgets, and dispatches. A repeated launch returns the same run without dispatching again. If the target is no longer actionable the run is cancelled with `target_not_actionable` and the call fails with that code.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID (from the `swarm_requested` wake message) |
+| plan | object | Yes | Full plan card (see above); budget fields are ignored |
+
+**Output**: Run detail JSON (includes `requestGoal` and `budgetTier`)
+
 ### chorus_swarm_get_run
 
 **Who**: main agent or any reader of the target. **Gate**: `task:read`.
@@ -2176,7 +2202,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Who**: main agent. **Gate**: `task:write`.
 
-**Description**: Cancel the whole run, or only one of its workers. Cancelling revokes the affected worker tokens and interrupts running attempts. Cancelling one worker requires the run to be `running`.
+**Description**: Cancel the whole run, or only one of its workers. Cancelling revokes the affected worker tokens and interrupts running attempts. Cancelling one worker requires the run to be `running`. On a `requested` goal request this declines it (default reason `declined_by_agent`) and notifies the requesting user.
 
 **Input**:
 | Parameter | Type | Required | Description |

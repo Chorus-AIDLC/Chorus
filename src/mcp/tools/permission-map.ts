@@ -103,10 +103,12 @@ export const TOOL_PERMISSIONS = {
   // ===== swarm.ts (add-swarm-run-single-agent §3.4) =====
   // Main-agent swarm tools. The service further requires the caller to be the run's /
   // target's main agent (writes) or a project reader (reads). No start / confirm tool
-  // exists for agents. Worker tools are NOT here: they are authorised by the `chw_`
+  // exists for agents; `chorus_swarm_launch` only launches a `requested` goal request a
+  // human already authorised (simplify-swarm-goal-entry). Worker tools are NOT here: they are authorised by the `chw_`
   // attempt binding (src/lib/swarm-worker-guard.ts allow-list), not a permission bit.
   chorus_swarm_propose_plan: "task:write",
   chorus_swarm_update_plan: "task:write",
+  chorus_swarm_launch: "task:write",
   chorus_swarm_get_run: "task:read",
   chorus_swarm_list_events: "task:read",
   chorus_swarm_get_deliveries: "task:read",
@@ -196,6 +198,7 @@ export const TOOL_PROJECT_ACCESS_OVERRIDES = {
   // (requireEntityAccess / requireProjectAccess; workers: the attempt binding).
   chorus_swarm_propose_plan: { scope: "filtered" },
   chorus_swarm_update_plan: { scope: "filtered" },
+  chorus_swarm_launch: { scope: "filtered" },
   chorus_swarm_get_run: { scope: "filtered" },
   chorus_swarm_list_events: { scope: "filtered" },
   chorus_swarm_get_deliveries: { scope: "filtered" },

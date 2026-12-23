@@ -234,12 +234,13 @@ Chorus renders the link as a compact citation: hover or keyboard focus reveals t
 
 ### Swarm Runs
 
-A swarm run fans a Task, Idea or Proposal you own out to parallel worker processes of your own agent (readonly or writable, at most 8). A human confirms every agent-proposed plan; you are woken once with `swarm_run_completed` and then aggregate and finalize. Full flow and the worker contract: the develop skill, section "Swarm Runs".
+A swarm run fans a Task, Idea or Proposal you own out to parallel worker processes of your own agent (readonly or writable, at most 8). A human confirms every agent-proposed plan, or submits a goal request (`swarm_requested` wake) that you plan and launch with `chorus_swarm_launch`; you are woken once with `swarm_run_completed` and then aggregate and finalize. Full flow and the worker contract: the develop skill, section "Swarm Runs".
 
 | Tool | Who | Purpose |
 |------|-----|---------|
 | `chorus_swarm_propose_plan` | main agent (`task:write`) | Propose a plan; the run waits for human confirmation |
 | `chorus_swarm_update_plan` | main agent (`task:write`) | Edit a plan still awaiting confirmation |
+| `chorus_swarm_launch` | main agent (`task:write`) | Plan and launch a human's `requested` goal request (tier budget) |
 | `chorus_swarm_get_run` | main agent or reader (`task:read`) | Run, workers, attempts, deliveries, usage |
 | `chorus_swarm_list_events` | main agent or reader (`task:read`) | Ordered run events after `afterSeq` |
 | `chorus_swarm_get_deliveries` | main agent or reader (`task:read`) | Accepted and late deliveries |

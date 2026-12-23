@@ -4,7 +4,8 @@
 // Main-agent tools are permission-gated (see permission-map.ts) and additionally
 // authorised by the service (the caller must be the run's / target's main agent, or a
 // project reader for the read tools). There is deliberately NO agent-side start or
-// confirm: v1 starts a run only through a user action.
+// confirm of a plan: a run starts only through a user action — a started plan card, a
+// confirmation, or a goal request the main agent then launches (chorus_swarm_launch).
 //
 // Worker tools exist only for a `chw_` worker context; they are authorised by the
 // credential's attempt binding, not by a permission bit (swarm-worker-guard allow-list).
@@ -63,6 +64,15 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
     inputSchema: z.object({ runUuid: z.string().describe("Swarm run UUID"), plan: planSchema }),
   }, async ({ runUuid, plan }) => call(() => swarm.updatePlan(auth, runUuid, plan)));
 
+  registerPermissionedTool(server, auth, "task:write", "chorus_swarm_launch", {
+    description:
+      "Launch a swarm goal request (status requested) that a human submitted on a target you own, after a " +
+      "swarm_requested wake. The request is the authorisation: the run goes to running and dispatches with no " +
+      "further confirmation. The budget comes from the requested tier — budget fields in the plan are ignored. " +
+      "Idempotent: a repeat returns the same run. Decline instead with chorus_swarm_cancel and a reason.",
+    inputSchema: z.object({ runUuid: z.string().describe("Swarm run UUID (from the swarm_requested wake)"), plan: planSchema }),
+  }, async ({ runUuid, plan }) => call(() => swarm.launchRequestedRun(auth, runUuid, plan)));
+
   registerPermissionedTool(server, auth, "task:read", "chorus_swarm_get_run", {
     description: "Get a swarm run: workers, attempts, deliveries and known vs unreported usage.",
     inputSchema: z.object({ runUuid: z.string().describe("Swarm run UUID") }),
@@ -87,7 +97,9 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
   }, async ({ runUuid }) => call(async () => ({ deliveries: await swarm.listDeliveries(auth, runUuid) })));
 
   registerPermissionedTool(server, auth, "task:write", "chorus_swarm_cancel", {
-    description: "Cancel a swarm run you own, or only one of its workers (workerUuid).",
+    description:
+      "Cancel a swarm run you own, or only one of its workers (workerUuid). On a requested goal request this " +
+      "declines it (default reason declined_by_agent) and notifies the requesting user.",
     inputSchema: z.object({
       runUuid: z.string().describe("Swarm run UUID"),
       workerUuid: z.string().optional().describe("Cancel only this worker"),

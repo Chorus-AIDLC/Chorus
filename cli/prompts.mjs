@@ -501,6 +501,21 @@ function buildPromptBody(n) {
         `then call chorus_swarm_finalize with a summary whose every item links its delivery + attempt ` +
         `(+ sha), and continue the normal flow (report work, submit for verify).`
       );
+    case "swarm_requested":
+      // simplify-swarm-goal-entry: a user asked for a swarm run on a target you own; the
+      // request is the authorisation. The message carries the run uuid, tier and goal.
+      return (
+        `[Chorus] ${n.actorName} requested a swarm run on ${n.entityType} '${n.entityTitle}' ` +
+        `(entityUuid: ${n.entityUuid}, projectUuid: ${n.projectUuid}): ${n.message}\n` +
+        `Read the ${n.entityType} first (chorus_get_${n.entityType} plus chorus_get_comments). Split the goal ` +
+        `into parallel workers only when every shard has a clear input, a clear expected output and you can ` +
+        `aggregate the results. Choose mode readonly for research or review; for code choose writable with ` +
+        `baseSha set to your current HEAD (git rev-parse HEAD) and non-overlapping writeScopes. Then call ` +
+        `chorus_swarm_launch with the runUuid and your plan (the budget comes from the requested tier; any ` +
+        `budget you set is ignored) and end your turn: you are woken again with swarm_run_completed when the ` +
+        `workers finish. If the goal should not be parallelised, call chorus_swarm_cancel with the runUuid and ` +
+        `a short reason instead. Never merge into the main branch yourself.`
+      );
     case "idea_creation_requested":
     case "research_requested":
       return buildOperationPrompt(n);
@@ -568,4 +583,6 @@ export const WAKE_ACTIONS = new Set([
   "research_requested",
   // add-swarm-run-single-agent: the main agent's ONE completion wake per swarm run.
   "swarm_run_completed",
+  // simplify-swarm-goal-entry: the main agent's ONE goal-request wake per requested run.
+  "swarm_requested",
 ]);

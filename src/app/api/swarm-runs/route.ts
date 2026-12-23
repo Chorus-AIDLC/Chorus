@@ -3,18 +3,26 @@
 //   POST { targetType, targetUuid, plan, idempotencyKey } — a user STARTS the run (the
 //        click is the authorisation); an agent (the target's main agent) creates it in
 //        pending_confirmation.
+//   POST { targetType, targetUuid, request: { goal, budgetTier }, idempotencyKey } — a user
+//        goal request (simplify-swarm-goal-entry): a `requested` run the main agent plans
+//        and launches. Users only.
 //   GET  ?ideaUuid= — every run rooted at the Idea (drawer).
 
 import { NextRequest } from "next/server";
 import { withErrorHandler } from "@/lib/api-handler";
 import { success, errors } from "@/lib/api-response";
 import { readObject, requireAgentBit, requireAuth, requireString } from "@/lib/swarm-route";
-import { listRunsForIdea, proposePlan, startPlan } from "@/services/swarm-run.service";
+import { listRunsForIdea, proposePlan, requestRun, startPlan } from "@/services/swarm-run.service";
 
 export const POST = withErrorHandler(async (request: NextRequest) => {
   const auth = await requireAuth(request);
   const body = await readObject(request);
-  const input = { targetType: requireString(body, "targetType"), targetUuid: requireString(body, "targetUuid"), plan: body.plan };
+  const target = { targetType: requireString(body, "targetType"), targetUuid: requireString(body, "targetUuid") };
+  if (body.request !== undefined) {
+    // requestRun rejects every non-user actor (`user_only`).
+    return success(await requestRun(auth, { ...target, request: body.request, idempotencyKey: body.idempotencyKey }));
+  }
+  const input = { ...target, plan: body.plan };
   if (auth.type === "user") {
     return success(await startPlan(auth, { ...input, idempotencyKey: body.idempotencyKey }));
   }

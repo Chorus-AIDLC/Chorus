@@ -48,6 +48,9 @@ const CONTROL_OR_TURN_DELIVERED = new Set([
   // deliver_turn), and swarm runs only exist for agents on swarmWorker-capable daemons
   // (Claude Code / Codex) — the OpenClaw plugin never owns one.
   "swarm_run_completed",
+  // simplify-swarm-goal-entry: the goal-request wake, delivered the same way to the same
+  // swarmWorker-capable owners only.
+  "swarm_requested",
 ]);
 
 /** Parse the plugin router's handled notification actions from its `case "<action>":` labels. */
@@ -81,9 +84,10 @@ describe("OpenClaw plugin ↔ daemon wake-action parity (lockstep guard)", () =>
     }
   });
 
-  it("excludes only the five named control/turn actions and still detects every missing wake", () => {
+  it("excludes only the six named control/turn actions and still detects every missing wake", () => {
     expect([...CONTROL_OR_TURN_DELIVERED].sort()).toEqual([
-      "human_instruction", "idea_creation_requested", "research_requested", "resource_resumed", "swarm_run_completed",
+      "human_instruction", "idea_creation_requested", "research_requested", "resource_resumed", "swarm_requested",
+      "swarm_run_completed",
     ]);
     for (const action of [...WAKE_ACTIONS].filter((a) => !CONTROL_OR_TURN_DELIVERED.has(a))) {
       const mutated = parsePluginHandledActions(source.replaceAll(`case "${action}":`, ""));

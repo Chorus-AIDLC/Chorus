@@ -1146,8 +1146,12 @@ model SwarmRun {
   createdByType        String // user | agent
   createdByUuid        String
   mode                 String // readonly | writable
-  status               String // pending_confirmation | running | aggregating | completed | partially_failed | failed | cancelled
+  status               String // requested | pending_confirmation | running | aggregating | completed | partially_failed | failed | cancelled
   goal                 String
+  // simplify-swarm-goal-entry: a user goal request (status requested) records the goal and
+  // budget tier; the main agent plans and launches it. Null for plan-card runs.
+  requestGoal          String?
+  budgetTier           String? // small | medium | large | unlimited
   planVersion          Int       @default(1)
   confirmedVersion     Int?
   confirmedByUuid      String?

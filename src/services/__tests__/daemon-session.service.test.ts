@@ -221,7 +221,7 @@ beforeEach(() => {
 
 // ===== Constants =====
 describe("constants", () => {
-  it("TURN_TRIGGERS covers the twelve wake kinds (incl. the distinct elaboration_verified, start_development, yolo_requested, swarm_run_completed and swarm_worker)", () => {
+  it("TURN_TRIGGERS covers the thirteen wake kinds (incl. the distinct elaboration_verified, start_development, yolo_requested, swarm_run_completed, swarm_requested and swarm_worker)", () => {
     expect([...TURN_TRIGGERS].sort()).toEqual(
       [
         "elaboration",
@@ -235,6 +235,7 @@ describe("constants", () => {
         "yolo_requested",
         "task_assigned",
         "swarm_run_completed",
+        "swarm_requested",
         "swarm_worker",
       ].sort(),
     );

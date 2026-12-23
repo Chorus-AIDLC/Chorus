@@ -149,7 +149,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
     svc.resetSwarmRunHooks();
     controls = [];
     // The sweeper is global: retire every earlier test's live runs and open outboxes.
-    await db.swarmRun.updateMany({ where: { status: { in: ["running", "pending_confirmation"] } }, data: { status: "cancelled" } });
+    await db.swarmRun.updateMany({ where: { status: { in: ["running", "pending_confirmation", "requested"] } }, data: { status: "cancelled" } });
     await db.swarmRunEvent.updateMany({ where: { type: "completed", wakeDeliveredAt: null }, data: { wakeDeliveredAt: new Date() } });
     companyUuid = (await db.company.create({ data: { name: "swarm co" } })).uuid;
     userUuid = (await db.user.create({ data: { companyUuid, oidcSub: `sub-${Math.random()}`, name: "Ada", email: "ada@x.test" } })).uuid;
@@ -833,6 +833,48 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
   });
 
   // ===== REST (main agent / user) =====
+
+  // ===== Goal request (simplify-swarm-goal-entry) =====
+
+  describe("goal request", () => {
+    it("REST request → swarm_requested wake → MCP chorus_swarm_launch dispatches once with the tier budget", async () => {
+      const body = { targetType: "task", targetUuid: taskUuid, request: { goal: "review auth from two angles", budgetTier: "small" }, idempotencyKey: "idem-request-1" };
+      const requested = await json(await routes.runs.POST(req("/api/swarm-runs", { method: "POST", asUser: true, body }), params("")));
+      expect(requested.status).toBe(200);
+      expect(requested.body.data).toMatchObject({ status: "requested", budgetTier: "small", workers: [] });
+      const runUuid = requested.body.data.uuid as string;
+      const replay = await json(await routes.runs.POST(req("/api/swarm-runs", { method: "POST", asUser: true, body }), params("")));
+      expect(replay.body.data.uuid).toBe(runUuid);
+      const byAgent = await json(await routes.runs.POST(req("/api/swarm-runs", { method: "POST", bearer: apiKey, body: { ...body, idempotencyKey: "idem-request-2" } }), params("")));
+      expect(byAgent).toMatchObject({ status: 403 });
+      expect(await db.daemonSessionTurn.count({ where: { trigger: "swarm_requested", wakeNotificationUuid: svc.requestWakeNotificationUuid(runUuid) } })).toBe(1);
+      // No pending human action while the agent plans.
+      expect(await db.swarmRun.count({ where: { companyUuid, status: "pending_confirmation" } })).toBe(0);
+
+      const plan = { ...PLAN, budgetTokens: 5_000_000, workerBudgetTokens: 5_000_000 };
+      const launched = await rpc(apiKey, "chorus_swarm_launch", { runUuid, plan });
+      expect(launched.isError).toBe(false);
+      expect(launched.value).toMatchObject({ status: "running", budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.5 });
+      expect((await attemptsOf(runUuid)).map((a) => a.attempt)).toEqual([1, 1]);
+      const again = await rpc(apiKey, "chorus_swarm_launch", { runUuid, plan });
+      expect(again.value.uuid).toBe(runUuid);
+      expect(await attemptsOf(runUuid)).toHaveLength(2);
+      expect((await events(runUuid)).filter((e) => e.type === "dispatched")).toHaveLength(2);
+      expect((await rpc(apiKey, "chorus_swarm_launch", { runUuid: "nope", plan })).value).toMatchObject({ error: "not_found", status: 404 });
+    });
+
+    it("MCP decline notifies the requester; the sweeper expires an unlaunched request after 24 h", async () => {
+      const declined = await svc.requestRun({ ...user }, { targetType: "idea", targetUuid: ideaUuid, request: { goal: "explore" }, idempotencyKey: key() });
+      expect((await rpc(apiKey, "chorus_swarm_cancel", { runUuid: declined.uuid, reason: "not parallelisable" })).value)
+        .toMatchObject({ status: "cancelled", cancelReason: "not parallelisable" });
+      expect(await db.notification.count({ where: { companyUuid, action: "swarm_request_cancelled", recipientUuid: userUuid } })).toBe(1);
+      const stale = await svc.requestRun({ ...user }, { targetType: "task", targetUuid: taskUuid, request: { goal: "audit" }, idempotencyKey: key() });
+      const result = await dsp.sweepSwarm({ now: new Date(Date.now() + 25 * 60 * MIN) });
+      expect(result.expiredRequests).toBe(1);
+      expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: stale.uuid } })).toMatchObject({ status: "cancelled", cancelReason: "request_expired" });
+      expect(await db.swarmAttempt.count({ where: { runUuid: stale.uuid } })).toBe(0);
+    });
+  });
 
   describe("REST routes", () => {
     it("user start, agent propose, user confirm, events afterSeq, cancel, eligibility", async () => {

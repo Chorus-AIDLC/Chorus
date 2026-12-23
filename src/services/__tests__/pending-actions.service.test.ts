@@ -1000,6 +1000,12 @@ describe("swarm_plan_pending", () => {
     expect(counts.byType.swarm_plan_pending).toBe(1);
   });
 
+  it("never surfaces a requested goal request (the agent, not a human, acts next)", async () => {
+    setDb({ idea: [idea("idea-1")], swarmRun: [swarmRun("run-1", { status: "requested", workers: [] })] });
+    expect(await buildPendingItems(auth, { now: NOW })).toEqual([]);
+    expect((await getPendingActions(auth, { now: NOW })).counts.total).toBe(0);
+  });
+
   it("skips the swarm query when the type is filtered out", async () => {
     setDb({ idea: [idea("idea-1")], swarmRun: [swarmRun("run-1")] });
     expect(types(await buildPendingItems(auth, { now: NOW, types: ["proposal_pending"] }))).toEqual([]);

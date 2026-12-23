@@ -432,6 +432,20 @@ def build_prompt_body(n: Mapping[str, Any]) -> Optional[str]:
             "then call chorus_swarm_finalize with a summary whose every item links its delivery + attempt "
             "(+ sha), and continue the normal flow (report work, submit for verify)."
         )
+    if action == "swarm_requested":
+        # simplify-swarm-goal-entry — mirrors cli/prompts.mjs byte for byte.
+        return (
+            f"[Chorus] {_f(n, 'actorName')} requested a swarm run on {etype} '{title}' "
+            f"(entityUuid: {uuid}, projectUuid: {project}): {_f(n, 'message')}\n"
+            f"Read the {etype} first (chorus_get_{etype} plus chorus_get_comments). Split the goal "
+            "into parallel workers only when every shard has a clear input, a clear expected output and you can "
+            "aggregate the results. Choose mode readonly for research or review; for code choose writable with "
+            "baseSha set to your current HEAD (git rev-parse HEAD) and non-overlapping writeScopes. Then call "
+            "chorus_swarm_launch with the runUuid and your plan (the budget comes from the requested tier; any "
+            "budget you set is ignored) and end your turn: you are woken again with swarm_run_completed when the "
+            "workers finish. If the goal should not be parallelised, call chorus_swarm_cancel with the runUuid and "
+            "a short reason instead. Never merge into the main branch yourself."
+        )
     if action == "human_instruction":
         raw = _g(n, "instructionText")
         instruction = _js_trim(raw) if isinstance(raw, str) else ""
@@ -549,4 +563,5 @@ WAKE_ACTIONS = frozenset({
     "idea_creation_requested",
     "research_requested",
     "swarm_run_completed",
+    "swarm_requested",
 })

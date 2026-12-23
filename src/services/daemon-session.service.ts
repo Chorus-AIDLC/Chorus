@@ -88,6 +88,9 @@ export const TURN_TRIGGERS = [
   // add-swarm-run-single-agent: ONE completion wake per SwarmRun, delivered to the
   // main agent in the run's resolved anchor (task:<uuid> | <ideaUuid>).
   "swarm_run_completed",
+  // simplify-swarm-goal-entry: ONE goal-request wake per requested SwarmRun, delivered to
+  // the main agent in the run's resolved anchor to plan + launch (or decline) it.
+  "swarm_requested",
   // add-swarm-run-single-agent §3.2: one swarm worker attempt in its own top-level
   // session `swarm:<workerUuid>:<attempt>`; carries `operationPayload.swarm`.
   "swarm_worker",

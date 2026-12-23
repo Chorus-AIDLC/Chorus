@@ -421,11 +421,30 @@ Good fits: auditing N modules, comparing N alternatives, or implementing changes
 |------|---------|
 | `chorus_swarm_propose_plan` | Propose a plan on a target you own; the run waits in `pending_confirmation` (`task:write`) |
 | `chorus_swarm_update_plan` | Edit a plan that is still `pending_confirmation` (`task:write`) |
+| `chorus_swarm_launch` | Launch a `requested` goal request a human submitted, after the `swarm_requested` wake; the budget comes from the requested tier (`task:write`) |
 | `chorus_swarm_get_run` | Run, workers (status, `failureReason`, `branch`, `worktreePath`), attempts, deliveries, known vs unreported usage (`task:read`) |
 | `chorus_swarm_list_events` | Ordered run events after `afterSeq` (`task:read`) |
 | `chorus_swarm_get_deliveries` | Every delivery of the run, accepted and late (`task:read`) |
 | `chorus_swarm_cancel` | Cancel the whole run, or one worker with `workerUuid` (`task:write`) |
 | `chorus_swarm_finalize` | Close an `aggregating` run with a linked summary (`task:write`) |
+
+### Goal requests: the `swarm_requested` wake
+
+A human can also click **Use swarm**, type a goal in plain language and pick a budget tier: Small ($1, 200 000 tokens), Medium ($5, 1 000 000 tokens, the default), Large ($20, 4 000 000 tokens) or Unlimited (only the hard limits). That creates a run in `requested` with no workers, and you, the target's main agent, are woken once with `swarm_requested` in the target's session (`task:<taskUuid>` for a Task, the Idea session for an Idea or Proposal). The message names the run UUID, the tier and the goal. **The request is the authorisation**: you plan the run and start it yourself, with no further human confirmation.
+
+1. Read the target first (`chorus_get_task` / `chorus_get_idea` / `chorus_get_proposal` plus `chorus_get_comments`).
+2. Split the goal only if each shard has a clear input, a clear expected output and you can aggregate the results (see "When to use a swarm").
+3. Choose the mode: `readonly` for research or review; `writable` for code, with `baseSha` set to your current HEAD (`git rev-parse HEAD`) and disjoint `writeScope`s.
+4. Launch it, with a plan in the format shown in "Step 1: Propose a plan" below:
+
+   ```
+   chorus_swarm_launch({ runUuid: "<run-uuid>", plan: { goal, mode, maxWorkers, workerTimeoutSec, workers: [ ... ] } })
+   ```
+
+   The server validates the plan and the hard limits (at most 8 workers, timeouts, attempts, dispatch wait) and **replaces every budget field with the tier's values**: `budgetTokens` is the tier's tokens, `workerBudgetTokens` and `workerBudgetUsd` are split evenly across the workers, and Unlimited sets none. The run goes `requested → running` and dispatches. Repeating the launch returns the same run and dispatches nothing new. Only the run's main agent can launch (`not_main_agent` otherwise); if the target was closed in the meantime the run is cancelled with `target_not_actionable`.
+5. End your turn. When `swarm_run_completed` arrives, continue at "Step 3: Handle the `swarm_run_completed` wake" below.
+
+If the goal should not be parallelised, decline instead: `chorus_swarm_cancel({ runUuid, reason })` (default reason `declined_by_agent`). The requesting human is notified with your reason; do the work yourself in the normal Task flow if it still needs doing. A request nobody launches is cancelled after 24 hours with `request_expired`. Never merge into the main branch yourself.
 
 ### Step 1: Propose a plan, then a human confirms
 
@@ -454,7 +473,7 @@ Plan rules (validated by the server):
 - A **writable** plan needs `baseSha` (7-40 lowercase hex; use `git rev-parse HEAD` on your Task's working branch) and a non-empty `writeScope` on every worker. Keep the write scopes disjoint.
 - You must be the target's main agent: the agent assignee of the Task, the assignee of the Idea, or the assignee of the Proposal's first input Idea. Otherwise the call fails with `not_main_agent` or `no_agent_owner`.
 
-The run starts in `pending_confirmation` and **nothing is dispatched**. There is no agent-side start or confirm tool: a human MUST confirm the plan card in the Chorus web UI. Tell the human the run UUID and what the plan does, and ask them to confirm it. You may edit the plan with `chorus_swarm_update_plan` while it is still pending; switching to writable or raising any limit or budget clears the confirmation. A human can also start a run directly with **Use swarm** on a Task, Idea or Proposal; then you only receive the completion wake.
+The run starts in `pending_confirmation` and **nothing is dispatched**. There is no agent-side start or confirm tool: a human MUST confirm the plan card in the Chorus web UI. Tell the human the run UUID and what the plan does, and ask them to confirm it. You may edit the plan with `chorus_swarm_update_plan` while it is still pending; switching to writable or raising any limit or budget clears the confirmation. A human can also start a detailed plan card directly (**Use swarm → Advanced** on a Task, Idea or Proposal); then you only receive the completion wake. A plain **Use swarm** goal request instead wakes you with `swarm_requested` (see "Goal requests" above).
 
 ### Step 2: End your turn after dispatch
 

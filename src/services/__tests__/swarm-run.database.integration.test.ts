@@ -798,4 +798,212 @@ describe("swarm-run.service on a real database", () => {
       expect(svc.redactSecrets(["cho_abcdefghij"])).toEqual(["[redacted]"]);
     });
   });
+
+  // ===== Goal request (simplify-swarm-goal-entry) =====
+
+  describe("goal request → launch", () => {
+    const HOUR = 60 * 60 * 1000;
+    const BIG_BUDGET = { budgetTokens: 5_000_000, workerBudgetTokens: 5_000_000, workerBudgetUsd: 500 };
+    const requestOn = (targetType: string, targetUuid: string, request: Record<string, unknown>, idempotencyKey = key()) =>
+      svc.requestRun(freshUser(), { targetType, targetUuid, request, idempotencyKey });
+    const requestTurns = () => db.daemonSessionTurn.findMany({ where: { trigger: "swarm_requested", session: { companyUuid } }, include: { session: true } });
+    const cancelNotices = () => db.notification.findMany({ where: { companyUuid, action: "swarm_request_cancelled" } });
+    // The expiry / re-drive sweeps are global: retire every earlier test's open requests.
+    beforeEach(async () => {
+      await db.swarmRun.updateMany({ where: { status: "requested" }, data: { status: "cancelled" } });
+    });
+
+    it("a user request creates ONE requested run with no workers and ONE swarm_requested wake in the anchor", async () => {
+      const idem = key();
+      const [a, b] = await Promise.all([
+        requestOn("task", taskUuid, { goal: "review the auth module from three angles" }, idem),
+        requestOn("task", taskUuid, { goal: "review the auth module from three angles" }, idem),
+      ]);
+      expect(b.uuid).toBe(a.uuid);
+      expect(a).toMatchObject({
+        status: "requested", requestGoal: "review the auth module from three angles", budgetTier: "medium",
+        createdByType: "user", createdByUuid: userUuid, mainAgentUuid: agentUuid, mainSessionId: `task:${taskUuid}`,
+        workers: [], planVersion: 1, confirmedVersion: null, startedAt: null,
+      });
+      expect(await db.swarmRun.count({ where: { companyUuid } })).toBe(1);
+      expect((await events(a.uuid)).map((e) => e.type)).toEqual(["request_created"]);
+      const turns = await requestTurns();
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({ wakeNotificationUuid: svc.requestWakeNotificationUuid(a.uuid), session: { sessionId: `task:${taskUuid}` } });
+      const wake = await db.notification.findFirstOrThrow({ where: { companyUuid, action: "swarm_requested" } });
+      expect(wake).toMatchObject({ recipientType: "agent", recipientUuid: agentUuid, entityType: "task", entityUuid: taskUuid, actorName: "Ada" });
+      expect(wake.message).toContain(`Swarm request ${a.uuid}`);
+      expect(wake.message).toContain("medium ($5, 1000000 tokens)");
+      expect(wake.message).toContain("Goal: review the auth module from three angles");
+      // Re-driving an already-woken request never makes a second turn.
+      expect(await svc.deliverRequestWake(companyUuid, a.uuid)).toMatchObject({ delivered: false });
+      expect(await svc.redriveRequestWakes({ olderThanMs: 0, now: new Date(Date.now() + 1000) })).toBe(0);
+      expect(await requestTurns()).toHaveLength(1);
+      expect(changes.some((c) => c.entityType === "swarm_run" && c.entityUuid === a.uuid)).toBe(true);
+    });
+
+    it("rejects agents, bad requests and closed targets; an Idea request wakes the Idea session", async () => {
+      await expect(svc.requestRun(freshAgent(), { targetType: "task", targetUuid: taskUuid, request: { goal: "x" }, idempotencyKey: key() }))
+        .rejects.toMatchObject({ swarmCode: "user_only" });
+      await expect(requestOn("task", taskUuid, { goal: "  " })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(requestOn("task", taskUuid, { goal: "x", budgetTier: "huge" })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(svc.requestRun(freshUser(), { targetType: "task", targetUuid: taskUuid, request: { goal: "x" }, idempotencyKey: "short" }))
+        .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await db.task.update({ where: { uuid: taskUuid }, data: { status: "done" } });
+      await expect(requestOn("task", taskUuid, { goal: "x" })).rejects.toMatchObject({ swarmCode: "target_not_actionable" });
+      const onIdea = await requestOn("idea", ideaUuid, { goal: "explore", budgetTier: "unlimited" });
+      expect(onIdea).toMatchObject({ status: "requested", budgetTier: "unlimited", mainSessionId: ideaUuid });
+      expect((await requestTurns()).map((t) => t.session.sessionId)).toEqual([ideaUuid]);
+      expect((await db.notification.findFirstOrThrow({ where: { companyUuid, action: "swarm_requested" } })).message)
+        .toContain("unlimited (no budget beyond the hard limits)");
+    });
+
+    it("the main agent launches within the tier: budgets are tier-derived, it dispatches once, a replay is a no-op", async () => {
+      const run = await requestOn("task", taskUuid, { goal: "audit", budgetTier: "small" });
+      const plan = { ...PLAN, goal: "audit in two shards", ...BIG_BUDGET };
+      await expect(svc.launchRequestedRun({ ...agent, actorUuid: otherAgentUuid } as Auth, run.uuid, plan))
+        .rejects.toMatchObject({ swarmCode: "not_main_agent" });
+      await expect(svc.launchRequestedRun(freshUser(), run.uuid, plan)).rejects.toMatchObject({ swarmCode: "not_main_agent" });
+      const tooMany = { ...PLAN, maxWorkers: 9, workers: Array.from({ length: 9 }, (_, i) => ({ goal: `s${i}`, expectedOutput: "o" })) };
+      await expect(svc.launchRequestedRun(freshAgent(), run.uuid, tooMany)).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(svc.launchRequestedRun(freshAgent(), run.uuid, { ...PLAN, mode: "writable" })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      expect((await svc.getRun(freshUser(), run.uuid)).status).toBe("requested");
+
+      const launched = await svc.launchRequestedRun(freshAgent(), run.uuid, plan);
+      expect(launched).toMatchObject({
+        status: "running", goal: "audit in two shards", requestGoal: "audit", budgetTier: "small",
+        budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.5,
+        planVersion: 2, confirmedVersion: 2, confirmedByUuid: userUuid, executionHost: "box", executionCwd: "/repo",
+      });
+      expect(launched.workers.map((w) => w.status)).toEqual(["dispatched", "dispatched"]);
+      const launchEvent = (await events(run.uuid)).find((e) => e.type === "launched")!;
+      expect(launchEvent.payload).toMatchObject({
+        planVersion: 2, budgetTier: "small", budgetTokens: 200_000, workerBudgetTokens: 100_000,
+        derivedBudgets: { budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.5 },
+      });
+      const again = await svc.launchRequestedRun(freshAgent(), run.uuid, { ...PLAN, workers: [PLAN.workers[0]] });
+      expect(again.uuid).toBe(run.uuid);
+      expect(dispatchCalls).toEqual([run.uuid]);
+      expect((await db.swarmAttempt.findMany({ where: { runUuid: run.uuid } })).map((a) => a.attempt)).toEqual([1, 1]);
+      // Concurrent replays race the same lock and still create nothing.
+      await Promise.all([0, 1].map(() => svc.launchRequestedRun(freshAgent(), run.uuid, plan)));
+      expect(await db.swarmWorker.count({ where: { runUuid: run.uuid } })).toBe(2);
+      // A launched request can still be cancelled; a cancel after launch is no longer a decline.
+      await svc.cancelRun(freshAgent(), run.uuid);
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).cancelReason).toBe("agent_cancelled");
+      expect(await cancelNotices()).toHaveLength(0);
+    });
+
+    it("unlimited leaves only the hard limits; a launch with no capable daemon waits; a plan-card run cannot be launched", async () => {
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
+      const run = await requestOn("idea", ideaUuid, { goal: "explore", budgetTier: "unlimited" });
+      const launched = await svc.launchRequestedRun(freshAgent(), run.uuid, { ...PLAN, ...BIG_BUDGET });
+      expect(launched).toMatchObject({ status: "running", budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null, executionHost: null });
+      expect((await events(run.uuid)).map((e) => e.type).slice(0, 3)).toEqual(["request_created", "launched", "no_capable_daemon"]);
+      const card = await startTaskRun();
+      await expect(svc.launchRequestedRun(freshAgent(), card.uuid, PLAN)).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+      await expect(svc.launchRequestedRun(freshAgent(), "no-such-run", PLAN)).rejects.toMatchObject({ swarmCode: "not_found" });
+    });
+
+    it("a target closed (or deleted) before launch cancels the request target_not_actionable and tells the requester", async () => {
+      const run = await requestOn("task", taskUuid, { goal: "audit" });
+      await db.task.update({ where: { uuid: taskUuid }, data: { status: "closed" } });
+      await expect(svc.launchRequestedRun(freshAgent(), run.uuid, PLAN)).rejects.toMatchObject({ swarmCode: "target_not_actionable" });
+      expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).toMatchObject({ status: "cancelled", cancelReason: "target_not_actionable" });
+      expect(await db.swarmWorker.count({ where: { runUuid: run.uuid } })).toBe(0);
+      const [notice] = await cancelNotices();
+      expect(notice).toMatchObject({ recipientType: "user", recipientUuid: userUuid, actorType: "agent", actorUuid: agentUuid });
+      expect(notice.message).toContain("target_not_actionable");
+      // The cancelled (never launched) request is not replayable.
+      await expect(svc.launchRequestedRun(freshAgent(), run.uuid, PLAN)).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+
+      const onIdea = await requestOn("idea", ideaUuid, { goal: "explore" });
+      await db.idea.delete({ where: { uuid: ideaUuid } });
+      await expect(svc.launchRequestedRun(freshAgent(), onIdea.uuid, PLAN)).rejects.toMatchObject({ swarmCode: "target_not_actionable" });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: onIdea.uuid } })).status).toBe("cancelled");
+    });
+
+    it("the main agent declines with a reason and the requester is notified once; the requester's own cancel is silent", async () => {
+      const run = await requestOn("task", taskUuid, { goal: "audit" });
+      const declined = await svc.cancelRun(freshAgent(), run.uuid, { reason: "the goal is one sequential change" });
+      expect(declined).toMatchObject({ status: "cancelled", cancelReason: "the goal is one sequential change" });
+      await svc.cancelRun(freshAgent(), run.uuid, { reason: "again" });
+      const notices = await cancelNotices();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({ recipientType: "user", recipientUuid: userUuid, entityUuid: taskUuid, actorName: "Clay" });
+      expect(notices[0].message).toContain("the goal is one sequential change");
+
+      const silent = await requestOn("task", taskUuid, { goal: "audit 2" });
+      expect(await svc.cancelRun(freshAgent(), silent.uuid)).toMatchObject({ cancelReason: "declined_by_agent" });
+      const mine = await requestOn("task", taskUuid, { goal: "audit 3" });
+      expect(await svc.cancelRun(freshUser(), mine.uuid)).toMatchObject({ cancelReason: "user_cancelled" });
+      expect(await cancelNotices()).toHaveLength(2);
+      // A cancelled request is never woken again.
+      expect(await svc.deliverRequestWake(companyUuid, mine.uuid)).toMatchObject({ delivered: false });
+    });
+
+    it("the sweeper expires requests older than 24 h with request_expired and notifies the requester", async () => {
+      const run = await requestOn("task", taskUuid, { goal: "audit" });
+      expect(await svc.expireRequestedRuns({ now: new Date(Date.now() + 23 * HOUR) })).toBe(0);
+      expect(await svc.expireRequestedRuns({ now: new Date(Date.now() + 25 * HOUR) })).toBe(1);
+      expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).toMatchObject({ status: "cancelled", cancelReason: "request_expired" });
+      const cancelled = (await events(run.uuid)).find((e) => e.type === "cancelled")!;
+      expect(cancelled).toMatchObject({ actorType: "system", payload: { reason: "request_expired", from: "requested" } });
+      const [notice] = await cancelNotices();
+      expect(notice).toMatchObject({ actorType: "system", actorName: "Chorus" });
+      expect(notice.message).toContain("expired");
+      expect(await svc.expireRequestedRuns({ now: new Date(Date.now() + 25 * HOUR) })).toBe(0);
+      // A run launched in the meantime is skipped under the lock.
+      const raced = await requestOn("task", taskUuid, { goal: "raced" });
+      vi.spyOn(db.swarmRun, "findMany").mockResolvedValueOnce([{ companyUuid, uuid: raced.uuid }, { companyUuid, uuid: "gone" }] as never);
+      await svc.launchRequestedRun(freshAgent(), raced.uuid, PLAN);
+      expect(await svc.expireRequestedRuns({ now: new Date(Date.now() + 25 * HOUR) })).toBe(0);
+    });
+
+    it("an offline owner's wake waits for a daemon; the sweeper re-drives exactly one turn", async () => {
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline", lastSeenAt: new Date(Date.now() - 10 * 60_000) } });
+      const run = await requestOn("task", taskUuid, { goal: "audit" });
+      expect(await requestTurns()).toHaveLength(0);
+      expect(await db.notification.count({ where: { companyUuid, action: "swarm_requested" } })).toBe(1);
+      const later = () => new Date(Date.now() + 10_000);
+      expect(await svc.redriveRequestWakes({ olderThanMs: 0, now: later() })).toBe(0);
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
+      expect(await svc.redriveRequestWakes({ olderThanMs: 0, now: later() })).toBe(1);
+      expect(await svc.redriveRequestWakes({ olderThanMs: 0, now: later() })).toBe(0);
+      expect((await requestTurns()).map((t) => t.session.sessionId)).toEqual([`task:${taskUuid}`]);
+      expect(await db.notification.count({ where: { companyUuid, action: "swarm_requested" } })).toBe(1);
+      // A failing re-drive is logged, never thrown.
+      await db.daemonSessionTurn.deleteMany({ where: { wakeNotificationUuid: svc.requestWakeNotificationUuid(run.uuid) } });
+      vi.spyOn(db.project, "findFirst").mockRejectedValueOnce(new Error("db down"));
+      expect(await svc.redriveRequestWakes({ olderThanMs: 0, now: later() })).toBe(0);
+    });
+
+    it("a wake failure never fails the request, and a recipient without access is tolerated", async () => {
+      vi.spyOn(db.daemonSessionTurn, "findUnique").mockRejectedValueOnce(new Error("db down"));
+      const run = await requestOn("task", taskUuid, { goal: "audit" });
+      expect(run.status).toBe("requested");
+      expect(await requestTurns()).toHaveLength(0);
+      const admin = (await db.user.create({ data: { companyUuid, oidcSub: `admin-${Math.random()}` } })).uuid;
+      await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: admin, role: "admin" } });
+      await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "private", createdByUuid: admin } });
+      expect(await svc.deliverRequestWake(companyUuid, run.uuid)).toMatchObject({ delivered: false });
+      expect(await db.notification.count({ where: { companyUuid, action: "swarm_requested" } })).toBe(0);
+    });
+
+    it("derives tier budgets and validates requests", () => {
+      expect(svc.deriveTierBudgets("medium", 3)).toEqual({ budgetTokens: 1_000_000, workerBudgetTokens: 333_333, workerBudgetUsd: 1.66 });
+      expect(svc.deriveTierBudgets("large", 8)).toEqual({ budgetTokens: 4_000_000, workerBudgetTokens: 500_000, workerBudgetUsd: 2.5 });
+      expect(svc.deriveTierBudgets("small", 8)).toEqual({ budgetTokens: 200_000, workerBudgetTokens: 25_000, workerBudgetUsd: 0.12 });
+      expect(svc.deriveTierBudgets(null, 1)).toEqual({ budgetTokens: 1_000_000, workerBudgetTokens: 1_000_000, workerBudgetUsd: 5 });
+      expect(svc.deriveTierBudgets("unlimited", 2)).toEqual({ budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null });
+      expect(svc.deriveTierBudgets("small", 0).budgetTokens).toBeNull();
+      expect(svc.parseRequest({ goal: " g " })).toEqual({ goal: "g", budgetTier: "medium" });
+      expect(() => svc.parseRequest(null)).toThrow(svc.SwarmError);
+      expect(svc.buildRequestMessage({ uuid: "r", requestGoal: null, goal: "fallback", budgetTier: null })).toBe(
+        "Swarm request r, budget tier unlimited (no budget beyond the hard limits). Goal: fallback",
+      );
+      expect(svc.RUN_TRANSITIONS.requested).toEqual(["running", "cancelled"]);
+      expect(() => svc.assertTransition("run", "requested", "aggregating")).toThrow(svc.SwarmError);
+    });
+  });
 });

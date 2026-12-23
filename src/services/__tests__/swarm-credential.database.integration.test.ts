@@ -475,6 +475,7 @@ describe("swarm-credential.service on a real database", () => {
       ["chorus_pm_create_idea", { projectUuid, title: "x" }],
       ["chorus_add_comment", { targetType: "task", targetUuid: taskUuid, content: "x" }],
       ["chorus_swarm_propose_plan", {}],
+      ["chorus_swarm_launch", {}],
       ["chorus_create_session", {}],
     ] as const) {
       const response = await callTool(raw, name, args);

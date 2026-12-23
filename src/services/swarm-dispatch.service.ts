@@ -47,7 +47,9 @@ import {
   lockRun,
   maybeComplete,
   deliverCompletion,
+  expireRequestedRuns,
   redriveCompletions,
+  redriveRequestWakes,
   toAttemptDTO,
   transitionWorker,
   type EventActor,
@@ -903,6 +905,10 @@ export interface SweepResult {
   waitTimeouts: number;
   dispatched: number;
   completions: number;
+  /** Goal requests cancelled `request_expired` (simplify-swarm-goal-entry). */
+  expiredRequests: number;
+  /** `swarm_requested` wakes re-driven for requests still lacking their turn. */
+  requestWakes: number;
 }
 
 type Verdict = { attemptStatus: "lost" | "timed_out"; reason: string; eventType: string };
@@ -1015,15 +1021,21 @@ async function sweepDispatch(now: Date, result: SweepResult): Promise<void> {
  * One sweeper tick (design §3.2): lost and timed-out attempts are ended, interrupted,
  * token-revoked and retried (or failed `attempts_exhausted`); workers past their
  * dispatch wait fail `no_capable_daemon_timeout`; the budget stop and dispatch run for
- * every live run; undelivered completions are re-driven. No client needs to be open.
+ * every live run; undelivered completions and request wakes are re-driven; goal requests
+ * older than 24 h expire. No client needs to be open.
  */
 export async function sweepSwarm(options: { now?: Date } = {}): Promise<SweepResult> {
   const now = options.now ?? new Date();
-  const result: SweepResult = { lost: 0, timedOut: 0, waitTimeouts: 0, dispatched: 0, completions: 0 };
+  const result: SweepResult = {
+    lost: 0, timedOut: 0, waitTimeouts: 0, dispatched: 0, completions: 0, expiredRequests: 0, requestWakes: 0,
+  };
   await sweepAttempts(now, result);
   await sweepDispatchWaits(now, result);
   await sweepDispatch(now, result);
   result.completions = await redriveCompletions({ now, olderThanMs: COMPLETION_REDRIVE_AFTER_MS });
+  // A `requested` run has no workers or attempts: it is only expired, or its wake re-driven.
+  result.expiredRequests = await expireRequestedRuns({ now });
+  result.requestWakes = await redriveRequestWakes({ now, olderThanMs: COMPLETION_REDRIVE_AFTER_MS });
   return result;
 }
 

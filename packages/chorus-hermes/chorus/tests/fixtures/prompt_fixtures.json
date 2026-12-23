@@ -548,6 +548,21 @@
     "actorName": "Clay",
     "action": "swarm_run_completed"
    }
+  },
+  {
+   "name": "swarm_requested",
+   "notification": {
+    "uuid": "n-1",
+    "projectUuid": "p-1111",
+    "entityType": "task",
+    "entityUuid": "t-3333",
+    "entityTitle": "Swarm task",
+    "message": "Swarm request r-1, budget tier medium ($5, 1000000 tokens). Goal: review the auth module from three angles",
+    "actorType": "user",
+    "actorUuid": "u-9",
+    "actorName": "Felix",
+    "action": "swarm_requested"
+   }
   }
  ],
  "batch": [

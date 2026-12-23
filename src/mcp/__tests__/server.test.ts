@@ -248,7 +248,9 @@ const OLD_DEVELOPER_TOOLS = [
 // add-swarm-run-single-agent: main-agent swarm tools (task:read / task:write). There is
 // deliberately no agent-side start or confirm tool.
 const SWARM_READ_TOOLS = ["chorus_swarm_get_run", "chorus_swarm_list_events", "chorus_swarm_get_deliveries"];
-const SWARM_WRITE_TOOLS = ["chorus_swarm_propose_plan", "chorus_swarm_update_plan", "chorus_swarm_cancel", "chorus_swarm_finalize"];
+const SWARM_WRITE_TOOLS = [
+  "chorus_swarm_propose_plan", "chorus_swarm_update_plan", "chorus_swarm_launch", "chorus_swarm_cancel", "chorus_swarm_finalize",
+];
 
 const OLD_ADMIN_TOOLS = [
   "chorus_admin_create_project",

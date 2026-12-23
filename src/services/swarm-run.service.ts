@@ -42,14 +42,20 @@ import {
 import {
   ACTIVE_ATTEMPT_STATUSES,
   BASE_SHA_RE,
+  SWARM_BUDGET_TIERS,
+  SWARM_LIMITS,
+  SWARM_REQUEST_EXPIRY_MS,
   SWARM_TARGET_TYPES,
   SwarmError,
   assertTransition,
   deliverySchema,
+  deriveTierBudgets,
   finalizeSchema,
   isTerminalWorker,
   parsePlan,
+  parseRequest,
   type SwarmAttemptAuth,
+  type SwarmBudgetTier,
   type SwarmAttemptDTO,
   type SwarmDeliveryDTO,
   type SwarmDeliveryInput,
@@ -789,6 +795,315 @@ export async function confirmPlan(
   return getRunDetail(auth.companyUuid, runUuid);
 }
 
+// ===== Goal request (simplify-swarm-goal-entry) =====
+
+/** Placeholder worker timeout of a `requested` run (the launch overwrites every plan column). */
+const REQUEST_PLACEHOLDER_TIMEOUT_SEC = 1800;
+
+export const requestWakeKey = (runUuid: string): string => `swarm-request:${runUuid}`;
+export const requestWakeNotificationUuid = (runUuid: string): string => deterministicUuid(`${requestWakeKey(runUuid)}:wake`);
+
+function describeTier(tier: string | null): string {
+  const budget = tier ? SWARM_BUDGET_TIERS[tier as SwarmBudgetTier] : undefined;
+  if (!budget) return `${tier ?? "unlimited"} (no budget beyond the hard limits)`;
+  return `${tier} ($${budget.usd}, ${budget.tokens} tokens)`;
+}
+
+/** The `swarm_requested` wake text: it must carry the run UUID, goal and tier (the wake's entity is the TARGET). */
+export function buildRequestMessage(run: Pick<RunRow, "uuid" | "requestGoal" | "goal" | "budgetTier">): string {
+  return `Swarm request ${run.uuid}, budget tier ${describeTier(run.budgetTier)}. Goal: ${run.requestGoal ?? run.goal}`;
+}
+
+/**
+ * User path: a goal + budget tier. Creates a run in `requested` with NO workers (the
+ * submission is the authorisation for the owner agent to plan and launch it within the
+ * tier and the hard limits) and wakes the main agent with `swarm_requested`. Idempotent
+ * on the key.
+ */
+export async function requestRun(
+  auth: AuthContext,
+  input: { targetType: string; targetUuid: string; request: unknown; idempotencyKey: unknown },
+): Promise<SwarmRunDetailDTO> {
+  requireUser(auth);
+  const key = parseIdempotencyKey(input.idempotencyKey);
+  const replay = await findRunByKey(auth, key);
+  if (replay) return getRunDetail(auth.companyUuid, replay.uuid);
+  const targetType = parseTargetType(input.targetType);
+  const request = parseRequest(input.request);
+  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid);
+  await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
+  assertActionable(owner);
+  const actor = actorFromAuth(auth);
+  let run: RunRow;
+  try {
+    run = await runTx(async (tx) => {
+      const status = await readTargetStatus(tx, auth.companyUuid, targetType, input.targetUuid);
+      if (!isTargetActionable(targetType, status)) {
+        throw new SwarmError("target_not_actionable", `The ${targetType} is ${status ?? "deleted"}`);
+      }
+      const created = await tx.swarmRun.create({
+        data: {
+          companyUuid: auth.companyUuid,
+          projectUuid: owner.projectUuid,
+          targetType,
+          targetUuid: input.targetUuid,
+          rootIdeaUuid: owner.rootIdeaUuid,
+          mainAgentUuid: owner.mainAgentUuid,
+          mainSessionId: owner.mainSessionId,
+          createdByType: "user",
+          createdByUuid: auth.actorUuid,
+          status: "requested",
+          startIdempotencyKey: key,
+          requestGoal: request.goal,
+          budgetTier: request.budgetTier,
+          // Placeholders for the NOT NULL plan columns; launchRequestedRun overwrites them.
+          goal: request.goal,
+          mode: "readonly",
+          maxWorkers: SWARM_LIMITS.maxWorkers,
+          workerTimeoutSec: REQUEST_PLACEHOLDER_TIMEOUT_SEC,
+        },
+      });
+      await appendEvent(tx, created, {
+        type: "request_created",
+        dedupeKey: `request:${created.uuid}`,
+        actor,
+        payload: { goal: request.goal, budgetTier: request.budgetTier },
+      });
+      return created;
+    });
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      const winner = await findRunByKey(auth, key);
+      if (winner) return getRunDetail(auth.companyUuid, winner.uuid);
+    }
+    throw error;
+  }
+  await afterCommit(run, { action: "created", actorUuid: auth.actorUuid });
+  try {
+    await deliverRequestWake(run.companyUuid, run.uuid);
+  } catch (error) {
+    // The request is committed; the sweeper re-drives the wake.
+    swarmLogger.error({ err: error, runUuid: run.uuid }, "Swarm request wake failed; sweeper will retry");
+  }
+  return getRunDetail(auth.companyUuid, run.uuid);
+}
+
+/**
+ * Wake the main agent of a `requested` run with ONE `swarm_requested` turn in the run's
+ * resolved anchor (deterministic notification uuid, so a retry collides). While the main
+ * agent's daemon is offline no turn exists yet (online-only wake); the sweeper re-drives
+ * it. `delivered` is true only for the call that saw the turn appear.
+ */
+export async function deliverRequestWake(
+  companyUuid: string,
+  runUuid: string,
+): Promise<{ delivered: boolean; wakeNotificationUuid: string }> {
+  const wakeNotificationUuid = requestWakeNotificationUuid(runUuid);
+  const run = await prisma.swarmRun.findFirst({ where: { uuid: runUuid, companyUuid } });
+  const hasTurn = async () =>
+    !!(await prisma.daemonSessionTurn.findUnique({ where: { wakeNotificationUuid }, select: { uuid: true } }));
+  if (!run || run.status !== "requested" || (await hasTurn())) return { delivered: false, wakeNotificationUuid };
+  const [project, title, name] = await Promise.all([
+    prisma.project.findFirst({ where: { uuid: run.projectUuid, companyUuid }, select: { name: true } }),
+    targetTitle(companyUuid, run.targetType, run.targetUuid),
+    actorName(companyUuid, run.createdByType, run.createdByUuid),
+  ]);
+  try {
+    await ensureWakeTurn({
+      companyUuid,
+      projectUuid: run.projectUuid,
+      entityType: run.targetType,
+      entityUuid: run.targetUuid,
+      entityTitle: title,
+      projectName: project?.name ?? "",
+      action: "swarm_requested",
+      message: buildRequestMessage(run),
+      actorType: run.createdByType,
+      actorUuid: run.createdByUuid,
+      actorName: name,
+      recipientType: "agent",
+      recipientUuid: run.mainAgentUuid,
+      sessionAnchorHint: completionAnchorHint(run),
+    }, wakeNotificationUuid);
+  } catch (error) {
+    if (!tolerated(error)) throw error;
+    swarmLogger.warn({ err: error, runUuid }, "Swarm request wake already delivered or recipient lost access");
+  }
+  return { delivered: await hasTurn(), wakeNotificationUuid };
+}
+
+/**
+ * Sweeper: re-drive `swarm_requested` wakes of requests whose turn does not exist yet.
+ * A request whose wake notification exists but whose main agent has no online daemon is
+ * skipped cheaply.
+ */
+export async function redriveRequestWakes(options: { olderThanMs?: number; limit?: number; now?: Date } = {}): Promise<number> {
+  const now = options.now ?? new Date();
+  const runs = await prisma.swarmRun.findMany({
+    where: { status: "requested", createdAt: { lt: new Date(now.getTime() - (options.olderThanMs ?? 5_000)) } },
+    select: { companyUuid: true, uuid: true, mainAgentUuid: true },
+    orderBy: { createdAt: "asc" },
+    take: options.limit ?? 200,
+  });
+  let delivered = 0;
+  for (const run of runs) {
+    try {
+      const wakeUuid = requestWakeNotificationUuid(run.uuid);
+      if (await prisma.daemonSessionTurn.findUnique({ where: { wakeNotificationUuid: wakeUuid }, select: { uuid: true } })) continue;
+      const notified = await prisma.notification.findFirst({ where: { uuid: wakeUuid, companyUuid: run.companyUuid }, select: { uuid: true } });
+      if (notified && !(await hasOnlineConnection(run.companyUuid, run.mainAgentUuid, now))) continue;
+      if ((await deliverRequestWake(run.companyUuid, run.uuid)).delivered) delivered++;
+    } catch (error) {
+      swarmLogger.error({ err: error, runUuid: run.uuid }, "Swarm request wake re-drive failed");
+    }
+  }
+  return delivered;
+}
+
+/** Tell the requesting user that their goal request was declined, expired or cancelled. */
+async function notifyRequestCancelled(run: RunRow, reason: string, by: EventActor): Promise<void> {
+  if (run.createdByType !== "user") return;
+  const uuid = deterministicUuid(`${requestWakeKey(run.uuid)}:cancelled`);
+  try {
+    if (await prisma.notification.findFirst({ where: { uuid, companyUuid: run.companyUuid }, select: { uuid: true } })) return;
+    const [project, title] = await Promise.all([
+      prisma.project.findFirst({ where: { uuid: run.projectUuid, companyUuid: run.companyUuid }, select: { name: true } }),
+      targetTitle(run.companyUuid, run.targetType, run.targetUuid),
+    ]);
+    await notificationService.create({
+      uuid,
+      companyUuid: run.companyUuid,
+      projectUuid: run.projectUuid,
+      entityType: run.targetType,
+      entityUuid: run.targetUuid,
+      entityTitle: title,
+      projectName: project?.name ?? "",
+      action: "swarm_request_cancelled",
+      message: reason === "request_expired"
+        ? `Swarm request ${run.uuid} expired: it was not launched within 24 hours.`
+        : `Swarm request ${run.uuid} was cancelled by ${by.actorLabel}: ${reason}`,
+      actorType: by.actorType,
+      actorUuid: by.actorUuid,
+      actorName: by.actorLabel,
+      recipientType: "user",
+      recipientUuid: run.createdByUuid,
+    });
+  } catch (error) {
+    // The cancellation is committed; a lost notice is logged, never undone.
+    swarmLogger.warn({ err: error, runUuid: run.uuid }, "Swarm request cancellation notice failed");
+  }
+}
+
+/** A goal request that already left `requested` by launching (the idempotent-replay case). */
+const wasLaunched = (run: RunRow): boolean => run.requestGoal !== null && run.status !== "requested" && run.startedAt !== null;
+
+/**
+ * Main-agent path: plan and start a `requested` goal request. The plan is validated by the
+ * plan schema and hard limits; its budget fields are REPLACED by the request's tier. The
+ * user's request is the authorisation, so the run goes `requested → running` and
+ * dispatches with no further confirmation. A repeated launch returns the same run.
+ */
+export async function launchRequestedRun(auth: AuthContext, runUuid: string, rawPlan: unknown): Promise<SwarmRunDetailDTO> {
+  const pre = await loadRun(auth.companyUuid, runUuid);
+  if (auth.type !== "agent" || auth.actorUuid !== pre.mainAgentUuid) {
+    throw new SwarmError("not_main_agent", "Only the run's main agent can launch it");
+  }
+  await requireProjectAccess(auth, pre.projectUuid, "editor");
+  if (wasLaunched(pre)) return getRunDetail(auth.companyUuid, runUuid);
+  const plan = parsePlan(rawPlan);
+  let owner: SwarmOwner | null = null;
+  try {
+    owner = await resolveSwarmOwner(auth.companyUuid, pre.targetType as SwarmTargetType, pre.targetUuid);
+  } catch (error) {
+    // A deleted target is "not actionable" (cancel below); every other failure propagates.
+    if (!(error instanceof SwarmError && error.swarmCode === "not_found")) throw error;
+  }
+  const actor = actorFromAuth(auth);
+  const now = new Date();
+  const outcome = await runTx(async (tx) => {
+    const run = await lockRun(tx, auth.companyUuid, runUuid);
+    if (run.status !== "requested") {
+      if (wasLaunched(run)) return { run, kind: "replay" as const };
+      throw new SwarmError("invalid_transition", `Run is ${run.status}`);
+    }
+    const status = await readTargetStatus(tx, auth.companyUuid, run.targetType as SwarmTargetType, run.targetUuid);
+    if (!owner || !isTargetActionable(run.targetType as SwarmTargetType, status)) {
+      const attempts = await cancelInTx(tx, run, actor, "target_not_actionable");
+      return { run, kind: "cancelled" as const, status, attempts };
+    }
+    const budgets = deriveTierBudgets(run.budgetTier, plan.workers.length);
+    const effective: SwarmPlan = { ...plan, ...budgets };
+    assertTransition("run", run.status, "running");
+    await tx.swarmRun.updateMany({
+      where: { uuid: runUuid, companyUuid: auth.companyUuid, status: "requested" },
+      data: {
+        ...planRunData(effective),
+        status: "running",
+        planVersion: 2,
+        confirmedVersion: 2,
+        confirmedByUuid: run.createdByUuid,
+        confirmedAt: now,
+        startedAt: now,
+        executionHost: owner.connection?.host ?? null,
+        executionCwd: owner.connection?.cwd ?? null,
+      },
+    });
+    await createWorkers(tx, run, effective, now);
+    await appendEvent(tx, run, {
+      type: "launched",
+      dedupeKey: `launch:${runUuid}`,
+      actor,
+      payload: { ...planPayload(effective, 2), budgetTier: run.budgetTier, derivedBudgets: budgets },
+    });
+    if (!owner.connection) {
+      await appendEvent(tx, run, { type: "no_capable_daemon", dedupeKey: `no-daemon:${runUuid}:start`, actor: SYSTEM_ACTOR });
+    }
+    return { run, kind: "started" as const };
+  });
+  if (outcome.kind === "cancelled") {
+    await afterCommit(outcome.run, { actorUuid: auth.actorUuid, interrupt: outcome.attempts });
+    await notifyRequestCancelled(outcome.run, "target_not_actionable", actor);
+    throw new SwarmError(
+      "target_not_actionable",
+      `The ${outcome.run.targetType} is ${outcome.status ?? "deleted"}; the swarm run was cancelled`,
+    );
+  }
+  if (outcome.kind === "started") {
+    await afterCommit(outcome.run, { actorUuid: auth.actorUuid });
+    await dispatchAfterStart(outcome.run);
+  }
+  return getRunDetail(auth.companyUuid, runUuid);
+}
+
+/** Sweeper: cancel goal requests that were not launched within 24 hours (`request_expired`). */
+export async function expireRequestedRuns(options: { now?: Date; limit?: number } = {}): Promise<number> {
+  const now = options.now ?? new Date();
+  const runs = await prisma.swarmRun.findMany({
+    where: { status: "requested", createdAt: { lt: new Date(now.getTime() - SWARM_REQUEST_EXPIRY_MS) } },
+    select: { companyUuid: true, uuid: true },
+    orderBy: { createdAt: "asc" },
+    take: options.limit ?? 200,
+  });
+  let expired = 0;
+  for (const snapshot of runs) {
+    try {
+      const run = await runTx(async (tx) => {
+        const locked = await lockRun(tx, snapshot.companyUuid, snapshot.uuid);
+        if (locked.status !== "requested") return null;
+        await cancelInTx(tx, locked, SYSTEM_ACTOR, "request_expired");
+        return locked;
+      });
+      if (!run) continue;
+      expired++;
+      await afterCommit(run);
+      await notifyRequestCancelled(run, "request_expired", SYSTEM_ACTOR);
+    } catch (error) {
+      swarmLogger.error({ err: error, runUuid: snapshot.uuid }, "Swarm request expiry failed");
+    }
+  }
+  return expired;
+}
+
 // ===== Cancellation =====
 
 async function assertRunOperator(auth: AuthContext, run: RunRow): Promise<void> {
@@ -818,17 +1133,31 @@ async function cancelInTx(tx: Tx, run: RunRow, actor: EventActor, reason: string
   return attempts;
 }
 
+function defaultCancelReason(auth: AuthContext, status: string): string {
+  if (auth.type === "user") return "user_cancelled";
+  return status === "requested" ? "declined_by_agent" : "agent_cancelled";
+}
+
+/**
+ * Cancel a run. The main agent may also decline its own `requested` goal request (default
+ * reason `declined_by_agent`); the requesting user is then notified.
+ */
 export async function cancelRun(auth: AuthContext, runUuid: string, options: { reason?: string } = {}): Promise<SwarmRunDetailDTO> {
   const pre = await loadRun(auth.companyUuid, runUuid);
   await assertRunOperator(auth, pre);
   const actor = actorFromAuth(auth);
-  const reason = options.reason?.trim().slice(0, 500) || (auth.type === "user" ? "user_cancelled" : "agent_cancelled");
   const result = await runTx(async (tx) => {
     const run = await lockRun(tx, auth.companyUuid, runUuid);
-    if (run.status === "cancelled") return { run, attempts: null };
-    return { run, attempts: await cancelInTx(tx, run, actor, reason) };
+    if (run.status === "cancelled") return { run, attempts: null, reason: null };
+    const reason = options.reason?.trim().slice(0, 500) || defaultCancelReason(auth, run.status);
+    return { run, attempts: await cancelInTx(tx, run, actor, reason), reason };
   });
-  if (result.attempts) await afterCommit(result.run, { actorUuid: auth.actorUuid, interrupt: result.attempts });
+  if (result.attempts) {
+    await afterCommit(result.run, { actorUuid: auth.actorUuid, interrupt: result.attempts });
+    if (result.run.status === "requested" && auth.actorUuid !== result.run.createdByUuid) {
+      await notifyRequestCancelled(result.run, result.reason!, actor);
+    }
+  }
   return getRunDetail(auth.companyUuid, runUuid);
 }
 
@@ -1080,6 +1409,24 @@ function tolerated(error: unknown): boolean {
   return isUniqueViolation(error) || error instanceof ProjectAccessDeniedError;
 }
 
+type WakeParams = Parameters<typeof notificationService.createReturningTurn>[0];
+
+/**
+ * Create the wake notification (uuid `wakeNotificationUuid`) and its turn, or — when the
+ * notification already exists but its turn does not (a crash between the two writes, or the
+ * main agent's daemon was offline) — re-run only the turn step. The turn is unique on
+ * `wakeNotificationUuid`, so this can never create a second one.
+ */
+async function ensureWakeTurn(wake: WakeParams, wakeNotificationUuid: string): Promise<void> {
+  const existing = await prisma.notification.findFirst({ where: { uuid: wakeNotificationUuid, companyUuid: wake.companyUuid } });
+  if (!existing) {
+    await notificationService.createReturningTurn({ ...wake, uuid: wakeNotificationUuid });
+    return;
+  }
+  const turn = await prisma.daemonSessionTurn.findUnique({ where: { wakeNotificationUuid }, select: { uuid: true } });
+  if (!turn) await createTurnAndResolveTarget({ ...wake, wakeContext: createWakeContext(existing) });
+}
+
 /**
  * Deliver the run's completion exactly once (idempotent outbox drain): wake the main agent
  * with `swarm_run_completed` in `run.mainSessionId` using a notification uuid derived from
@@ -1125,16 +1472,7 @@ export async function deliverCompletion(
   const wake = { ...base, recipientType: "agent", recipientUuid: run.mainAgentUuid, sessionAnchorHint: completionAnchorHint(run) };
   const canReceive = await canActorAccessProject(companyUuid, { type: "agent", uuid: run.mainAgentUuid }, run.projectUuid, "viewer");
   try {
-    const existing = await prisma.notification.findFirst({ where: { uuid: wakeNotificationUuid, companyUuid } });
-    if (!existing) {
-      await notificationService.createReturningTurn({ ...wake, uuid: wakeNotificationUuid });
-    } else {
-      // The notification exists but its turn does not: a crash between the two writes,
-      // or the main agent's daemon was offline. Re-run only the turn step; the turn is
-      // unique on wakeNotificationUuid, so this can never create a second one.
-      const turn = await prisma.daemonSessionTurn.findUnique({ where: { wakeNotificationUuid }, select: { uuid: true } });
-      if (!turn) await createTurnAndResolveTarget({ ...wake, wakeContext: createWakeContext(existing) });
-    }
+    await ensureWakeTurn(wake, wakeNotificationUuid);
   } catch (error) {
     if (!tolerated(error)) throw error;
     swarmLogger.warn({ err: error, runUuid }, "Swarm completion wake already delivered or recipient lost access");
@@ -1372,6 +1710,8 @@ function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO 
     mode: run.mode,
     status: run.status,
     goal: run.goal,
+    requestGoal: run.requestGoal,
+    budgetTier: run.budgetTier,
     planVersion: run.planVersion,
     confirmedVersion: run.confirmedVersion,
     confirmedByUuid: run.confirmedByUuid,

@@ -41,6 +41,12 @@ const flowRules = [
   /human (MUST|needs to) confirm the plan card/,
   /end your turn/i,
   /`swarm_run_completed`/,
+  // simplify-swarm-goal-entry: the goal-request wake and its launch / decline contract.
+  /`swarm_requested`/,
+  /The request is the authorisation/,
+  /replaces every budget field with the tier's values/,
+  /`declined_by_agent`/,
+  /`request_expired`/,
   /Only `accepted: true` deliveries count/,
   /git merge --no-ff/,
   /On a conflict, stop/,
@@ -62,7 +68,7 @@ const workerRules = [
 
 describe("swarm skill docs", () => {
   it("covers every swarm tool", () => {
-    expect(swarmTools).toHaveLength(11);
+    expect(swarmTools).toHaveLength(12);
   });
 
   for (const surface of surfaces) {
