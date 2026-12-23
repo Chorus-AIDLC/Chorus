@@ -461,19 +461,27 @@ describe("POST /api/daemon/turn-advance", () => {
       .mockRejectedValueOnce({ code: "P2034" })
       .mockRejectedValueOnce({ code: "P2034" })
       .mockResolvedValueOnce({ ok: true, turn: turnView });
-    const res = await POST(postRequest(runningBody), emptyCtx);
+    const res = await POST(postRequest({ ...runningBody, turnUuid: "turn-1" }), emptyCtx);
     expect(res.status).toBe(200);
     expect(mockAdvanceTurnForWake).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry a write conflict on the legacy no-turnUuid path (it could advance a different turn)", async () => {
+    mockGetAuthContext.mockResolvedValue(agentAuth);
+    mockConnectionBelongsToAgent.mockResolvedValue(true);
+    mockAdvanceTurnForWake.mockRejectedValue({ code: "P2034" });
+    expect((await POST(postRequest(runningBody), emptyCtx)).status).toBe(500);
+    expect(mockAdvanceTurnForWake).toHaveBeenCalledTimes(1);
   });
 
   it("gives up after the bounded retries and does not retry other errors", async () => {
     mockGetAuthContext.mockResolvedValue(agentAuth);
     mockConnectionBelongsToAgent.mockResolvedValue(true);
     mockAdvanceTurnForWake.mockRejectedValue({ code: "P2034" });
-    expect((await POST(postRequest(runningBody), emptyCtx)).status).toBe(500);
+    expect((await POST(postRequest({ ...runningBody, turnUuid: "turn-1" }), emptyCtx)).status).toBe(500);
     expect(mockAdvanceTurnForWake).toHaveBeenCalledTimes(4);
     mockAdvanceTurnForWake.mockReset().mockRejectedValue(new Error("boom"));
-    expect((await POST(postRequest(runningBody), emptyCtx)).status).toBe(500);
+    expect((await POST(postRequest({ ...runningBody, turnUuid: "turn-1" }), emptyCtx)).status).toBe(500);
     expect(mockAdvanceTurnForWake).toHaveBeenCalledTimes(1);
   });
 

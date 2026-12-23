@@ -145,9 +145,12 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
   }
 
   // Workers and the main turn of a swarm run advance concurrently, so the Serializable
-  // advance can lose a write conflict (P2034). It rolled back, and a repeated report is
-  // idempotent, so retry it here (bounded, with backoff) instead of surfacing a 500.
-  const result = await retryOnWriteConflict(() => advanceTurnForWake({
+  // exact-wake advance can lose a write conflict (P2034). It rolled back, and a repeated
+  // report for the SAME turnUuid is idempotent, so retry it (bounded, with backoff)
+  // instead of surfacing a 500. Only retry when the report names its turn: the legacy
+  // no-turnUuid path picks "the next pending turn", so a retry after a partial commit
+  // there could advance a different turn.
+  const advance = () => advanceTurnForWake({
     companyUuid: auth.companyUuid,
     agentUuid: auth.actorUuid,
     connectionUuid,
@@ -167,7 +170,8 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     relayError: transcriptRelayError ?? undefined,
     wakeError: wakeError ?? undefined,
     usage: usage ? normalizeTokenUsage(usage) : undefined,
-  }));
+  });
+  const result = turnUuid ? await retryOnWriteConflict(advance) : await advance();
 
   if (!result.ok) {
     if (result.reason === "invalid_operation_payload") {
