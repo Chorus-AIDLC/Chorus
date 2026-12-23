@@ -16,6 +16,7 @@
 
 import crypto, { createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
+import { parseSessionAnchor } from "@/lib/session-anchor";
 import type { Prisma } from "@/generated/prisma/client";
 import { eventBus } from "@/lib/event-bus";
 import logger from "@/lib/logger";
@@ -1667,10 +1668,19 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
 
 const emptyUsage = (): SwarmUsageDTO => ({ knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0 });
 
-/** Known vs unreported token usage over every attempt session of the run (deduped per turn). */
+/**
+ * Known vs unreported token usage over every attempt session of the run (deduped per turn).
+ * A turn that has not ended yet counts as unreported: the run usually completes (last
+ * delivery accepted) while the worker turns are still running, and their usage arrives with
+ * the terminal turn-advance a few seconds later. Unreported usage is never shown as zero.
+ */
 export async function computeUsage(companyUuid: string, run: Pick<RunRow, "uuid" | "mainAgentUuid">): Promise<SwarmUsageDTO> {
   return (await computeUsageBreakdown(companyUuid, run)).total;
 }
+
+/** Turn statuses that can still produce a usage report (`merged` turns never run). */
+const OPEN_TURN_STATUSES = ["pending", "running"];
+const SETTLED_TURN_STATUSES = ["ended", "interrupted"];
 
 /** The run total plus one rollup per worker (keyed by worker uuid), from the same three reads. */
 export async function computeUsageBreakdown(
@@ -1679,18 +1689,33 @@ export async function computeUsageBreakdown(
 ): Promise<{ total: SwarmUsageDTO; byWorker: Record<string, SwarmUsageDTO> }> {
   const total = emptyUsage();
   const byWorker: Record<string, SwarmUsageDTO> = {};
-  const attempts = await prisma.swarmAttempt.findMany({ where: { runUuid: run.uuid, companyUuid }, select: { sessionId: true, workerUuid: true } });
+  const attempts = await prisma.swarmAttempt.findMany({
+    where: { runUuid: run.uuid, companyUuid },
+    select: { sessionId: true, daemonSessionUuid: true, workerUuid: true },
+  });
   if (attempts.length === 0) return { total, byWorker };
-  const workerOfSession = new Map(attempts.map((attempt) => [attempt.sessionId, attempt.workerUuid]));
+  const workerOfSessionId = new Map(attempts.map((attempt) => [attempt.sessionId, attempt.workerUuid]));
+  const workerOfLinkedSession = new Map(
+    attempts.flatMap((attempt) => (attempt.daemonSessionUuid ? [[attempt.daemonSessionUuid, attempt.workerUuid] as const] : [])),
+  );
+  // The attempt's own session link first, the (main agent, anchor) business key as fallback.
   const sessions = await prisma.daemonSession.findMany({
-    where: { companyUuid, agentUuid: run.mainAgentUuid, sessionId: { in: attempts.map((attempt) => attempt.sessionId) } },
+    where: {
+      companyUuid,
+      OR: [
+        ...(workerOfLinkedSession.size > 0 ? [{ uuid: { in: [...workerOfLinkedSession.keys()] } }] : []),
+        { agentUuid: run.mainAgentUuid, sessionId: { in: [...workerOfSessionId.keys()] } },
+      ],
+    },
     select: { uuid: true, sessionId: true },
   });
   if (sessions.length === 0) return { total, byWorker };
-  const workerOfSessionUuid = new Map(sessions.map((session) => [session.uuid, workerOfSession.get(session.sessionId)]));
+  const workerOfSessionUuid = new Map(
+    sessions.map((session) => [session.uuid, workerOfLinkedSession.get(session.uuid) ?? workerOfSessionId.get(session.sessionId)]),
+  );
   const turns = await prisma.daemonSessionTurn.findMany({
-    where: { sessionUuid: { in: sessions.map((session) => session.uuid) }, status: { in: ["ended", "interrupted"] } },
-    select: { uuid: true, sessionUuid: true, usage: true },
+    where: { sessionUuid: { in: [...workerOfSessionUuid.keys()] }, status: { in: [...OPEN_TURN_STATUSES, ...SETTLED_TURN_STATUSES] } },
+    select: { uuid: true, sessionUuid: true, status: true, usage: true },
   });
   const seen = new Set<string>();
   for (const turn of turns) {
@@ -1700,8 +1725,9 @@ export async function computeUsageBreakdown(
     const targets = [total];
     if (workerUuid) targets.push((byWorker[workerUuid] ??= emptyUsage()));
     const reported = turn.usage as { inputTokens?: unknown; outputTokens?: unknown } | null;
-    const input = typeof reported?.inputTokens === "number" ? reported.inputTokens : null;
-    const output = typeof reported?.outputTokens === "number" ? reported.outputTokens : null;
+    const settled = SETTLED_TURN_STATUSES.includes(turn.status);
+    const input = settled && typeof reported?.inputTokens === "number" ? reported.inputTokens : null;
+    const output = settled && typeof reported?.outputTokens === "number" ? reported.outputTokens : null;
     for (const usage of targets) {
       if (input === null && output === null) {
         usage.unreportedTurns++;
@@ -1714,6 +1740,25 @@ export async function computeUsageBreakdown(
     }
   }
   return { total, byWorker };
+}
+
+/**
+ * A terminal turn-advance on a swarm worker session (`swarm:<worker>:<attempt>`) carries
+ * that attempt's usage. Emit a run change so the drawer and modal re-read the totals — the
+ * run has usually completed already, so no other run event would follow. Best effort.
+ */
+export async function emitSwarmSessionUsageChanged(companyUuid: string, sessionId: string): Promise<void> {
+  const anchor = parseSessionAnchor(sessionId);
+  if (anchor.kind !== "swarm") return;
+  try {
+    const worker = await prisma.swarmWorker.findFirst({
+      where: { uuid: anchor.workerUuid, companyUuid },
+      select: { run: { select: { uuid: true, companyUuid: true, projectUuid: true } } },
+    });
+    if (worker?.run) emitRunChanged(worker.run, "updated");
+  } catch (error) {
+    swarmLogger.warn({ err: error, sessionId }, "Swarm usage change event failed");
+  }
 }
 
 function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO {

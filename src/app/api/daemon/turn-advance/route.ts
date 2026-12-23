@@ -31,6 +31,8 @@ import {
   advanceTurnForWake,
 } from "@/services/daemon-session.service";
 import { normalizeTokenUsage, tokenUsageBodySchema } from "@/lib/token-usage-schema";
+import { retryOnWriteConflict } from "@/lib/prisma-retry";
+import { emitSwarmSessionUsageChanged } from "@/services/swarm-run.service";
 
 // Body: the connection reporting the advance, the session business key, the target
 // status, and the OPTIONAL wake-triggering entity (for the weak executionUuid link).
@@ -142,7 +144,10 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     return errors.notFound("Connection");
   }
 
-  const result = await advanceTurnForWake({
+  // Workers and the main turn of a swarm run advance concurrently, so the Serializable
+  // advance can lose a write conflict (P2034). It rolled back, and a repeated report is
+  // idempotent, so retry it here (bounded, with backoff) instead of surfacing a 500.
+  const result = await retryOnWriteConflict(() => advanceTurnForWake({
     companyUuid: auth.companyUuid,
     agentUuid: auth.actorUuid,
     connectionUuid,
@@ -162,7 +167,7 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     relayError: transcriptRelayError ?? undefined,
     wakeError: wakeError ?? undefined,
     usage: usage ? normalizeTokenUsage(usage) : undefined,
-  });
+  }));
 
   if (!result.ok) {
     if (result.reason === "invalid_operation_payload") {
@@ -181,6 +186,10 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     // 404 (not 403) — non-disclosure, indistinguishable from a non-existent session/turn.
     return errors.notFound("Turn");
   }
+
+  // A swarm worker's usage lands here, usually after the run already completed: tell the
+  // run's drawer / modal to re-read it.
+  if (status !== "running") await emitSwarmSessionUsageChanged(auth.companyUuid, sessionId);
 
   return success({ turn: result.turn });
 });

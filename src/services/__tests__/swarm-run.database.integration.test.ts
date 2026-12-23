@@ -765,8 +765,9 @@ describe("swarm-run.service on a real database", () => {
       await turn(s2.uuid, 1, "ended", { outputTokens: 7 });
       await turn(s2.uuid, 2, "ended", { source: "codex" });
       await turn(s2.uuid, 3, "running", { inputTokens: 1000 });
+      await turn(s2.uuid, 4, "merged"); // coalesced away: never runs, never reports
       expect((await svc.getRun(freshUser(), onTask.uuid)).usage).toEqual({
-        knownInputTokens: 105, knownOutputTokens: 17, knownTotalTokens: 122, reportedTurns: 3, unreportedTurns: 2,
+        knownInputTokens: 105, knownOutputTokens: 17, knownTotalTokens: 122, reportedTurns: 3, unreportedTurns: 3,
       });
       // Per-worker rollup (modal rows) and the drawer list carry the same figures.
       const detail = await svc.getRun(freshUser(), onTask.uuid);
@@ -774,7 +775,7 @@ describe("swarm-run.service on a real database", () => {
         knownInputTokens: 105, knownOutputTokens: 10, knownTotalTokens: 115, reportedTurns: 2, unreportedTurns: 1,
       });
       expect(detail.workerUsage[onTask.workers[1].uuid]).toEqual({
-        knownInputTokens: 0, knownOutputTokens: 7, knownTotalTokens: 7, reportedTurns: 1, unreportedTurns: 1,
+        knownInputTokens: 0, knownOutputTokens: 7, knownTotalTokens: 7, reportedTurns: 1, unreportedTurns: 2,
       });
       const listed = (await svc.listRunsForIdea(freshUser(), ideaUuid)).find((r) => r.uuid === onTask.uuid)!;
       expect(listed.usage).toEqual(detail.usage);

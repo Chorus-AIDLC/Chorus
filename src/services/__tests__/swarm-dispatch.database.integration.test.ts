@@ -80,6 +80,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
     wProgress: typeof import("@/app/api/swarm-worker/progress/route");
     wDeliver: typeof import("@/app/api/swarm-worker/deliver/route");
     mcp: typeof import("@/app/api/mcp/route");
+    turnAdvance: typeof import("@/app/api/daemon/turn-advance/route");
   };
 
   let companyUuid: string;
@@ -128,6 +129,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       wProgress: await import("@/app/api/swarm-worker/progress/route"),
       wDeliver: await import("@/app/api/swarm-worker/deliver/route"),
       mcp: await import("@/app/api/mcp/route"),
+      turnAdvance: await import("@/app/api/daemon/turn-advance/route"),
     };
   }, 60_000);
 
@@ -719,6 +721,52 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(await db.notification.count({ where: { companyUuid, action: "swarm_run_completed", recipientType: "agent" } })).toBe(1);
       expect(await db.notification.count({ where: { companyUuid, action: "swarm_run_completed", recipientType: "user" } })).toBe(1);
       expect(controls.some((c) => c.command === "deliver_turn")).toBe(true);
+    });
+
+    it("completion while worker turns still run reports them as unreported; their later usage reaches the drawer and modal", async () => {
+      const run = await startRun();
+      const [a1, b1] = [await attemptOf(run.uuid, 1), await attemptOf(run.uuid, 2)];
+      const advance = async (attempt: { sessionId: string; daemonSessionUuid: string | null }, body: Record<string, unknown>) => {
+        const turn = await db.daemonSessionTurn.findFirstOrThrow({ where: { sessionUuid: attempt.daemonSessionUuid! } });
+        return json(await routes.turnAdvance.POST(req("/api/daemon/turn-advance", {
+          method: "POST", bearer: apiKey, body: { connectionUuid, sessionId: attempt.sessionId, turnUuid: turn.uuid, ...body },
+        }), params("")));
+      };
+      for (const attempt of [a1, b1]) {
+        await ack(attempt.uuid);
+        expect((await advance(attempt, { status: "running" })).status).toBe(200);
+      }
+      // The live order: the last delivery is accepted and the completion fires while both
+      // worker turns are still running (their usage arrives with the terminal advance).
+      for (const [i, a] of [[1, a1], [2, b1]] as const) {
+        await svc.deliver({ companyUuid, actorUuid: agentUuid, swarmWorker: { runUuid: run.uuid, workerUuid: a.workerUuid, attempt: 1, workerIndex: i } },
+          { outcome: "succeeded", summary: "ok", dedupeKey: `u${i}` });
+      }
+      const wake = await db.notification.findFirstOrThrow({ where: { companyUuid, action: "swarm_run_completed", recipientType: "agent" } });
+      expect(wake.message).toContain("Known usage 0 tokens across 0 turns, 2 turns not reported.");
+      const atCompletion = await svc.getRun({ ...user }, run.uuid);
+      expect(atCompletion.status).toBe("aggregating");
+      expect(atCompletion.usage).toEqual({ knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 2 });
+      expect(atCompletion.workerUsage[a1.workerUuid]).toMatchObject({ reportedTurns: 0, unreportedTurns: 1 });
+
+      // ~4 s later the worker turns end and report usage: each advance re-announces the run.
+      const changes: Array<{ entityType: string; entityUuid: string }> = [];
+      const listener = (event: { entityType: string; entityUuid: string }) => { changes.push(event); };
+      eventBus.on("change", listener);
+      try {
+        const usage = (input: number, output: number) => ({ inputTokens: input, outputTokens: output, cacheReadTokens: 900, cacheCreationTokens: null, model: "m", source: "claude_code" });
+        expect((await advance(a1, { status: "ended", usage: usage(20_000, 1_200) })).status).toBe(200);
+        expect((await advance(b1, { status: "ended", usage: usage(19_500, 1_300) })).status).toBe(200);
+      } finally {
+        eventBus.off("change", listener);
+      }
+      expect(changes.filter((c) => c.entityType === "swarm_run" && c.entityUuid === run.uuid)).toHaveLength(2);
+      const later = await svc.getRun({ ...user }, run.uuid);
+      expect(later.usage).toEqual({ knownInputTokens: 39_500, knownOutputTokens: 2_500, knownTotalTokens: 42_000, reportedTurns: 2, unreportedTurns: 0 });
+      expect(later.workerUsage[a1.workerUuid]).toMatchObject({ knownTotalTokens: 21_200, reportedTurns: 1, unreportedTurns: 0 });
+      expect(later.workerUsage[b1.workerUuid]).toMatchObject({ knownTotalTokens: 20_800, reportedTurns: 1, unreportedTurns: 0 });
+      const drawer = (await svc.listRunsForIdea({ ...user }, ideaUuid)).find((r) => r.uuid === run.uuid)!;
+      expect(drawer.usage).toEqual(later.usage);
     });
 
     it("runSwarmSweepTick skips while this process is sweeping and uses the injected lock", async () => {
