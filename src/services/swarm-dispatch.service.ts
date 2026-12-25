@@ -71,6 +71,11 @@ export const RECEIPT_GRACE_MS = 60_000;
 export const CONNECTION_GRACE_MS = 120_000;
 /** A running attempt whose heartbeat (else ack) is older than this has stalled. */
 export const HEARTBEAT_GRACE_MS = 90_000;
+/**
+ * Slack on top of the longest worker timeout before a connection whose queue made no
+ * progress at all is judged wedged (`queue_stalled`).
+ */
+export const QUEUE_STALL_GRACE_MS = 5 * 60_000;
 /** Completion events still undelivered after this are re-driven. */
 export const COMPLETION_REDRIVE_AFTER_MS = 5_000;
 export const SWARM_SWEEP_INTERVAL_MS = 15_000;
@@ -85,7 +90,11 @@ const BUDGET_LEVELS = ["harness_native", "probe", "advisory"] as const;
 const ISOLATION_LEVELS = ["full", "best_effort"] as const;
 /** Exit reasons that end the worker instead of retrying it (a retry would hit the same wall). */
 // Deterministic start failures: a retry would fail the same way.
-const NON_RETRYABLE_EXIT_REASONS = new Set(["budget_exceeded", "not_a_git_repo", "worktree_conflict", "base_sha_unavailable"]);
+// `worktree_dirty` / `start_head_diverged`: the reused worktree has uncommitted changes or a
+// HEAD that no longer descends from baseSha; every retry would find the same tree.
+export const NON_RETRYABLE_EXIT_REASONS = new Set([
+  "budget_exceeded", "not_a_git_repo", "worktree_conflict", "base_sha_unavailable", "worktree_dirty", "start_head_diverged",
+]);
 
 type RunRow = Awaited<ReturnType<typeof prisma.swarmRun.findFirstOrThrow>>;
 type WorkerRow = Awaited<ReturnType<typeof prisma.swarmWorker.findFirstOrThrow>>;
@@ -195,7 +204,9 @@ export interface DispatchResult {
 async function budgetExceeded(run: RunRow): Promise<{ exceeded: boolean; known: number }> {
   if (run.budgetTokens === null) return { exceeded: false, known: 0 };
   const usage = await computeUsage(run.companyUuid, run);
-  return { exceeded: usage.knownTotalTokens > run.budgetTokens, known: usage.knownTotalTokens };
+  // The same count as the daemon's per-worker probe: input + output + cache creation.
+  // Cache reads are billed (shown in knownTotalTokens) but never count against the budget.
+  return { exceeded: usage.budgetCountedTokens > run.budgetTokens, known: usage.budgetCountedTokens };
 }
 
 /**
@@ -210,7 +221,7 @@ async function stopForBudget(run: RunRow, known: number): Promise<void> {
       type: "budget_warning",
       dedupeKey: `budget:${run.uuid}`,
       actor: SYSTEM_ACTOR,
-      payload: { knownTotalTokens: known, budgetTokens: run.budgetTokens },
+      payload: { budgetCountedTokens: known, budgetTokens: run.budgetTokens },
     });
     return !duplicate;
   });
@@ -908,16 +919,29 @@ export const SWEEP_BATCH_LIMIT = 500;
 type Verdict = { attemptStatus: "lost" | "timed_out"; reason: string; eventType: string };
 
 /**
+ * Queue progress of one daemon connection: the newest ack / heartbeat / confirmed exit of
+ * ANY swarm attempt on it, and the longest `workerTimeoutSec` among its active attempts.
+ */
+export interface ConnectionQueueProgress {
+  lastProgressAt: Date | null;
+  maxWorkerTimeoutSec: number;
+}
+
+/**
  * Design §3.2 rules 1–2. Reachability is used only for undelivered / queued attempts. A
- * `received` attempt on a reachable connection is a queue position, but only for
- * `dispatchWaitSec` (the run's patience for a daemon): past that without an ack the daemon's
- * queue is wedged and the attempt is lost `queue_stalled` (and retried).
+ * `received` attempt on a reachable connection never times out because of its queue
+ * position (spec "Queued attempt waits behind a long worker"): while anything on that
+ * connection acks, heartbeats or exits, the queue is moving. Only a connection whose queue
+ * made NO progress — measured from the newer of this attempt's receipt and the connection's
+ * last progress — for longer than its longest active worker timeout plus grace is wedged,
+ * and the attempt is lost `queue_stalled` (and retried). No healthy worker can outlast that
+ * window without heartbeating, so a legitimately queued attempt is never penalised.
  */
 export function classifyAttempt(
   attempt: Pick<AttemptRow, "status" | "createdAt" | "receivedAt" | "ackAt" | "lastHeartbeatAt" | "deadlineAt">,
   connection: { lastSeenAt: Date } | null,
   now: Date,
-  run?: { dispatchWaitSec: number },
+  queue?: ConnectionQueueProgress,
 ): Verdict | null {
   const t = now.getTime();
   if (attempt.status === "dispatched" || attempt.status === "received") {
@@ -927,8 +951,11 @@ export function classifyAttempt(
     if (attempt.status === "dispatched" && !attempt.receivedAt && t - attempt.createdAt.getTime() > RECEIPT_GRACE_MS) {
       return { attemptStatus: "lost", reason: "not_received", eventType: "attempt_lost" };
     }
-    if (attempt.status === "received" && run && attempt.receivedAt && t - attempt.receivedAt.getTime() > run.dispatchWaitSec * 1000) {
-      return { attemptStatus: "lost", reason: "queue_stalled", eventType: "attempt_lost" };
+    if (attempt.status === "received" && queue && attempt.receivedAt) {
+      const since = Math.max(attempt.receivedAt.getTime(), queue.lastProgressAt?.getTime() ?? 0);
+      if (t - since > queue.maxWorkerTimeoutSec * 1000 + QUEUE_STALL_GRACE_MS) {
+        return { attemptStatus: "lost", reason: "queue_stalled", eventType: "attempt_lost" };
+      }
     }
     return null;
   }
@@ -942,6 +969,26 @@ export function classifyAttempt(
     }
   }
   return null;
+}
+
+/** The queue progress of a connection (read inside the sweeper's run lock). */
+async function connectionQueueProgress(tx: Tx, connectionUuid: string, fallbackTimeoutSec: number): Promise<ConnectionQueueProgress> {
+  const [progress, active] = await Promise.all([
+    tx.swarmAttempt.aggregate({
+      where: { connectionUuid },
+      _max: { ackAt: true, lastHeartbeatAt: true, exitConfirmedAt: true },
+    }),
+    tx.swarmAttempt.findMany({
+      where: { connectionUuid, status: { in: [...ACTIVE_ATTEMPT_STATUSES] } },
+      select: { run: { select: { workerTimeoutSec: true } } },
+    }),
+  ]);
+  const times = [progress._max.ackAt, progress._max.lastHeartbeatAt, progress._max.exitConfirmedAt]
+    .filter((d): d is Date => d instanceof Date).map((d) => d.getTime());
+  return {
+    lastProgressAt: times.length ? new Date(Math.max(...times)) : null,
+    maxWorkerTimeoutSec: Math.max(fallbackTimeoutSec, ...active.map((a) => a.run.workerTimeoutSec)),
+  };
 }
 
 /** A Date as a `timestamp(3)` SQL literal operand (Prisma stores UTC wall time without zone). */
@@ -963,7 +1010,14 @@ async function actionableAttempts(now: Date, limit: number): Promise<AttemptRow[
     WHERE r."status" = 'running' AND a."status" IN ('dispatched', 'received', 'running') AND (
       (a."status" IN ('dispatched', 'received') AND (c."uuid" IS NULL OR c."lastSeenAt" < ${connectionCutoff}::timestamp))
       OR (a."status" = 'dispatched' AND a."receivedAt" IS NULL AND a."createdAt" < ${receiptCutoff}::timestamp)
-      OR (a."status" = 'received' AND a."receivedAt" + make_interval(secs => r."dispatchWaitSec") < ${at}::timestamp)
+      OR (a."status" = 'received' AND a."receivedAt" IS NOT NULL AND GREATEST(
+            a."receivedAt",
+            (SELECT MAX(GREATEST(p."ackAt", p."lastHeartbeatAt", p."exitConfirmedAt")) FROM "SwarmAttempt" p
+              WHERE p."connectionUuid" = a."connectionUuid")
+          ) + make_interval(secs => (
+            SELECT MAX(qr."workerTimeoutSec") FROM "SwarmAttempt" q JOIN "SwarmRun" qr ON qr."uuid" = q."runUuid"
+              WHERE q."connectionUuid" = a."connectionUuid" AND q."status" IN ('dispatched', 'received', 'running')
+          )::double precision + ${QUEUE_STALL_GRACE_MS / 1000}::double precision) < ${at}::timestamp)
       OR (a."status" = 'running' AND a."deadlineAt" < ${at}::timestamp)
       OR (a."status" = 'running' AND COALESCE(a."lastHeartbeatAt", a."ackAt") < ${heartbeatCutoff}::timestamp)
     )
@@ -985,7 +1039,10 @@ async function sweepAttempts(now: Date, result: SweepResult): Promise<void> {
         const connection = attempt.connectionUuid
           ? await tx.daemonConnection.findFirst({ where: { uuid: attempt.connectionUuid }, select: { lastSeenAt: true } })
           : null;
-        const fresh = classifyAttempt(attempt, connection, now, run);
+        const queue = attempt.status === "received" && attempt.connectionUuid
+          ? await connectionQueueProgress(tx, attempt.connectionUuid, run.workerTimeoutSec)
+          : undefined;
+        const fresh = classifyAttempt(attempt, connection, now, queue);
         if (!fresh || attempt.status !== snapshot.status) return { run, outcome: "noop" as const, completed: false, verdict: null };
         return { run, verdict: fresh, ...await retryOrFailInTx(tx, run, attempt, { ...fresh, actor: SYSTEM_ACTOR }) };
       });

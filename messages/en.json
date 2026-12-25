@@ -2940,7 +2940,9 @@
         "request_expired": "the request was not launched within 24 hours",
         "plan_expired": "the plan was not confirmed within 7 days",
         "queue_stalled": "the daemon received it but never started it",
-        "aggregation_timeout": "the main agent did not finalize within 24 hours"
+        "aggregation_timeout": "the main agent did not finalize within 24 hours",
+        "worktree_dirty": "the worktree has uncommitted changes",
+        "start_head_diverged": "the worktree HEAD no longer descends from the base commit"
       },
       "worktree": {
         "active": "active",

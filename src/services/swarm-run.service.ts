@@ -23,10 +23,10 @@ import logger from "@/lib/logger";
 import type { AuthContext } from "@/types/auth";
 import {
   ProjectAccessDeniedError,
-  ProjectNotFoundError,
   canActorAccessProject,
   requireEntityAccess,
   requireProjectAccess,
+  resolveEntityProjectUuid,
 } from "@/services/project-access.service";
 import { STALE_THRESHOLD_MS } from "@/services/daemon-connection.service";
 import * as notificationService from "@/services/notification.service";
@@ -1217,7 +1217,7 @@ export async function expirePendingPlans(options: { now?: Date; limit?: number }
  * Who may edit or cancel a run: its main agent, or a user with editor access on the run's
  * project AND its target entity (the same gate as start / confirm). A target deleted since
  * the run started cannot be resolved; the project editor check alone then decides, so the
- * run can still be stopped.
+ * run can still be stopped. A target the user merely cannot see is NOT treated as deleted.
  */
 async function assertRunOperator(auth: AuthContext, run: RunRow): Promise<void> {
   if (auth.type === "agent") {
@@ -1226,12 +1226,10 @@ async function assertRunOperator(auth: AuthContext, run: RunRow): Promise<void> 
     throw new SwarmError("forbidden", "Unsupported actor");
   }
   await requireProjectAccess(auth, run.projectUuid, "editor");
-  if (auth.type === "user") {
-    try {
-      await requireEntityAccess(auth, run.targetType as SwarmTargetType, run.targetUuid, "editor");
-    } catch (error) {
-      if (!(error instanceof ProjectNotFoundError)) throw error;
-    }
+  // Only a target that no longer exists skips the entity check; a target the user cannot
+  // see (access level none) is refused like any other missing editor role.
+  if (auth.type === "user" && await resolveEntityProjectUuid(auth.companyUuid, run.targetType as SwarmTargetType, run.targetUuid)) {
+    await requireEntityAccess(auth, run.targetType as SwarmTargetType, run.targetUuid, "editor");
   }
 }
 
@@ -1726,6 +1724,11 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
   const actor = actorFromAuth(auth);
   const result = await runTx(async (tx) => {
     const run = await lockRun(tx, auth.companyUuid, runUuid);
+    if (await tx.swarmRunEvent.findUnique({ where: { dedupeKey: autoFinalizeDedupeKey(runUuid) } })) {
+      throw new SwarmError("invalid_transition",
+        "The run was already finalized automatically (partially_failed) after 24 hours in aggregating; " +
+        "your summary and merged list were not recorded");
+    }
     if (run.status === input.status && (await tx.swarmRunEvent.findUnique({ where: { dedupeKey: `finalize:${runUuid}` } }))) {
       return { run, changed: false };
     }
@@ -1806,6 +1809,7 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
 // ===== Aggregation TTL (sweeper) =====
 
 const AUTO_FINALIZE_REASON = "aggregation_timeout";
+export const autoFinalizeDedupeKey = (runUuid: string): string => `auto-finalize:${runUuid}`;
 const AUTO_SUMMARY_CHARS = 2000;
 
 /** The system summary of an auto-finalized run: one item per accepted delivery, labelled as unreviewed. */
@@ -1818,7 +1822,7 @@ function autoSummary(
       `(${delivery.outcome}): ${delivery.summary.slice(0, AUTO_SUMMARY_CHARS)}`,
     deliveryUuid: delivery.uuid,
     attempt: delivery.attempt,
-    ...(delivery.commitSha ? { sha: delivery.commitSha } : {}),
+    ...(delivery.verifiedSha ? { sha: delivery.verifiedSha } : {}),
   }));
 }
 
@@ -1903,7 +1907,9 @@ export async function autoFinalizeStaleRuns(options: { now?: Date; limit?: numbe
         });
         await appendEvent(tx, run, {
           type: "finalized",
-          dedupeKey: `finalize:${run.uuid}`,
+          // Distinct from the main agent's `finalize:<run>`: a late agent finalize must never
+          // replay against the system's and be reported as its own success.
+          dedupeKey: autoFinalizeDedupeKey(run.uuid),
           actor: SYSTEM_ACTOR,
           payload: {
             status: "partially_failed", auto: true, reason: AUTO_FINALIZE_REASON, conclusions: summary.length,
@@ -1927,7 +1933,7 @@ export async function autoFinalizeStaleRuns(options: { now?: Date; limit?: numbe
 
 const emptyUsage = (): SwarmUsageDTO => ({
   knownInputTokens: 0, knownOutputTokens: 0, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
-  knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0,
+  knownTotalTokens: 0, budgetCountedTokens: 0, reportedTurns: 0, unreportedTurns: 0,
 });
 
 /**
@@ -2033,8 +2039,8 @@ export async function computeUsageForRuns(
       usage.knownOutputTokens += values!.output ?? 0;
       usage.knownCacheReadTokens += values!.cacheRead ?? 0;
       usage.knownCacheCreationTokens += values!.cacheCreation ?? 0;
-      usage.knownTotalTokens =
-        usage.knownInputTokens + usage.knownOutputTokens + usage.knownCacheReadTokens + usage.knownCacheCreationTokens;
+      usage.budgetCountedTokens = usage.knownInputTokens + usage.knownOutputTokens + usage.knownCacheCreationTokens;
+      usage.knownTotalTokens = usage.budgetCountedTokens + usage.knownCacheReadTokens;
     }
   }
   return out;

@@ -361,8 +361,13 @@ export interface SwarmUsageDTO {
   knownCacheReadTokens: number;
   /** Prompt-cache writes. */
   knownCacheCreationTokens: number;
-  /** input + output + cache read + cache creation. */
+  /** input + output + cache read + cache creation (cost display). */
   knownTotalTokens: number;
+  /**
+   * input + output + cache creation — what the run budget counts, matching the daemon's
+   * per-worker probe. Cache reads are excluded from every budget comparison.
+   */
+  budgetCountedTokens: number;
   reportedTurns: number;
   unreportedTurns: number;
 }

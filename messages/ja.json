@@ -2940,7 +2940,9 @@
         "request_expired": "24 時間以内に起動されませんでした",
         "plan_expired": "計画が 7 日以内に確認されませんでした",
         "queue_stalled": "デーモンが受信しましたが開始されませんでした",
-        "aggregation_timeout": "メインエージェントが 24 時間以内に完了処理をしませんでした"
+        "aggregation_timeout": "メインエージェントが 24 時間以内に完了処理をしませんでした",
+        "worktree_dirty": "ワークツリーに未コミットの変更があります",
+        "start_head_diverged": "ワークツリーの HEAD がベースコミットから派生していません"
       },
       "worktree": {
         "active": "使用中",

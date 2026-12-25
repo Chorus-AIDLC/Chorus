@@ -2940,7 +2940,9 @@
         "request_expired": "24시간 안에 시작되지 않음",
         "plan_expired": "계획이 7일 이내에 확인되지 않음",
         "queue_stalled": "데몬이 받았지만 시작하지 않음",
-        "aggregation_timeout": "메인 에이전트가 24시간 이내에 마무리하지 않음"
+        "aggregation_timeout": "메인 에이전트가 24시간 이내에 마무리하지 않음",
+        "worktree_dirty": "워크트리에 커밋되지 않은 변경 사항이 있음",
+        "start_head_diverged": "워크트리 HEAD가 더 이상 기준 커밋에서 파생되지 않음"
       },
       "worktree": {
         "active": "사용 중",

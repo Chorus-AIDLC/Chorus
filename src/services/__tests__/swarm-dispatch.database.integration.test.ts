@@ -515,6 +515,16 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: a1.workerUuid } })).toMatchObject({ status: "failed", failureReason: "not_a_git_repo" });
     });
 
+    it("worktree_dirty and start_head_diverged fail the worker without burning its attempts", async () => {
+      for (const reason of ["worktree_dirty", "start_head_diverged"]) {
+        const run = await startRun(WRITABLE);
+        const a1 = await attemptOf(run.uuid, 1);
+        expect((await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: reason, pidGone: true })).outcome).toBe("failed");
+        expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: a1.workerUuid } })).toMatchObject({ status: "failed", failureReason: reason, currentAttempt: 1 });
+        expect(await db.swarmAttempt.count({ where: { workerUuid: a1.workerUuid } })).toBe(1);
+      }
+    });
+
     it("worktree report: removed only after merged; retained writes worktree_retained once; main agent only", async () => {
       const run = await startRun(WRITABLE);
       const [w1, w2] = run.workers;
@@ -549,8 +559,9 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await dsp.receivedAttempt(agent(), a1.uuid, { connectionUuid });
       await dsp.receivedAttempt(agent(), b1.uuid, { connectionUuid });
       await ack(a1.uuid); // maxConcurrency 1: W1 runs, W2 waits received
-      // Within the run's dispatchWaitSec (1800 s) a queued attempt is a healthy queue position.
-      for (const minutes of [5, 11, 29]) {
+      // Spec "Queued attempt waits behind a long worker": W1 keeps heartbeating far beyond the
+      // run's dispatchWaitSec (30 min) and its own timeout; W2 stays queued, never timed out.
+      for (const minutes of [5, 11, 30, 45]) {
         const now = new Date(Date.now() + minutes * MIN);
         await touch(now);
         await db.swarmAttempt.update({ where: { uuid: a1.uuid }, data: { lastHeartbeatAt: now, deadlineAt: new Date(now.getTime() + MIN) } });
@@ -753,7 +764,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(atCompletion.status).toBe("aggregating");
       expect(atCompletion.usage).toEqual({
         knownInputTokens: 0, knownOutputTokens: 0, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
-        knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 2,
+        knownTotalTokens: 0, budgetCountedTokens: 0, reportedTurns: 0, unreportedTurns: 2,
       });
       expect(atCompletion.workerUsage[a1.workerUuid]).toMatchObject({ reportedTurns: 0, unreportedTurns: 1 });
 
@@ -773,7 +784,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       // Known totals include the prompt-cache tokens, which are also reported apart.
       expect(later.usage).toEqual({
         knownInputTokens: 39_500, knownOutputTokens: 2_500, knownCacheReadTokens: 1_800, knownCacheCreationTokens: 0,
-        knownTotalTokens: 43_800, reportedTurns: 2, unreportedTurns: 0,
+        knownTotalTokens: 43_800, budgetCountedTokens: 42_000, reportedTurns: 2, unreportedTurns: 0,
       });
       expect(later.workerUsage[a1.workerUuid]).toMatchObject({ knownTotalTokens: 22_100, knownCacheReadTokens: 900, reportedTurns: 1, unreportedTurns: 0 });
       expect(later.workerUsage[b1.workerUuid]).toMatchObject({ knownTotalTokens: 21_700, knownCacheReadTokens: 900, reportedTurns: 1, unreportedTurns: 0 });
@@ -803,28 +814,73 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
   // ===== Review fixes (swarm run 4eb5cf33) =====
 
   describe("review fixes: queue stall, token at rest, sweeper scaling", () => {
-    it("a received attempt that waits longer than dispatchWaitSec on a reachable connection is lost queue_stalled and retried", async () => {
-      const run = await startRun({ ...PLAN, dispatchWaitSec: 600, workerTimeoutSec: 3600 });
+    it("a received attempt on a wedged connection (nothing acks, heartbeats or exits) is eventually lost queue_stalled", async () => {
+      const run = await startRun();
       const [a1, b1] = [await attemptOf(run.uuid, 1), await attemptOf(run.uuid, 2)];
       await dsp.receivedAttempt(agent(), a1.uuid, { connectionUuid });
       await dsp.receivedAttempt(agent(), b1.uuid, { connectionUuid });
+      const received = (await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: b1.uuid } })).receivedAt!.getTime();
+      // The connection stays reachable, but its queue never starts anything.
+      const window = PLAN.workerTimeoutSec * 1000 + dsp.QUEUE_STALL_GRACE_MS;
+      let now = new Date(received + window - 5_000);
+      await touch(now);
+      // ~15 min with no progress at all, still inside the no-progress window: not lost.
+      expect(await dsp.sweepSwarm({ now })).toMatchObject({ lost: 0, timedOut: 0 });
+      now = new Date(received + window + 5_000);
+      await touch(now);
+      expect(await dsp.sweepSwarm({ now })).toMatchObject({ lost: 2, timedOut: 0 });
+      for (const a of [a1, b1]) {
+        expect(await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: a.uuid } })).toMatchObject({ status: "lost", failureReason: "queue_stalled" });
+        expect(await tokenOf(a)).toBeNull();
+      }
+      expect((await attemptOf(run.uuid, 1)).attempt).toBe(2);
+    });
+
+    it("queue_stalled counts from the connection's last progress, never from the attempt's queue position", async () => {
+      const t0 = new Date("2026-01-01T00:00:00Z");
+      const at = (ms: number) => new Date(t0.getTime() + ms);
+      const received = { status: "received", createdAt: t0, receivedAt: t0, ackAt: null, lastHeartbeatAt: null, deadlineAt: null };
+      const window = 600_000 + dsp.QUEUE_STALL_GRACE_MS;
+      const seen = (now: Date) => ({ lastSeenAt: now });
+      // Another attempt on the connection heartbeated 1 min ago: the queue is moving.
+      let now = at(10 * window);
+      expect(dsp.classifyAttempt(received, seen(now), now, { lastProgressAt: at(10 * window - 60_000), maxWorkerTimeoutSec: 600 })).toBeNull();
+      // No progress since receipt for longer than the longest active timeout + grace: wedged.
+      now = at(window + 1);
+      expect(dsp.classifyAttempt(received, seen(now), now, { lastProgressAt: null, maxWorkerTimeoutSec: 600 })?.reason).toBe("queue_stalled");
+      // A longer-running active worker on the same connection widens the window.
+      expect(dsp.classifyAttempt(received, seen(now), now, { lastProgressAt: null, maxWorkerTimeoutSec: 3600 })).toBeNull();
+      // Without queue context (callers that only judge reachability) a queued attempt is never lost.
+      expect(dsp.classifyAttempt(received, seen(now), now)).toBeNull();
+    });
+
+    it("cache reads never count against the run budget (the daemon probe excludes them too)", async () => {
+      const run = await startRun({ ...PLAN, budgetTokens: 1_000 });
+      const a1 = await attemptOf(run.uuid, 1);
+      const b1 = await attemptOf(run.uuid, 2);
       await ack(a1.uuid);
-      // Received 9 minutes ago: still a healthy queue position (dispatchWaitSec 600).
-      await db.swarmAttempt.update({ where: { uuid: b1.uuid }, data: { receivedAt: new Date(Date.now() - 9 * MIN) } });
-      expect(await dsp.sweepSwarm()).toMatchObject({ lost: 0, timedOut: 0 });
-      // Received 11 minutes ago and never acked on a connection that is still alive: stalled.
-      await db.swarmAttempt.update({ where: { uuid: b1.uuid }, data: { receivedAt: new Date(Date.now() - 11 * MIN) } });
-      expect(await dsp.sweepSwarm()).toMatchObject({ lost: 1, timedOut: 0, dispatched: 1 });
-      expect(await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: b1.uuid } })).toMatchObject({ status: "lost", failureReason: "queue_stalled" });
-      expect(await tokenOf(b1)).toBeNull();
-      // The running attempt (healthy) is untouched; the stalled worker is retried.
-      expect(await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: a1.uuid } })).toMatchObject({ status: "running" });
-      expect((await attemptOf(run.uuid, 2)).attempt).toBe(2);
-      const verdict = dsp.classifyAttempt(
-        { status: "received", createdAt: new Date(0), receivedAt: new Date(0), ackAt: null, lastHeartbeatAt: null, deadlineAt: null },
-        { lastSeenAt: new Date(601_000) }, new Date(601_000), { dispatchWaitSec: 600 },
-      );
-      expect(verdict).toMatchObject({ attemptStatus: "lost", reason: "queue_stalled" });
+      await db.daemonSessionTurn.updateMany({
+        where: { sessionUuid: a1.daemonSessionUuid! },
+        data: { status: "ended", usage: { inputTokens: 300, outputTokens: 100, cacheReadTokens: 50_000, cacheCreationTokens: 200, source: "claude_code" } },
+      });
+      await db.$transaction(async (tx) => {
+        const locked = await svc.lockRun(tx, companyUuid, run.uuid);
+        const w2 = await tx.swarmWorker.findFirstOrThrow({ where: { uuid: b1.workerUuid } });
+        await svc.transitionWorker(tx, locked, w2, "retrying", { actor: svc.SYSTEM_ACTOR, reason: "test" });
+      });
+      await dsp.sweepSwarm();
+      expect((await events(run.uuid)).filter((e) => e.type === "budget_warning")).toHaveLength(0);
+      expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: b1.workerUuid } })).not.toMatchObject({ failureReason: "budget_exhausted" });
+      const detail = await svc.getRun({ ...user }, run.uuid);
+      expect(detail.usage).toMatchObject({ knownTotalTokens: 50_600, budgetCountedTokens: 600, knownCacheReadTokens: 50_000 });
+      // Counted tokens past the budget do stop it.
+      await db.daemonSessionTurn.updateMany({
+        where: { sessionUuid: a1.daemonSessionUuid! },
+        data: { usage: { inputTokens: 900, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 200, source: "claude_code" } },
+      });
+      await dsp.sweepSwarm();
+      expect((await events(run.uuid)).find((e) => e.type === "budget_warning")).toMatchObject({ payload: { budgetCountedTokens: 1_200, budgetTokens: 1_000 } });
+      expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: b1.workerUuid } })).toMatchObject({ status: "failed", failureReason: "budget_exhausted" });
     });
 
     it("never shows the chw_ token in a session / turn view; scrubs it on cancel, lost and timeout, keeps it for the daemon", async () => {

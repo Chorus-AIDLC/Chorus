@@ -399,7 +399,9 @@ function OverviewTab({ run, now, terminal, onCancelRun, onCancelWorker, onOpenWo
   onReviewPlan: () => void;
 }) {
   const t = useTranslations("swarm");
-  const budgetPct = run.budgetTokens ? Math.min(100, Math.round((run.usage.knownTotalTokens / run.budgetTokens) * 100)) : null;
+  // The budget counts what the daemon probe counts (input + output + cache creation), never cache reads.
+  const budgetUsed = run.usage.budgetCountedTokens ?? run.usage.knownTotalTokens;
+  const budgetPct = run.budgetTokens ? Math.min(100, Math.round((budgetUsed / run.budgetTokens) * 100)) : null;
   const deliveryOf = (worker: SwarmWorkerDTO) => run.deliveries.find((d) => d.uuid === worker.acceptedDeliveryUuid) ?? null;
   const retained = run.workers.filter((w) => w.worktreeState === "retained");
 
@@ -434,7 +436,7 @@ function OverviewTab({ run, now, terminal, onCancelRun, onCancelWorker, onOpenWo
           <span className="font-medium text-foreground">{t("modal.budget")}</span>
           <span className="text-muted-foreground tabular-nums">
             {run.budgetTokens
-              ? t("modal.budgetProgress", { used: run.usage.knownTotalTokens.toLocaleString(), budget: run.budgetTokens.toLocaleString() })
+              ? t("modal.budgetProgress", { used: budgetUsed.toLocaleString(), budget: run.budgetTokens.toLocaleString() })
               : t("modal.noRunBudget")}
           </span>
         </div>

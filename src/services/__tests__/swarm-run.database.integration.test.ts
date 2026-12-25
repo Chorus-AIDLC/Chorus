@@ -784,23 +784,23 @@ describe("swarm-run.service on a real database", () => {
       await turn(s2.uuid, 4, "merged"); // coalesced away: never runs, never reports
       expect((await svc.getRun(freshUser(), onTask.uuid)).usage).toEqual({
         knownInputTokens: 105, knownOutputTokens: 17, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
-        knownTotalTokens: 122, reportedTurns: 3, unreportedTurns: 3,
+        knownTotalTokens: 122, budgetCountedTokens: 122, reportedTurns: 3, unreportedTurns: 3,
       });
       // Per-worker rollup (modal rows) and the drawer list carry the same figures.
       const detail = await svc.getRun(freshUser(), onTask.uuid);
       expect(detail.workerUsage[onTask.workers[0].uuid]).toEqual({
         knownInputTokens: 105, knownOutputTokens: 10, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
-        knownTotalTokens: 115, reportedTurns: 2, unreportedTurns: 1,
+        knownTotalTokens: 115, budgetCountedTokens: 115, reportedTurns: 2, unreportedTurns: 1,
       });
       expect(detail.workerUsage[onTask.workers[1].uuid]).toEqual({
         knownInputTokens: 0, knownOutputTokens: 7, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
-        knownTotalTokens: 7, reportedTurns: 1, unreportedTurns: 2,
+        knownTotalTokens: 7, budgetCountedTokens: 7, reportedTurns: 1, unreportedTurns: 2,
       });
       const listed = (await svc.listRunsForIdea(freshUser(), ideaUuid)).find((r) => r.uuid === onTask.uuid)!;
       expect(listed.usage).toEqual(detail.usage);
       expect(listed.targetTitle).toEqual(expect.any(String));
       expect((await svc.listRunsForIdea(freshUser(), ideaUuid)).every((r) => typeof r.targetTitle === "string")).toBe(true);
-      expect(svc.buildCompletionMessage({ succeeded: 1 }, { knownInputTokens: 0, knownOutputTokens: 0, knownCacheReadTokens: 0, knownCacheCreationTokens: 0, knownTotalTokens: 5, reportedTurns: 3, unreportedTurns: 2 }))
+      expect(svc.buildCompletionMessage({ succeeded: 1 }, { knownInputTokens: 0, knownOutputTokens: 0, knownCacheReadTokens: 0, knownCacheCreationTokens: 0, knownTotalTokens: 5, budgetCountedTokens: 5, reportedTurns: 3, unreportedTurns: 2 }))
         .toContain("5 tokens across 3 turns, 2 turns not reported");
       const lonely = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
       await db.$transaction(async (t) => {
@@ -1114,8 +1114,14 @@ describe("swarm-run.service on a real database", () => {
       expect((await svc.getRun(freshUser(), young.uuid)).status).toBe("aggregating");
       expect(await svc.autoFinalizeStaleRuns({ now })).toBe(0);
       expect(await db.notification.count({ where: { companyUuid, action: "swarm_run_auto_finalized" } })).toBe(1);
-      // The main agent can no longer finalize differently; the same status is a no-op.
-      await expect(svc.finalizeRun(freshAgent(), stale.uuid, { status: "completed", summary: [] })).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+      // A late finalize by the main agent fails visibly — even with the same status — instead of
+      // replaying against the system finalize and silently dropping its summary.
+      for (const status of ["completed", "partially_failed"] as const) {
+        await expect(svc.finalizeRun(freshAgent(), stale.uuid, { status, summary: [{ text: "late", deliveryUuid: accepted[0].uuid, attempt: 1 }] }))
+          .rejects.toMatchObject({ swarmCode: "invalid_transition", message: expect.stringMatching(/finalized automatically/) });
+      }
+      expect((await svc.getRun(freshUser(), stale.uuid)).summary).toEqual(done.summary);
+      expect((await events(stale.uuid)).filter((e) => e.type === "finalized").map((e) => e.dedupeKey)).toEqual([svc.autoFinalizeDedupeKey(stale.uuid)]);
     });
 
     it("cancels a plan left pending_confirmation for 7 days with plan_expired", async () => {
@@ -1149,6 +1155,12 @@ describe("swarm-run.service on a real database", () => {
       await expect(svc.updatePlan(freshUser(), pending.uuid, PLAN)).rejects.toMatchObject({ status: 403 });
       // An editor of the target may; a target deleted since start still lets the project editor stop the run.
       await db.projectMember.updateMany({ where: { projectUuid, userUuid }, data: { role: "editor" } });
+      // A target moved to a project Ada cannot see is NOT "deleted": the entity gate still refuses.
+      const hidden = (await db.project.create({ data: { companyUuid, name: "Hidden", visibility: "private", createdByUuid: admin } })).uuid;
+      await db.projectMember.create({ data: { companyUuid, projectUuid: hidden, userUuid: admin, role: "admin" } });
+      await db.task.update({ where: { uuid: taskUuid }, data: { projectUuid: hidden } });
+      await expect(svc.cancelRun(freshUser(), running.uuid)).rejects.toMatchObject({ status: 404 });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: running.uuid } })).status).toBe("running");
       await db.task.delete({ where: { uuid: taskUuid } });
       expect((await svc.cancelRun(freshUser(), running.uuid)).status).toBe("cancelled");
     });

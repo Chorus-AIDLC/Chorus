@@ -2940,7 +2940,9 @@
         "request_expired": "请求未在 24 小时内启动",
         "plan_expired": "计划在 7 天内未被确认",
         "queue_stalled": "守护进程已接收但从未启动",
-        "aggregation_timeout": "主 Agent 未在 24 小时内完成汇总"
+        "aggregation_timeout": "主 Agent 未在 24 小时内完成汇总",
+        "worktree_dirty": "工作树中有未提交的更改",
+        "start_head_diverged": "工作树 HEAD 已不再基于基准提交"
       },
       "worktree": {
         "active": "使用中",
