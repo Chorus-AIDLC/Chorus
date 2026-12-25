@@ -581,7 +581,9 @@ export function buildDaemon(creds, deps = {}) {
         // label a codex daemon as `codex` (not the hardcoded `claude_code`).
         clientType: backendClientType(agentType),
         // `swarmWorker` only for the backends that run swarm attempts (claude_code, codex).
-        capabilities: swarmEnabled ? swarmCapabilities(agentType) : [],
+        // A `chorus`-mode daemon adds `swarmReadonlyOnly` (see swarm-worker.mjs): its workers
+        // cannot edit or commit, so it is never handed a writable attempt.
+        capabilities: swarmEnabled ? swarmCapabilities(agentType, permissionMode) : [],
         // The working directory THIS connection serves (T3). `undefined` ⇒ the listener
         // reports its process cwd (single-path / HARD-1). It is just the served path.
         cwd,
@@ -675,7 +677,9 @@ export function buildDaemon(creds, deps = {}) {
             rest: connections[0].swarmRest, logger,
             // A writable leftover is ours to kill only while its worktree lock names it.
             confirmOwner: (entry) => !entry.worktree || lockNames(entry.worktree, entry.attemptUuid, entry.pid),
-            verifyDelivery: (entry, verify) => verifyAfterExit(connections[0].swarmRest, entry.attemptUuid, verify, entry.worktree ?? null, { logger }),
+            // Checked against the startHead / branch THIS host recorded for the attempt.
+            verifyDelivery: (entry, verify) => verifyAfterExit(connections[0].swarmRest, entry.attemptUuid, verify, entry.worktree ?? null,
+              { startHead: entry.startHead ?? null, branch: entry.branch ?? null }, { logger, ...deps.swarmVerifyOptions }),
             ...deps.swarmReconcileOptions });
         } catch (err) {
           logger.warn(`[Chorus] swarm restart reconcile failed: ${err}`);

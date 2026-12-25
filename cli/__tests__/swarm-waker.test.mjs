@@ -65,7 +65,8 @@ function harness({ spawner = heldSpawner(), rest: restOver = {}, payload = {}, s
 
 describe("Waker swarm branch — lifecycle", () => {
   it("spawn → ack (levels + cliVersion) → heartbeats → exit(pidGone) → cleanup", async () => {
-    const h = harness();
+    const readProcessIdentity = vi.fn(() => ({ startTime: "linux:4242", bootId: "boot-1" }));
+    const h = harness({ swarm: { readProcessIdentity } });
     const done = h.waker.wakeBatch([h.notification], h.key, {});
     await until(() => h.spawner.children.length === 1);
     const params = h.spawner.wakes[0];
@@ -79,7 +80,10 @@ describe("Waker swarm branch — lifecycle", () => {
     const entry = h.waker.executions.get("swarm_worker:w-1|session:swarm:w-1:1");
     expect(entry.child).toBe(h.spawner.children[0]);
     expect(h.waker.buildExecutionSnapshot()).toEqual([]);
-    expect(h.store.record).toHaveBeenCalledWith(expect.objectContaining({ attemptUuid: "att-1", pid: 1000, connectionUuid: "conn-1", agentUuid: "agent-1" }));
+    // the pid is recorded with its start time + boot id (the restart reconcile's kill proof)
+    expect(h.store.record).toHaveBeenCalledWith(expect.objectContaining({ attemptUuid: "att-1", pid: 1000, connectionUuid: "conn-1", agentUuid: "agent-1",
+      startTime: "linux:4242", bootId: "boot-1" }));
+    expect(readProcessIdentity).toHaveBeenCalledWith(1000);
     await until(() => h.rest.heartbeat.mock.calls.length >= 2);
     expect(h.rest.heartbeat).toHaveBeenCalledWith(params.swarm.env.CHORUS_SWARM_TOKEN);
     expect(h.rest.exit).not.toHaveBeenCalled();
@@ -200,12 +204,44 @@ describe("interrupt control reaches swarm executions", () => {
     expect(h.killer).not.toHaveBeenCalled();
   });
 
-  it("an interrupt for an unknown attempt is ignored (no turn report)", () => {
+  it("an interrupt for an unknown attempt sends no turn report and kills nothing", () => {
     const h = harness();
     const advanceTurn = vi.fn();
     createControlHandler({ waker: h.waker, getConnectionUuid: () => "conn-1", killer: h.killer, logger: silent, advanceTurn })(interrupt);
     expect(advanceTurn).not.toHaveBeenCalled();
     expect(h.killer).not.toHaveBeenCalled();
+  });
+
+  it("an interrupt that beats received / markQueued is recorded: the attempt never spawns and is reported interrupted", async () => {
+    const h = harness();
+    // Nothing is known about the attempt yet (still in the dispatcher's `received` await).
+    expect(h.waker.executions.size).toBe(0);
+    control(h)(interrupt);
+    expect(h.waker.pendingSwarmCancels.size).toBe(1);
+    await h.waker.wakeBatch([h.notification], h.key, {});
+    expect(h.spawner.wake).not.toHaveBeenCalled();
+    expect(h.advanceTurn).not.toHaveBeenCalled(); // no turn admission either
+    expect(h.rest.exit).toHaveBeenCalledExactlyOnceWith("att-1", { exitReason: "interrupted", pidGone: true });
+    expect(h.waker.pendingSwarmCancels.size).toBe(0); // consumed
+  });
+
+  it("a recorded early interrupt is attempt-exact: the next attempt of the same worker still runs", async () => {
+    const h = harness({ spawner: heldSpawner({ autoExit: 0 }), payload: { attempt: 2, attemptUuid: "att-2", sessionId: "swarm:w-1:2" } });
+    control(h)(interrupt); // for swarm:w-1:1
+    control(h)({ ...interrupt, sessionId: "" }); // no anchor: never a worker-wide flag
+    expect(h.waker.pendingSwarmCancels.size).toBe(1);
+    await h.waker.wakeBatch([h.notification], h.key, {});
+    expect(h.spawner.wake).toHaveBeenCalledOnce();
+    expect(h.rest.exit).toHaveBeenCalledWith("att-2", { exitReason: "exited", pidGone: true });
+  });
+
+  it("pending early interrupts expire and are bounded", () => {
+    const h = harness();
+    for (let i = 0; i < 600; i++) h.waker.markSwarmCancelPending("swarm_worker", `w-${i}`, `swarm:w-${i}:1`);
+    expect(h.waker.pendingSwarmCancels.size).toBe(500);
+    for (const k of h.waker.pendingSwarmCancels.keys()) h.waker.pendingSwarmCancels.set(k, Date.now() - 1);
+    h.waker.markSwarmCancelPending("swarm_worker", "w-x", "swarm:w-x:1");
+    expect(h.waker.pendingSwarmCancels.size).toBe(1);
   });
 });
 
@@ -254,10 +290,10 @@ describe("queue: received at enqueue, ack at the real start", () => {
 });
 
 describe("daemon wiring", () => {
-  function capture(agentType) {
+  function capture(agentType, permissionMode) {
     const seen = [];
     const daemon = buildDaemon({ url: "https://c", apiKey: "cho_x", agentUuid: "agent-1" }, {
-      agentType, logger: silent, spawner: { wake: vi.fn(), env: {}, platform: "linux" },
+      agentType, logger: silent, ...(permissionMode ? { permissionMode } : {}), spawner: { wake: vi.fn(), env: {}, platform: "linux" },
       mcpClient: { callTool: vi.fn(), disconnect: vi.fn() }, lineage: { resolve: vi.fn() },
       hooks: { onConnect: vi.fn(), onExecutionChange() {} },
       makeSseListener: (opts) => { seen.push(opts); return { connect: vi.fn(), disconnect: vi.fn() }; },
@@ -267,9 +303,13 @@ describe("daemon wiring", () => {
     return { daemon, opts: seen[0] };
   }
 
-  it("self-reports capabilities=swarmWorker only for claude-code and codex, and wires the router hook", () => {
-    expect(capture("claude-code").opts.capabilities).toEqual(["swarmWorker"]);
-    expect(capture("codex").opts.capabilities).toEqual(["swarmWorker"]);
+  it("self-reports swarmWorker only for claude-code and codex (+ swarmReadonlyOnly unless yolo), and wires the router hook", () => {
+    // chorus mode (the daemon default): readonly attempts only
+    expect(capture("claude-code").opts.capabilities).toEqual(["swarmWorker", "swarmReadonlyOnly"]);
+    expect(capture("codex", "chorus").opts.capabilities).toEqual(["swarmWorker", "swarmReadonlyOnly"]);
+    expect(capture("claude-code", "yolo").opts.capabilities).toEqual(["swarmWorker"]);
+    expect(capture("codex", "yolo").opts.capabilities).toEqual(["swarmWorker"]);
+    expect(capture("agy", "yolo").opts.capabilities).toEqual([]);
     const agy = capture("agy");
     expect(agy.opts.capabilities).toEqual([]);
     expect(agy.daemon.router.dispatchSwarmWorker).toBeNull();

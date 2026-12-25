@@ -9,9 +9,16 @@ TBD - created by archiving change add-swarm-run-single-agent. Update Purpose aft
 
 A daemon connection SHALL declare its capabilities in the connection self-report as a comma-separated `capabilities` query parameter. The server SHALL persist them on the connection. The `swarmWorker` capability SHALL be declared only by daemon versions that implement this change, and only for the Claude Code and Codex backends. The server SHALL dispatch swarm attempts only to an online connection that belongs to the run's executing agent, declares `swarmWorker`, and matches the run's fixed execution host and cwd. When no such connection exists, workers SHALL stay `pending`, the run SHALL show "no capable daemon", and no attempt SHALL be created.
 
+A daemon in the `chorus` permission mode (the default; `--chorus-only` or `CHORUS_CHORUS_ONLY=1`) SHALL declare `swarmReadonlyOnly` next to `swarmWorker`. A daemon in `yolo` mode SHALL declare `swarmWorker` alone. `swarmReadonlyOnly` means the connection runs readonly attempts only. Under the chorus posture a worker has no file-edit or shell tools, so it cannot commit, and the daemon SHALL NOT escalate its permissions for a swarm. The server SHALL NOT dispatch a writable attempt to a connection that declares `swarmReadonlyOnly`; for a writable run, such a connection counts as not capable. If such a daemon receives a writable attempt anyway, it SHALL refuse to start it, with exit reason `writable_requires_yolo`. Normal (non-swarm) wakes SHALL be unaffected in both modes.
+
 #### Scenario: agy connection is not used
 - **WHEN** the main agent's only online connection is an agy backend
 - **THEN** starting a run leaves all workers `pending`, with a "no capable daemon" event
+
+#### Scenario: Chorus-mode daemon gets readonly attempts only
+- **WHEN** the main agent's only capable connection is a daemon started without `--yolo`
+- **THEN** it self-reports `capabilities=swarmWorker,swarmReadonlyOnly`
+- **AND** a readonly run dispatches to it, while a writable run treats it as not capable
 
 ### Requirement: Swarm attempt is its own top-level session
 
@@ -23,6 +30,26 @@ The daemon SHALL report:
 - a heartbeat at least every 30 seconds while the process is alive.
 
 After a daemon restart, the daemon SHALL report every swarm attempt it had started as exited, with reason `daemon_restart`, so the server retries it as a new attempt and does not wait for the heartbeat grace period.
+
+A recorded pid alone SHALL NOT be enough to kill a process, because the record survives a crash and a reboot and the pid may since belong to another process. For each started worker, the daemon SHALL record the process start time and the host boot id, both in `swarm-attempts.json` and in the worktree lock record:
+- Linux: `/proc/<pid>/stat` field 22, and `/proc/sys/kernel/random/boot_id`.
+- macOS and other POSIX systems: `ps -o lstart=`, and `sysctl kern.boottime`.
+- Windows (best-effort): `Win32_Process.CreationDate` and `Win32_OperatingSystem.LastBootUpTime`, read through PowerShell CIM.
+
+Restart reconciliation SHALL kill a recorded attempt, readonly or writable, only when all of these hold:
+- its pid is alive;
+- the live start time and boot id equal the recorded ones;
+- the command check passes;
+- for a writable attempt, the worktree lock still names that attempt.
+
+The other cases SHALL be handled as follows:
+- An entry recorded in a different boot SHALL be discarded without killing anything, and reported as `daemon_restart` with `pidGone`.
+- A live pid whose start time differs has been reused. It SHALL NOT be killed, and the recorded worker SHALL be reported as gone.
+- An identity that cannot be read SHALL be treated as unconfirmed: the process SHALL NOT be killed, and SHALL NOT be reported as gone.
+
+#### Scenario: Reused pid after a reboot
+- **WHEN** the daemon crashed with a readonly attempt recorded, the host rebooted, and an interactive `claude` now has the recorded pid
+- **THEN** the restarted daemon kills nothing, and reports the attempt exited with `daemon_restart` and `pidGone: true`
 
 #### Scenario: Two workers share one daemon
 - **WHEN** a run with two workers starts on a daemon with `maxConcurrency: 4`
@@ -89,6 +116,8 @@ The daemon SHALL remove a worktree only when all of these hold:
 
 Failed, unmerged or dirty worktrees SHALL be kept, and they SHALL be listed in the run's final event as retained.
 
+The removal SHALL hold a claim on the worktree lock from its clean check until `git worktree remove` completes. The claim SHALL NOT interrupt a live holder. A writer that tries to start during the removal SHALL see the lock as held, and SHALL wait or fail with `worktree_busy`.
+
 #### Scenario: Two workers edit different files
 - **WHEN** W1 edits `a.ts` and W2 edits `b.ts` in a writable run
 - **THEN** each delivers a distinct SHA on its own branch, and neither worktree contains the other's change
@@ -109,7 +138,14 @@ Each writable worktree SHALL have at most one live writer process at any time.
 - **Daemon side.** Before starting an attempt in a worktree, the daemon SHALL hold the worktree lock: a lock file recording the pid and the attempt. The lock file SHALL live outside the worker-writable tree (in the repository's git common dir), SHALL be created atomically across daemon processes, and a missing lock file SHALL NOT override a live holder known to the daemon process. If the lock is held by a live process from an earlier attempt, the daemon SHALL interrupt that process and wait for it to exit. If it is still alive after the kill timeout, the daemon SHALL fail the start with `worktree_busy` and SHALL NOT start a second writer. A second start of the same attempt while it is still running (a redelivered wake) SHALL NOT start a second writer and SHALL NOT report an exit for that attempt.
 - **Start state.** Under the lock, the daemon SHALL refuse to start in a tree with uncommitted or untracked changes (`worktree_dirty`; the files are kept, never stashed or reset), and SHALL refuse a HEAD that does not descend from the run's base SHA (`start_head_diverged`).
 - **Late commits.** Commits made by an earlier attempt after its successor took over the lock SHALL NOT be counted as the successor's delivery. The successor SHALL start from a recorded HEAD, and its delivered SHA SHALL be checked to descend from that HEAD.
-- **Daemon git calls.** Every git command the daemon runs SHALL disable repository-configured fsmonitor commands and hooks (`-c core.fsmonitor=false -c core.hooksPath=<null device>`), so configuration written by a worker cannot run code in the daemon's checks. This protects the verification results; it is not an identity boundary.
+- **Delivered-SHA verification.** The daemon SHALL check a delivered commit against the `startHead` and branch it recorded for that attempt. If the server supplies a different value, the check SHALL fail (`start_head_mismatch` / `branch_mismatch`). The verify report SHALL be retried with bounded backoff on 408, 429, 5xx and network errors. The attempt's `swarm-attempts.json` entry SHALL be removed only after the verify succeeds or gets a final answer. While a delivery is still pending, every exit report, including a repeated one, SHALL return its `verify` again, so the restart reconciliation can complete a verify that did not settle.
+- **Daemon git calls.** No configuration that a worker can write SHALL be able to run code in the daemon's git checks. Every git command the daemon runs SHALL:
+  - pass `-c core.fsmonitor=false -c core.hooksPath=<null device> -c core.attributesFile=<null device>`;
+  - drop every inherited `GIT_*` environment variable, then set `GIT_CONFIG_NOSYSTEM=1` and `GIT_ATTR_NOSYSTEM=1`.
+
+  Some commands compare or write worktree content (status, worktree add and remove, and similar) and could run a filter driver. Before each one, the daemon SHALL read the `filter.*` configuration together with its scopes, which runs nothing. For every driver that a worker-writable scope (`local` or `worktree`) defines, the daemon SHALL override `clean`, `smudge` and `process` with the operator's global value, or with an empty value, which git treats as no filter. It SHALL also override `required` with the global value, or with `false`. The operator's own global drivers, such as git-lfs, therefore keep working.
+
+  `status` SHALL run with `--ignore-submodules=all`. This protects the verification results; it is not an identity boundary.
 
 #### Scenario: Delayed interrupt of the old writer
 - **WHEN** attempt 1 of writable worker W stops heartbeating but its process is still alive and writing
@@ -125,6 +161,8 @@ Each writable worktree SHALL have at most one live writer process at any time.
 ### Requirement: Cancel reaches the worker process
 
 Cancelling a run or a worker SHALL revoke the affected tokens. It SHALL also send an interrupt control for each affected live attempt. The daemon SHALL kill the attempt's process tree. A delivery that arrives after the cancellation SHALL be recorded only as a late event.
+
+An interrupt can arrive for an attempt that the daemon has not queued or started yet, for example before its `received` report completes. The daemon SHALL record that interrupt, keyed by the attempt's own session anchor, for a bounded time. If the attempt's wake still arrives, it SHALL NOT be spawned, and it SHALL be reported as exited with reason `interrupted`.
 
 #### Scenario: Cancel then late report
 - **WHEN** worker W is cancelled while its process is finishing

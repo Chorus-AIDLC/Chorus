@@ -31,10 +31,13 @@ import { createWakeError } from "./wake-error.mjs";
 import { executionKey, parseScopedAnchor } from "./session-anchor.mjs";
 import {
   SWARM_HEARTBEAT_INTERVAL_MS, SwarmPrepareError, classifyAttemptReport, classifySwarmExit,
-  createBudgetProbe, prepareSwarmAttempt, reportSwarmExit,
+  createBudgetProbe, prepareSwarmAttempt, readProcessIdentity, reportSwarmExit,
 } from "./swarm-worker.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
+/** How long an interrupt for a not-yet-known swarm attempt is remembered (markSwarmCancelPending). */
+const PENDING_SWARM_CANCEL_TTL_MS = 6 * 60 * 60 * 1000;
+const PENDING_SWARM_CANCEL_MAX = 500;
 
 export class Waker {
   /**
@@ -115,6 +118,11 @@ export class Waker {
     // wake's exit path reads + clears it to decide reason=user vs reason=crash.
     /** @type {Set<string>} */
     this.interrupting = new Set();
+    // Swarm attempts interrupted before this Waker knew them (the interrupt beat `received`
+    // / markQueued): execKey → expiry ms. #wakeSwarm consumes the flag before prepare, so the
+    // attempt is reported `interrupted` and never spawns. Bounded (TTL + size cap).
+    /** @type {Map<string, number>} */
+    this.pendingSwarmCancels = new Map();
     // Session/entity lanes whose deterministic Claude conflict survived the one-shot
     // resume fallback. Only a synthetic crash resume for the same lane is suppressed;
     // unrelated wakes continue, and a fresh human instruction clears the lane so one
@@ -143,7 +151,7 @@ export class Waker {
      *   store?: ReturnType<typeof import("./swarm-worker.mjs").createSwarmAttemptStore>, agentUuid?: string|null,
      *   permissionMode?: string, resolveReadonlyLevel?: () => Promise<string>, getCliVersion?: () => Promise<string|null>,
      *   prepareWorktree?: Function, heartbeatIntervalMs?: number, command?: string|null, sleep?: (ms:number)=>Promise<void>,
-     *   onRunCompletionWake?: () => Promise<unknown> }} */
+     *   onRunCompletionWake?: () => Promise<unknown>, readProcessIdentity?: (pid: number) => { startTime: string|null, bootId: string|null } }} */
     this.swarm = opts.swarm ?? null;
 
     // Per-resource execution registry — the source of truth for the execution
@@ -200,6 +208,30 @@ export class Waker {
     this.interrupting.add(key);
     const entry = this.executions.get(key);
     if (!entry?.child) entry?.cancelAdmission?.();
+  }
+
+  /**
+   * Record an interrupt for a swarm attempt this Waker does not know yet (not queued, not
+   * running): when its wake arrives it is reported `interrupted` and never spawned. The
+   * attempt's session anchor (`swarm:<workerUuid>:<attempt>`) makes the key attempt-exact,
+   * so a later attempt of the same worker is unaffected. Idempotent; never throws.
+   */
+  markSwarmCancelPending(entityType, entityUuid, sessionId = "") {
+    const now = Date.now();
+    for (const [k, expires] of this.pendingSwarmCancels) {
+      if (expires <= now) this.pendingSwarmCancels.delete(k);
+    }
+    while (this.pendingSwarmCancels.size >= PENDING_SWARM_CANCEL_MAX) {
+      this.pendingSwarmCancels.delete(this.pendingSwarmCancels.keys().next().value);
+    }
+    this.pendingSwarmCancels.set(this.#execKey(entityType, entityUuid, sessionId), now + PENDING_SWARM_CANCEL_TTL_MS);
+  }
+
+  #takePendingSwarmCancel(key) {
+    const expires = this.pendingSwarmCancels.get(key);
+    if (expires === undefined) return false;
+    this.pendingSwarmCancels.delete(key);
+    return expires > Date.now();
   }
 
   /**
@@ -1056,7 +1088,10 @@ export class Waker {
           logger: this.logger, sleep,
           // Writable: the server names the delivered commit; check THAT SHA in the worktree
           // (still under our lock) and report it — the worker's own flag is never enough.
-          onAccepted: (data) => (data?.verify ? prepared?.worktreeHandle?.verifyDelivery?.(deps.rest, attemptUuid, data.verify) : null),
+          // A verify that did not settle (transient failures) resolves false: the attempt
+          // record is kept, so the restart reconcile re-sends the exit and verifies again.
+          onAccepted: (data) => (data?.verify && prepared?.worktreeHandle?.verifyDelivery
+            ? prepared.worktreeHandle.verifyDelivery(deps.rest, attemptUuid, data.verify) : true),
         });
       if (settled && recorded) deps.store?.remove(attemptUuid);
     };
@@ -1067,6 +1102,8 @@ export class Waker {
       this.logger.warn(`[Chorus] ${label}: already running here — duplicate wake ignored`);
       return;
     }
+    // An interrupt that arrived before this attempt was known here (control-handler).
+    if (this.#takePendingSwarmCancel(execKey)) this.interrupting.add(execKey);
     this.executions.set(execKey, {
       entityType: "swarm_worker", entityUuid: swarm.workerUuid, sessionId,
       rootIdeaUuid: swarm.rootIdeaUuid ?? null, directIdeaUuid: swarm.rootIdeaUuid ?? null,
@@ -1145,14 +1182,25 @@ export class Waker {
         childStarted = true;
         const running = this.executions.get(execKey);
         if (running) running.child = spawned;
+        // The process identity (start time + boot id) a later daemon must match before it
+        // may kill this pid — a bare pid can be reused after a crash or reboot.
+        let identity = null;
+        if (Number.isSafeInteger(spawned?.pid)) {
+          try { identity = (deps.readProcessIdentity ?? readProcessIdentity)(spawned.pid); } catch { /* unreadable */ }
+        }
         // The worktree lock now names the writer process (a later daemon's identity check).
-        try { prepared.worktreeHandle?.setPid?.(spawned?.pid, spawned); } catch { /* best-effort */ }
+        try { prepared.worktreeHandle?.setPid?.(spawned?.pid, spawned, identity); } catch { /* best-effort */ }
         if (deps.store && Number.isSafeInteger(spawned?.pid)) {
           deps.store.record({
             attemptUuid, agentUuid: this.creds?.agentUuid ?? null,
             connectionUuid: this.getConnectionUuid?.() ?? null, pid: spawned.pid,
+            startTime: identity?.startTime ?? null, bootId: identity?.bootId ?? null,
             command: deps.command ?? null, startedAt: new Date().toISOString(),
-            ...(prepared.worktree?.path ? { worktree: prepared.worktree.path } : {}),
+            // Writable: the worktree plus the daemon's OWN startHead and branch, the values a
+            // restart-time verify checks the delivered SHA against (never the server's echo).
+            ...(prepared.worktree?.path ? {
+              worktree: prepared.worktree.path, startHead: prepared.startHead ?? null, branch: prepared.worktree.branch ?? null,
+            } : {}),
           });
           recorded = true;
         }

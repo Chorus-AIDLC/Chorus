@@ -253,7 +253,11 @@ export function createControlHandler(deps) {
         const swarmKey = execKey(entityType, entityUuid, sessionId);
         const swarmEntry = waker?.executions?.get(swarmKey);
         if (!swarmEntry) {
-          logger.info(`[Chorus] control: no swarm attempt ${swarmKey} on this daemon; ignoring interrupt`);
+          // Not queued or running here yet (the interrupt beat `received` / the queue): record
+          // it, so if the attempt's wake still arrives it is reported interrupted, never spawned.
+          logger.info(`[Chorus] control: swarm attempt ${swarmKey} not started on this daemon; recording the interrupt`);
+          // Attempt-exact only (`swarm:<workerUuid>:<attempt>`), never a worker-wide flag.
+          if (sessionId.startsWith("swarm:")) waker?.markSwarmCancelPending?.(entityType, entityUuid, sessionId);
           return;
         }
         logger.info(`[Chorus] control: interrupting swarm attempt ${swarmKey}`);

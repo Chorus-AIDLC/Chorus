@@ -1,7 +1,9 @@
 // cli/swarm-worker.mjs
 // add-swarm-run-single-agent §3.7 — the daemon half of one swarm worker attempt:
 //
-//   • capability: only the claude-code and codex backends declare `swarmWorker`;
+//   • capability: only the claude-code and codex backends declare `swarmWorker`; a daemon in
+//     the `chorus` permission mode adds `swarmReadonlyOnly` (readonly attempts only — see
+//     SWARM_READONLY_ONLY_CAPABILITY);
 //   • prepareSwarmAttempt: the worker's isolated env + per-attempt MCP credential, the
 //     read-only ladder and the budget ladder, as spawner-neutral launch data;
 //   • createBudgetProbe: live usage from Claude `stream_event` `message_delta` frames
@@ -12,7 +14,8 @@
 //   • createSwarmWorkerDispatcher: the EventRouter hook — `received` at enqueue, and an
 //     attempt that is no longer current is reported `exit` once and never spawned;
 //   • createSwarmAttemptStore + reconcileSwarmAttemptsOnStart: the local started-attempt
-//     record, so a restarted daemon kills leftovers and reports them `daemon_restart`.
+//     record (pid + process start time + boot id), so a restarted daemon kills provable
+//     leftovers only and reports them `daemon_restart`.
 //
 // Verified CLI behaviour (Claude Code 2.1.323, codex-cli 0.169.0 — design.md §3.7):
 //   - Claude `--permission-mode plan` rejects MCP calls headless; never used.
@@ -32,15 +35,35 @@ import { writeMcpConfig } from "./mcp-config.mjs";
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 
 export const SWARM_WORKER_CAPABILITY = "swarmWorker";
+/**
+ * Capability `swarmReadonlyOnly` — declared NEXT TO `swarmWorker` (never alone) by a daemon
+ * running in the `chorus` permission mode (the default; `--chorus-only` /
+ * `CHORUS_CHORUS_ONLY=1`). Semantics for the server's dispatcher:
+ *   - the connection runs `readonly` attempts as usual;
+ *   - it MUST NOT be handed a `writable` attempt: under the chorus posture a worker has no
+ *     file-edit / shell tools (Claude `--tools mcp__chorus__*`), so it could never commit, and
+ *     the daemon does not escalate its permissions for a swarm. A writable run treats such a
+ *     connection as not capable (only a `yolo` daemon — `swarmWorker` without
+ *     `swarmReadonlyOnly` — runs writable attempts).
+ * Defence in depth: if one is handed a writable attempt anyway, prepareSwarmAttempt refuses
+ * it with exit reason `writable_requires_yolo` (deterministic; a retry on the same daemon
+ * fails the same way). Normal (non-swarm) wakes are unaffected in both modes.
+ */
+export const SWARM_READONLY_ONLY_CAPABILITY = "swarmReadonlyOnly";
 /** Backends that implement the swarm worker path (agy, kiro, pi, dsh, trae do not). */
 const SWARM_AGENT_TYPES = new Set(["claude-code", "codex"]);
 export const SWARM_HEARTBEAT_INTERVAL_MS = 30_000;
 export const SWARM_TOKEN_ENV = "CHORUS_SWARM_TOKEN";
 const MCP_TOOL_GLOB = "mcp__chorus__*";
 
-/** The connection self-report capabilities for a backend. */
-export function swarmCapabilities(agentType) {
-  return SWARM_AGENT_TYPES.has(agentType) ? [SWARM_WORKER_CAPABILITY] : [];
+/**
+ * The connection self-report capabilities for a backend under a daemon permission mode.
+ * Anything but `yolo` (including an unknown mode) is the readonly-only variant.
+ * @param {string} agentType @param {"chorus"|"yolo"} [permissionMode]
+ */
+export function swarmCapabilities(agentType, permissionMode = "chorus") {
+  if (!SWARM_AGENT_TYPES.has(agentType)) return [];
+  return permissionMode === "yolo" ? [SWARM_WORKER_CAPABILITY] : [SWARM_WORKER_CAPABILITY, SWARM_READONLY_ONLY_CAPABILITY];
 }
 
 export function isSwarmBackend(agentType) {
@@ -218,6 +241,10 @@ export async function prepareSwarmAttempt(opts) {
   try {
     let cwd = opts.cwd;
     let worktree = null;
+    if (!readonly && opts.permissionMode === "chorus") {
+      // A chorus-mode daemon advertises swarmReadonlyOnly; its workers cannot edit or commit.
+      throw new SwarmPrepareError("writable_requires_yolo", "A chorus-mode daemon runs readonly swarm attempts only");
+    }
     if (!readonly) {
       if (!opts.prepareWorktree) {
         throw new SwarmPrepareError("worktree_unavailable", "This daemon cannot prepare a writable swarm worktree");
@@ -410,14 +437,26 @@ export function createSwarmRestClient(opts) {
   };
 }
 
-/** Report an attempt exit with bounded retries; resolves true when the server settled it. */
+/**
+ * Report an attempt exit with bounded retries; resolves true when the server settled it AND
+ * the follow-up `onAccepted` (the delivered-SHA verify) settled. `onAccepted` resolving
+ * exactly `false` means "the follow-up is still pending" (e.g. every verify POST failed
+ * transiently): the result is then false, so the caller keeps the swarm-attempts.json entry
+ * and the restart reconcile re-sends the (idempotent) exit, whose response names the
+ * still-pending `verify` again.
+ */
 export async function reportSwarmExit(rest, attemptUuid, report, { attempts = 4, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), logger = NOOP_LOGGER, onAccepted = null } = {}) {
   for (let i = 0; i < attempts; i++) {
     const result = await rest.exit(attemptUuid, report);
     if (result?.ok) {
       // e.g. the exit response's `verify` (a writable delivery the daemon must now check).
       if (onAccepted) {
-        try { await onAccepted(result.data ?? null); } catch { /* best-effort */ }
+        let followUp;
+        try { followUp = await onAccepted(result.data ?? null); } catch { followUp = false; }
+        if (followUp === false) {
+          logger.warn(`[Chorus] swarm attempt ${attemptUuid}: exit reported, delivery verification still pending — kept for the restart reconcile`);
+          return false;
+        }
       }
       return true;
     }
@@ -547,6 +586,100 @@ export function createSwarmAttemptStore({ path = defaultSwarmAttemptsPath(), log
   };
 }
 
+// ===== Process identity (pid-reuse proof) =====
+//
+// A pid alone never proves "this is the worker we started": swarm-attempts.json and the lock
+// generation files survive a daemon crash AND a reboot, and the pid may since belong to an
+// unrelated process (e.g. an interactive `claude` that became its own group leader). So every
+// recorded worker pid carries `{ startTime, bootId }`, captured right after spawn:
+//   - Linux:   startTime = `/proc/<pid>/stat` field 22 (clock ticks since boot),
+//              bootId    = `/proc/sys/kernel/random/boot_id`;
+//   - macOS / other POSIX: startTime = `ps -o lstart= -p <pid>` (1 s resolution),
+//              bootId    = `sysctl -n kern.boottime` (`sec.usec`);
+//   - Windows (best-effort): startTime = Win32_Process.CreationDate, bootId =
+//              Win32_OperatingSystem.LastBootUpTime, both via `powershell -NoProfile` (CIM).
+// A kill needs the recorded pair to equal the live process's pair. An unreadable identity
+// (probe failure, missing PowerShell, a legacy record without the fields) is never a match:
+// the process is left alone and reported as not confirmed gone.
+
+const IDENTITY_TIMEOUT_MS = 5_000;
+
+function powershell(exec, script) {
+  const out = String(exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+    { encoding: "utf8", windowsHide: true, timeout: IDENTITY_TIMEOUT_MS })).trim();
+  return out || null;
+}
+
+/**
+ * This host's boot identity, or null when unreadable. Never throws.
+ * @param {{ platform?: string, exec?: typeof execFileSync, readFile?: (p: string) => string }} [o]
+ */
+export function readBootId({ platform = process.platform, exec = execFileSync, readFile = (p) => readFileSync(p, "utf8") } = {}) {
+  try {
+    if (platform === "linux") return readFile("/proc/sys/kernel/random/boot_id").trim() || null;
+    if (platform === "win32") {
+      return powershell(exec, "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')");
+    }
+    const out = String(exec("sysctl", ["-n", "kern.boottime"], { encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS })).trim();
+    const m = /sec\s*=\s*(\d+)\s*,\s*usec\s*=\s*(\d+)/.exec(out);
+    return m ? `${m[1]}.${m[2]}` : out || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The start time of `pid` as an opaque, platform-tagged string, or null. Never throws.
+ * @param {number} pid
+ * @param {{ platform?: string, exec?: typeof execFileSync, readFile?: (p: string) => string }} [o]
+ */
+export function readProcessStartTime(pid, { platform = process.platform, exec = execFileSync, readFile = (p) => readFileSync(p, "utf8") } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    if (platform === "linux") {
+      const stat = readFile(`/proc/${pid}/stat`);
+      // `pid (comm) state ppid …`: comm may contain spaces / parens, so split after the LAST `)`.
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
+      const ticks = fields[19]; // field 22 overall (fields here start at field 3, `state`)
+      return /^\d+$/.test(ticks ?? "") ? `linux:${ticks}` : null;
+    }
+    if (platform === "win32") {
+      const out = powershell(exec, `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') }`);
+      return out ? `win32:${out}` : null;
+    }
+    const out = String(exec("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS })).trim();
+    return out ? `ps:${out.replace(/\s+/g, " ")}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `{ startTime, bootId }` of a live pid (either field may be null when unreadable). Never throws.
+ * @param {number} pid
+ */
+export function readProcessIdentity(pid, o = {}) {
+  return { startTime: readProcessStartTime(pid, o), bootId: readBootId(o) };
+}
+
+/**
+ * Compare a recorded `{ startTime, bootId }` with the live process at that pid:
+ *  - `same`: both recorded fields are present and equal the live ones;
+ *  - `different`: a field is readable on both sides and differs (another boot, or the pid was
+ *    reused by another process) — the recorded process is provably gone;
+ *  - `unknown`: anything less (a legacy record without the fields, an unreadable probe).
+ * @param {{ startTime?: string|null, bootId?: string|null }|null|undefined} recorded
+ * @param {{ startTime?: string|null, bootId?: string|null }|null|undefined} live
+ */
+export function compareProcessIdentity(recorded, live) {
+  const r = recorded ?? {};
+  const l = live ?? {};
+  if (r.bootId && l.bootId && r.bootId !== l.bootId) return "different";
+  if (r.startTime && l.startTime && r.startTime !== l.startTime) return "different";
+  if (r.bootId && l.bootId && r.startTime && l.startTime) return "same";
+  return "unknown";
+}
+
 /**
  * Who `pid` is, relative to the worker `command` that was recorded for it:
  *  - `gone`: no such process;
@@ -556,9 +689,24 @@ export function createSwarmAttemptStore({ path = defaultSwarmAttemptsPath(), log
  *  - `unknown`: alive, but the identity cannot be confirmed (pid reuse, a probe failure).
  * Callers that guard a writer must treat `unknown` as alive (never as gone).
  */
-export function identifyPid(pid, command, { platform = process.platform, exec = execFileSync, isAlive = isPidAlive } = {}) {
+export function identifyPid(pid, command, { platform = process.platform, exec = execFileSync, isAlive = isPidAlive,
+  expected = null, readIdentity = (p) => readProcessIdentity(p, { platform, exec }) } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return "gone";
   if (!isAlive(pid)) return "gone";
+  // `expected` = the recorded { startTime, bootId }: a different boot or start time means the
+  // recorded process is gone and the pid now belongs to someone else; without a full match
+  // the identity is at best `unknown` (never killed).
+  let identityProven = true;
+  if (expected && (expected.startTime || expected.bootId)) {
+    const verdict = compareProcessIdentity(expected, readIdentity(pid));
+    if (verdict === "different") return "gone";
+    identityProven = verdict === "same";
+  }
+  const result = identifyByCommand(pid, command, { platform, exec, isAlive });
+  return result === "match" && !identityProven ? "unknown" : result;
+}
+
+function identifyByCommand(pid, command, { platform, exec, isAlive }) {
   const raw = basename(String(command || "").replace(/\\/g, "/"));
   const shim = /\.(cmd|bat)$/i.test(raw);
   const name = raw.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase();
@@ -608,21 +756,49 @@ export function isPidAlive(pid) {
 
 /**
  * On daemon start: every attempt this agent recorded as started is killed if its process is
- * still alive (and verifiably the worker), then reported `exit` with reason daemon_restart, so
+ * still alive and provably the worker, then reported `exit` with reason daemon_restart, so
  * the server retries it as a new attempt instead of waiting for the heartbeat grace.
+ *
+ * Kill rule (readonly and writable alike): the pid is alive, its live `{ startTime, bootId }`
+ * equals the recorded pair (compareProcessIdentity `same`), the command check passes
+ * (inspectPid) and, for writable, the worktree lock still names it (confirmOwner).
+ *  - An entry from another boot is never killed: a reboot ended the process, so it is
+ *    reported pidGone without touching whatever now has that pid.
+ *  - A live pid whose start time differs was reused: the recorded worker is gone (pidGone),
+ *    the other process is left alone.
+ *  - Anything unconfirmed is neither killed nor reported gone (a writable retry keeps waiting).
+ * An entry stays recorded until its exit AND any delivered-SHA verify settled.
  */
 export async function reconcileSwarmAttemptsOnStart({ store, agentUuid, rest, logger = NOOP_LOGGER,
   inspectPid = defaultInspectPid, killPid = defaultKillPid, isAlive = isPidAlive,
+  readIdentity = readProcessIdentity, bootId = readBootId,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), killWaitMs = 5_000, reportOptions = {},
   confirmOwner = () => true, verifyDelivery = null }) {
   const entries = store.list(agentUuid);
   const outcomes = [];
+  let currentBoot;
+  try { currentBoot = typeof bootId === "function" ? bootId() : bootId; } catch { currentBoot = null; }
   for (const entry of entries) {
-    let pidGone = !isAlive(entry.pid);
-    // Killed only when provably our worker: its identity matches AND (writable) the worktree
-    // lock still names this attempt and pid. Anything less is "alive / unconfirmed" — never
-    // killed and never reported gone (a writable retry then keeps waiting).
-    if (!pidGone && inspectPid(entry.pid, entry.command) && confirmOwner(entry)) {
+    let pidGone;
+    let proven = false;
+    if (entry.bootId && currentBoot && entry.bootId !== currentBoot) {
+      logger.info(`[Chorus] swarm attempt ${entry.attemptUuid} was started before the last reboot — nothing to kill`);
+      pidGone = true;
+    } else {
+      pidGone = !isAlive(entry.pid);
+      if (!pidGone) {
+        let live = null;
+        try { live = readIdentity(entry.pid); } catch { /* unreadable = unconfirmed */ }
+        const verdict = compareProcessIdentity({ startTime: entry.startTime ?? null, bootId: entry.bootId ?? null }, live);
+        if (verdict === "different") {
+          logger.info(`[Chorus] swarm attempt ${entry.attemptUuid}: pid ${entry.pid} now belongs to another process — not killed`);
+          pidGone = true;
+        } else {
+          proven = verdict === "same";
+        }
+      }
+    }
+    if (!pidGone && proven && inspectPid(entry.pid, entry.command) && confirmOwner(entry)) {
       logger.warn(`[Chorus] swarm attempt ${entry.attemptUuid} outlived the previous daemon (pid ${entry.pid}) — killing it`);
       killPid(entry.pid);
       const deadline = Date.now() + killWaitMs;

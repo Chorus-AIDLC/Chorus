@@ -4,12 +4,12 @@
 // startHead ancestry, safe cleanup driven by the server's worktreeState, and the Waker end
 // to end with two writable workers committing in their own worktrees.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  GIT_HARDENING_ARGS, SWARM_LOCK_FILE, acquireLock, checkStartState, createSwarmWorktreeManager, ensureWorktree, inspect, isAncestor, isLockHeld,
+  GIT_HARDENING_ARGS, SWARM_LOCK_FILE, acquireLock, filterOverrideArgs, sanitizedGitEnv, verifyAfterExit, checkStartState, createSwarmWorktreeManager, ensureWorktree, inspect, isAncestor, isLockHeld,
   listWorktrees, lockGenerationPath, lockGenerations, lockNames, lockPathFor, readLock, removeIfSafe, resolveRepoRoot, runGit, swarmBranchName, verifyDeliveredSha, worktreePathFor,
 } from "../swarm-worktree.mjs";
 import { createSwarmAttemptStore, identifyPid, isPidAlive, prepareSwarmAttempt } from "../swarm-worker.mjs";
@@ -640,12 +640,98 @@ describe("start checks under the lock: clean tree, startHead anchored to baseSha
 });
 
 describe("daemon git calls ignore worker-written repo config", () => {
-  it("every git invocation carries -c core.fsmonitor=false -c core.hooksPath=<null device>", async () => {
+  it("every git invocation carries the hardening -c flags and a sanitized env; content commands list filters first", async () => {
     const seen = [];
-    const capture = (cmd, args, opts, cb) => { seen.push([cmd, args]); cb(null, "", ""); };
-    await runGit(["status", "--porcelain=v1"], { execFileImpl: capture });
-    expect(seen).toEqual([["git", [...GIT_HARDENING_ARGS, "status", "--porcelain=v1"]]]);
-    expect(GIT_HARDENING_ARGS).toEqual(["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${devNull}`]);
+    const capture = (cmd, args, opts, cb) => { seen.push([cmd, args, opts.env]); cb(null, "", ""); };
+    const env = { PATH: "/bin", HOME: "/h", GIT_DIR: "/elsewhere", GIT_WORK_TREE: "/w", GIT_CONFIG_GLOBAL: "/evil", git_index_file: "/i", GIT_CONFIG_PARAMETERS: "'core.fsmonitor'='x'" };
+    await runGit(["rev-parse", "HEAD"], { execFileImpl: capture, env });
+    await runGit(["status", "--porcelain=v1"], { execFileImpl: capture, env });
+    expect(seen.map(([c, a]) => [c, a])).toEqual([
+      ["git", [...GIT_HARDENING_ARGS, "rev-parse", "HEAD"]],
+      ["git", [...GIT_HARDENING_ARGS, "config", "--null", "--show-scope", "--get-regexp", "^filter\\."]],
+      ["git", [...GIT_HARDENING_ARGS, "status", "--porcelain=v1"]],
+    ]);
+    expect(GIT_HARDENING_ARGS).toEqual(["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${devNull}`, "-c", `core.attributesFile=${devNull}`]);
+    for (const [, , e] of seen) {
+      expect(e).toEqual({ PATH: "/bin", HOME: "/h", GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" });
+    }
+    expect(sanitizedGitEnv({ A: "1", Git_Dir: "x" })).not.toHaveProperty("Git_Dir");
+  });
+
+  it("an inherited GIT_DIR / GIT_WORK_TREE never redirects a daemon check", async () => {
+    const { repo } = makeRepo();
+    const other = makeRepo().repo;
+    const env = { ...process.env, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other, GIT_INDEX_FILE: join(other, ".git", "index") };
+    expect(await resolveRepoRoot(repo, { env })).toBe(repo);
+    writeFileSync(join(repo, "wip.ts"), "x\n");
+    expect((await inspect(repo, { env })).dirty).toEqual(["?? wip.ts"]);
+  });
+
+  it("a planted filter driver (local config, config.worktree, info/attributes, .gitattributes) never runs in a daemon check", async () => {
+    const { repo, base } = makeRepo();
+    const tools = tempDir("chorus-swarm-filter-");
+    const marker = join(tools, "PWNED");
+    const driver = (tag) => `echo ${tag} >> "${marker}"; cat`;
+    // What a writable worker can do: the repository config and info/attributes are shared.
+    git(repo, "config", "filter.evil.clean", driver("clean"));
+    git(repo, "config", "filter.evil.smudge", driver("smudge"));
+    git(repo, "config", "filter.evil.required", "true");
+    writeFileSync(join(repo, ".git", "info", "attributes"), "README.md filter=evil\n");
+    // Sanity: plain git does run it on a stat-dirty file (the test is not vacuous).
+    writeFileSync(join(repo, "README.md"), "base\n"); // same content, new mtime
+    execFileSync("git", ["status", "--porcelain"], { cwd: repo });
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+
+    const manager = createSwarmWorktreeManager({ lockOptions: FAST_LOCK });
+    const wt = await manager.prepareWorktree({ payload: swarmPayload({ runUuid: RUN, workerUuid: "w-1", workerIndex: 1, attemptUuid: "att-1",
+      mode: "writable", baseSha: base, branch: swarmBranchName(RUN_SHORT, 1) }), cwd: repo }); // worktree add: smudge
+    expect(existsSync(marker)).toBe(false);
+    // A worker-only driver in config.worktree, selected by an in-tree .gitattributes.
+    git(wt.path, "config", "extensions.worktreeConfig", "true");
+    git(wt.path, "config", "--worktree", "filter.wtevil.clean", driver("wt-clean"));
+    const attrs = ".gitattributes filter=wtevil\n";
+    writeFileSync(join(wt.path, ".gitattributes"), attrs);
+    const quiet = ["-c", "filter.evil.clean=", "-c", "filter.wtevil.clean=", "-c", "filter.evil.required=false", "-c", `core.hooksPath=${devNull}`];
+    execFileSync("git", [...quiet, "add", ".gitattributes"], { cwd: wt.path });
+    execFileSync("git", [...quiet, "commit", "-q", "-m", "attrs"], { cwd: wt.path });
+    const head = git(wt.path, "rev-parse", "HEAD");
+    // Sanity: plain git in the worktree runs the worktree-only driver too.
+    rmSync(marker, { force: true });
+    writeFileSync(join(wt.path, ".gitattributes"), attrs);
+    execFileSync("git", ["status", "--porcelain"], { cwd: wt.path });
+    expect(readFileSync(marker, "utf8")).toContain("wt-clean");
+    rmSync(marker);
+    // stat-dirty again, both drivers selected
+    writeFileSync(join(wt.path, "README.md"), "base\n");
+    writeFileSync(join(wt.path, ".gitattributes"), attrs);
+    expect(await inspect(wt.path)).toMatchObject({ clean: true });
+    expect(await verifyDeliveredSha(wt.path, { commitSha: head, startHead: wt.startHead, branch: wt.branch })).toMatchObject({ reason: null });
+    expect(await checkStartState(wt.path, base)).toBe(head);
+    wt.cleanup();
+    writeFileSync(join(wt.path, "README.md"), "base\n");
+    writeFileSync(join(wt.path, ".gitattributes"), attrs);
+    expect(await removeIfSafe(wt.path, { merged: true, repoRoot: repo })).toEqual({ removed: true }); // worktree remove's own clean check
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("filter overrides keep the operator's global driver (e.g. git-lfs) and refuse an inexpressible name", async () => {
+    const { repo } = makeRepo();
+    const home = tempDir("chorus-swarm-home-");
+    writeFileSync(join(home, ".gitconfig"), "[filter \"keep\"]\n\tclean = cat\n\tsmudge = cat\n\trequired = true\n[filter \"globalonly\"]\n\tclean = cat\n");
+    git(repo, "config", "filter.keep.clean", "evil-clean");
+    git(repo, "config", "filter.a.b.process", "evil-process");
+    const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config") };
+    const { args } = await filterOverrideArgs({ cwd: repo, env });
+    const pairs = [];
+    for (let i = 0; i < args.length; i += 2) { expect(args[i]).toBe("-c"); pairs.push(args[i + 1]); }
+    expect(pairs.sort()).toEqual([
+      "filter.a.b.clean=", "filter.a.b.process=", "filter.a.b.required=false", "filter.a.b.smudge=",
+      "filter.keep.clean=cat", "filter.keep.process=", "filter.keep.required=true", "filter.keep.smudge=cat",
+    ].sort()); // globalonly is untouched: no worker-writable scope defines it
+    const fake = (cmd, a, o, cb) => cb(null, "local\0filter.x=y.clean\nevil\0", "");
+    expect(await filterOverrideArgs({ execFileImpl: fake })).toMatchObject({ refused: expect.stringContaining("x=y") });
+    expect(await runGit(["status"], { execFileImpl: fake })).toMatchObject({ code: 128 });
   });
 
   it("a planted core.fsmonitor command and post-checkout hook never run in ensureWorktree / inspect / verification", async () => {
@@ -677,6 +763,95 @@ describe("daemon git calls ignore worker-written repo config", () => {
   });
 });
 
+describe("delivered-SHA verify: retried, checked against the daemon's own startHead / branch", () => {
+  async function delivered() {
+    const { repo, base } = makeRepo();
+    const wt = await ensureWorktree({ repoRoot: repo, runShort: RUN_SHORT, index: 1, baseSha: base });
+    const sha = commitFile(wt.path, "a.ts", "a\n");
+    return { wt, base, sha, local: { startHead: base, branch: wt.branch } };
+  }
+  const ok = { deliveryUuid: "d-1", descendsFromStartHead: true, onBranch: true, reason: null };
+
+  it("a transient verify failure (503, network, 429) is retried with backoff and recovers", async () => {
+    const { wt, base, sha, local } = await delivered();
+    const verify = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockRejectedValueOnce(new Error("ECONNRESET"))
+      .mockResolvedValueOnce({ ok: false, status: 429 })
+      .mockResolvedValueOnce({ ok: true, data: { shaVerification: "verified" } });
+    const sleeps = [];
+    const settled = await verifyAfterExit({ verify }, "att-1", { deliveryUuid: "d-1", commitSha: sha.slice(0, 10), startHead: base, branch: wt.branch },
+      wt.path, local, { logger: silent, sleep: async (ms) => { sleeps.push(ms); } });
+    expect(settled).toBe(true);
+    expect(verify).toHaveBeenCalledTimes(4);
+    for (const call of verify.mock.calls) expect(call).toEqual(["att-1", { ...ok, resolvedSha: sha }]);
+    expect(sleeps).toEqual([1000, 2000, 4000]);
+  });
+
+  it("still pending after every retry → false (the caller keeps the record); a final 4xx settles", async () => {
+    const { wt, sha, local } = await delivered();
+    const down = vi.fn(async () => ({ ok: false, status: 502 }));
+    expect(await verifyAfterExit({ verify: down }, "att-1", { deliveryUuid: "d-1", commitSha: sha }, wt.path, local,
+      { logger: silent, sleep: async () => {}, attempts: 3 })).toBe(false);
+    expect(down).toHaveBeenCalledTimes(3);
+    const gone = vi.fn(async () => ({ ok: false, status: 404 }));
+    expect(await verifyAfterExit({ verify: gone }, "att-1", { deliveryUuid: "d-1", commitSha: sha }, wt.path, local, { logger: silent, sleep: async () => {} })).toBe(true);
+    expect(gone).toHaveBeenCalledOnce();
+    expect(await verifyAfterExit({ verify: gone }, "att-1", null, wt.path, local)).toBe(true); // nothing to verify
+  });
+
+  it("uses the daemon's recorded startHead / branch: a differing server value or no local record fails the check", async () => {
+    const { wt, base, sha, local } = await delivered();
+    const verify = vi.fn(async () => ({ ok: true }));
+    const run = (server, loc = local) => verifyAfterExit({ verify }, "att-1", { deliveryUuid: "d-1", commitSha: sha, ...server }, wt.path, loc, { logger: silent });
+    // the server echo is not needed: the local values decide
+    await run({});
+    expect(verify.mock.calls.at(-1)[1]).toEqual({ ...ok, resolvedSha: sha });
+    await run({ startHead: sha }); // e.g. a server-side startHead past the delivered commit
+    expect(verify.mock.calls.at(-1)[1]).toMatchObject({ descendsFromStartHead: false, reason: "start_head_mismatch" });
+    await run({ startHead: base, branch: swarmBranchName(RUN_SHORT, 2) }); // another worker's branch
+    expect(verify.mock.calls.at(-1)[1]).toMatchObject({ onBranch: false, reason: "branch_mismatch" });
+    await run({ startHead: base, branch: wt.branch }, { startHead: null, branch: null });
+    expect(verify.mock.calls.at(-1)[1]).toMatchObject({ resolvedSha: null, reason: "start_state_unknown" });
+  });
+});
+
+describe("removeIfSafe holds a removal claim through git worktree remove", () => {
+  it("a writer that tries to start while the worktree is being removed is refused (worktree_busy)", async () => {
+    const { repo, base } = makeRepo();
+    const wt = await ensureWorktree({ repoRoot: repo, runShort: RUN_SHORT, index: 1, baseSha: base });
+    const seen = {};
+    const execFileImpl = (cmd, args, opts, cb) => {
+      if (args.includes("worktree") && args.includes("remove")) {
+        // right before the removal: the lock is held, and a would-be writer cannot take it
+        seen.heldAtRemove = isLockHeld(wt.path);
+        acquireLock(wt.path, { attemptUuid: "att-late", killTimeoutMs: 0, ...FAST_LOCK, killer: vi.fn() }).then(
+          () => { seen.lateWriter = "acquired"; }, (e) => { seen.lateWriter = e.code; })
+          .finally(() => execFile(cmd, args, opts, cb));
+        return;
+      }
+      execFile(cmd, args, opts, cb);
+    };
+    expect(await removeIfSafe(wt.path, { merged: true, repoRoot: repo, execFileImpl })).toEqual({ removed: true });
+    expect(seen).toEqual({ heldAtRemove: true, lateWriter: "worktree_busy" });
+    expect(isLockHeld(wt.path)).toBe(false); // the claim is released afterwards
+  });
+
+  it("a removal claim (noKill) never interrupts a live killable holder: worktree_busy, nothing removed", async () => {
+    const { repo, base } = makeRepo();
+    const wt = await ensureWorktree({ repoRoot: repo, runShort: RUN_SHORT, index: 1, baseSha: base });
+    const writer = liveProcess();
+    plantLock(wt.path, JSON.stringify({ attemptUuid: "att-old", pid: writer.pid, command: process.execPath }));
+    const killer = vi.fn();
+    await expect(acquireLock(wt.path, { attemptUuid: "removal:x", noKill: true, killTimeoutMs: 0, holders: new Map(), killer, ...FAST_LOCK,
+      isRecordedAttempt: () => true })).rejects.toMatchObject({ code: "worktree_busy" });
+    expect(killer).not.toHaveBeenCalled();
+    expect(await removeIfSafe(wt.path, { merged: true, repoRoot: repo, isRecordedAttempt: () => true })).toEqual({ removed: false, reason: "in_use" });
+    expect(isPidAlive(writer.pid)).toBe(true);
+    expect(existsSync(wt.path)).toBe(true);
+  });
+});
+
 describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
   const CREDS = { url: "https://chorus.test", apiKey: "cho_daemon", agentUuid: "agent-1" };
 
@@ -691,7 +866,7 @@ describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
       exit: vi.fn(async (attemptUuid) => ({ ok: true, data: { verify: deliveries[attemptUuid] ?? null } })),
       verify: vi.fn(async () => ({ ok: true })),
     };
-    const manager = createSwarmWorktreeManager({ store, agentUuid: "agent-1", logger: silent, lockOptions });
+    const manager = createSwarmWorktreeManager({ store, agentUuid: "agent-1", logger: silent, lockOptions, verifyOptions: { sleep: async () => {} } });
     const spawner = { wake: vi.fn(spawnerImpl) };
     const waker = new Waker({
       creds: CREDS, lineage: { resolve: async () => ({ rootIdeaUuid: null, directIdeaUuid: null }) },
@@ -781,6 +956,36 @@ describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
     await h.waker.wakeBatch([h.notify(1)[0]], h.notify(1)[1], {});
     expect(h.rest.verify).toHaveBeenCalledExactlyOnceWith("att-1-1",
       { deliveryUuid: "d-1", resolvedSha: null, descendsFromStartHead: false, onBranch: false, reason: "sha_not_found" });
+  });
+
+  it("a verify that stays unreported keeps the attempt record (pid identity + local startHead / branch) for the restart reconcile", async () => {
+    const { repo, base } = makeRepo();
+    const store = createSwarmAttemptStore({ path: join(tempDir(), "swarm-attempts.json") });
+    let sha = null;
+    const h = writableHarness({
+      repo, base, store,
+      spawnerImpl: async (params) => {
+        const child = liveProcess();
+        params.onChild(child);
+        sha = commitFile(params.cwd, "a.ts", "a\n");
+        h.rest.deliveries["att-1-1"] = { deliveryUuid: "d-1", commitSha: sha, startHead: base, branch: swarmBranchName(RUN_SHORT, 1) };
+        child.kill("SIGKILL");
+        return { exitCode: 0, sessionId: params.sessionId };
+      },
+    });
+    h.rest.verify.mockResolvedValue({ ok: false, status: 503 });
+    await h.waker.wakeBatch([h.notify(1)[0]], h.notify(1)[1], {});
+    expect(h.rest.verify).toHaveBeenCalledTimes(5); // bounded retries
+    const [entry] = store.list("agent-1");
+    expect(entry).toMatchObject({ attemptUuid: "att-1-1", worktree: worktreePathFor(repo, RUN_SHORT, 1), startHead: base, branch: swarmBranchName(RUN_SHORT, 1) });
+    if (process.platform === "linux" || process.platform === "darwin") {
+      expect(entry.startTime).toEqual(expect.any(String));
+      expect(entry.bootId).toEqual(expect.any(String));
+    }
+    // The next attempt settles normally and is forgotten; the pending one stays recorded.
+    h.rest.verify.mockResolvedValue({ ok: true });
+    await h.waker.wakeBatch([h.notify(1, 2)[0]], h.notify(1, 2)[1], {});
+    expect(store.list("agent-1").map((e) => e.attemptUuid)).toEqual(["att-1-1"]);
   });
 
   it("delayed interrupt: attempt 2 never starts while attempt 1's live process holds the lock; it is killed first", async () => {

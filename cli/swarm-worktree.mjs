@@ -27,17 +27,36 @@
 //   • inspect / isAncestor: clean/dirty + HEAD, and the `git merge-base --is-ancestor`
 //     check that a delivered SHA descends from the attempt's recorded startHead;
 //   • removeIfSafe: removes a worktree only when the server marks it merged, the tree is
-//     clean and nothing holds its lock. The daemon never merges, rebases or pushes;
+//     clean and nothing holds its lock — holding a non-interrupting removal claim on the lock
+//     from the clean check through `git worktree remove`. The daemon never merges, rebases or
+//     pushes;
 //   • createSwarmWorktreeManager: the Waker's `prepareWorktree` plus the cleanup pass that
 //     asks the server for each recorded worker's `worktreeState` before removing anything.
 //
-// Every git call goes through execFile (never a shell) with `-c core.fsmonitor=false
-// -c core.hooksPath=<null device>`: a writable worker shares the repository config, and
-// must not be able to make the daemon's own checks (status, merge-base, worktree add) run
-// a command it planted. This keeps the daemon's verification results trustworthy; it is
-// not an identity boundary (the worker runs as the same OS user). Clean/smudge filter
-// drivers are not neutralised. A missing git binary or a cwd outside a git repository
-// fails the attempt with `not_a_git_repo`.
+// Every git call goes through execFile (never a shell) and is hardened against config a
+// writable worker can plant (it shares the repository's `.git/config`, `config.worktree`,
+// `info/attributes` and the worktree's `.gitattributes`), so the daemon's own checks
+// (status, merge-base, worktree add / remove) never run a command the worker chose:
+//   - `-c core.fsmonitor=false -c core.hooksPath=<null device>`: no fsmonitor command, no hooks;
+//   - `-c core.attributesFile=<null device>` and env `GIT_ATTR_NOSYSTEM=1`: no global / system
+//     attributes file;
+//   - env: every inherited `GIT_*` variable is dropped (a GIT_DIR / GIT_WORK_TREE /
+//     GIT_CONFIG_* in the daemon's env cannot redirect a check), then `GIT_CONFIG_NOSYSTEM=1`,
+//     `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`;
+//   - filter drivers: attributes can still name a filter from the worktree's `.gitattributes`
+//     or `info/attributes`, and the content-comparing commands (status, worktree add/remove,
+//     …) would run its `clean` / `smudge` / `process` command. Before each such command the
+//     daemon lists `filter.*` with `git config --show-scope` (reading config runs nothing) and,
+//     for every driver that a worker-writable scope (`local`, `worktree`) defines or
+//     overrides, passes `-c filter.<name>.{clean,smudge,process}=<the operator's global value,
+//     or empty>` and `-c filter.<name>.required=<global value, or false>`. An empty driver
+//     command is "no filter" to git, so a planted driver never runs, while the operator's own
+//     global drivers (e.g. git-lfs) keep working. A driver name git's `-c` cannot express
+//     (contains `=`) refuses the command (read as "not clean");
+//   - `status --ignore-submodules=all`: no recursion into a submodule's own config.
+// This keeps the daemon's verification results trustworthy; it is not an identity boundary
+// (the worker runs as the same OS user and could edit ~/.gitconfig). A missing git binary or
+// a cwd outside a git repository fails the attempt with `not_a_git_repo`.
 
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -72,23 +91,30 @@ export class SwarmWorktreeError extends Error {
 
 // ===== git (execFile, no shell) =====
 
-/**
- * Run git with an argument vector. Resolves `{ stdout, code }`; rejects only when git
- * itself cannot be started (ENOENT …), so callers can read non-zero exits as answers.
- * @param {string[]} args
- * @param {{ cwd?: string, execFileImpl?: typeof execFile, timeoutMs?: number }} [opts]
- */
-export const GIT_HARDENING_ARGS = Object.freeze(["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${devNull}`]);
+export const GIT_HARDENING_ARGS = Object.freeze([
+  "-c", "core.fsmonitor=false", "-c", `core.hooksPath=${devNull}`, "-c", `core.attributesFile=${devNull}`,
+]);
 
-export function runGit(args, opts = {}) {
-  const run = opts.execFileImpl ?? execFile;
+/** The daemon's git environment: the inherited env minus every `GIT_*`, plus the hardening vars. */
+export function sanitizedGitEnv(base = process.env) {
+  const env = {};
+  for (const [k, v] of Object.entries(base)) {
+    if (!/^GIT_/i.test(k)) env[k] = v;
+  }
+  return { ...env, GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
+}
+
+/** Commands that may run a filter driver (they compare or write worktree content). */
+const FILTER_COMMANDS = new Set(["status", "worktree", "checkout", "switch", "restore", "reset", "diff", "diff-index", "diff-files",
+  "ls-files", "update-index", "add", "stash", "commit", "merge", "rebase", "cherry-pick", "apply", "read-tree"]);
+const FILTER_VARS = ["clean", "smudge", "process"];
+const TRUSTED_SCOPES = new Set(["global", "command"]);
+
+function execGit(run, args, opts) {
   return new Promise((resolvePromise, reject) => {
-    // Worker-written repo config (core.fsmonitor, hooks) never runs code in a daemon check.
-    run("git", [...GIT_HARDENING_ARGS, ...args], {
+    run("git", args, {
       cwd: opts.cwd, encoding: "utf8", windowsHide: true, timeout: opts.timeoutMs ?? GIT_TIMEOUT_MS,
-      maxBuffer: 16 * 1024 * 1024,
-      // Never let a repo-local hook or credential prompt hang the daemon.
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+      maxBuffer: 16 * 1024 * 1024, env: sanitizedGitEnv(opts.env ?? process.env),
     }, (error, stdout, stderr) => {
       if (error && typeof error.code !== "number") {
         reject(error);
@@ -97,6 +123,77 @@ export function runGit(args, opts = {}) {
       resolvePromise({ stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), code: error ? error.code : 0 });
     });
   });
+}
+
+/** `filter.<name>.<var>` → [name, var], or null. */
+function splitFilterKey(key) {
+  const m = /^filter\.(.+)\.([^.]+)$/s.exec(key);
+  return m ? [m[1], m[2].toLowerCase()] : null;
+}
+
+/**
+ * The `-c` overrides that neutralise every filter driver a worker-writable config scope
+ * defines (see the header). `{ args }`, or `{ refused }` when a driver cannot be overridden.
+ */
+export async function filterOverrideArgs(opts = {}) {
+  const run = opts.execFileImpl ?? execFile;
+  // `filterCwd`: list the config the filter would actually be read from (`worktree remove`
+  // runs its clean check inside the target worktree, whose config.worktree the repo root
+  // does not see).
+  opts = { ...opts, cwd: opts.filterCwd ?? opts.cwd };
+  const base = [...GIT_HARDENING_ARGS, "config", "--null"];
+  let entries = [];
+  let scoped = true;
+  let listed = await execGit(run, [...base, "--show-scope", "--get-regexp", "^filter\\."], opts);
+  if (listed.code > 1) {
+    // git < 2.26 has no --show-scope: treat every driver as untrusted.
+    scoped = false;
+    listed = await execGit(run, [...base, "--get-regexp", "^filter\\."], opts);
+    if (listed.code > 1) return { args: [] }; // unreadable config: the command itself fails on it
+  }
+  const tokens = listed.stdout.split("\0").filter((t) => t !== "");
+  if (scoped) {
+    for (let i = 0; i + 1 < tokens.length; i += 2) entries.push({ scope: tokens[i], raw: tokens[i + 1] });
+  } else {
+    entries = tokens.map((raw) => ({ scope: "unknown", raw }));
+  }
+  const trusted = new Map();
+  const untrustedNames = new Set();
+  for (const { scope, raw } of entries) {
+    const nl = raw.indexOf("\n");
+    const key = nl === -1 ? raw : raw.slice(0, nl);
+    const value = nl === -1 ? "true" : raw.slice(nl + 1);
+    const parts = splitFilterKey(key);
+    if (!parts) continue;
+    const [name, variable] = parts;
+    if (TRUSTED_SCOPES.has(scope)) trusted.set(`${name}\0${variable}`, value);
+    else untrustedNames.add(name);
+  }
+  const args = [];
+  for (const name of untrustedNames) {
+    if (name.includes("=") || /[\0\n]/.test(name)) return { refused: `filter driver name ${JSON.stringify(name)} cannot be neutralised` };
+    for (const variable of FILTER_VARS) args.push("-c", `filter.${name}.${variable}=${trusted.get(`${name}\0${variable}`) ?? ""}`);
+    args.push("-c", `filter.${name}.required=${trusted.get(`${name}\0required`) ?? "false"}`);
+  }
+  return { args };
+}
+
+/**
+ * Run git with an argument vector. Resolves `{ stdout, code }`; rejects only when git
+ * itself cannot be started (ENOENT …), so callers can read non-zero exits as answers.
+ * Always hardened (see the header); content-comparing commands also get the filter overrides.
+ * @param {string[]} args
+ * @param {{ cwd?: string, filterCwd?: string, execFileImpl?: typeof execFile, timeoutMs?: number, env?: NodeJS.ProcessEnv }} [opts]
+ */
+export async function runGit(args, opts = {}) {
+  const run = opts.execFileImpl ?? execFile;
+  let filters = [];
+  if (FILTER_COMMANDS.has(args[0])) {
+    const override = await filterOverrideArgs(opts);
+    if (override.refused) return { stdout: "", stderr: `refused: ${override.refused}`, code: 128 };
+    filters = override.args;
+  }
+  return execGit(run, [...GIT_HARDENING_ARGS, ...filters, ...args], opts);
 }
 
 async function gitOk(args, opts) {
@@ -265,7 +362,7 @@ export async function ensureWorktree(params, opts = {}) {
  */
 export async function inspect(path, opts = {}) {
   if (!existsSync(path)) return { exists: false, clean: false, head: null, branch: null, dirty: [] };
-  const status = await runGit(["status", "--porcelain=v1", "--untracked-files=all"], { ...opts, cwd: path });
+  const status = await runGit(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=all"], { ...opts, cwd: path });
   const head = await runGit(["rev-parse", "HEAD"], { ...opts, cwd: path });
   const branch = await runGit(["symbolic-ref", "--quiet", "--short", "HEAD"], { ...opts, cwd: path });
   const dirty = status.code === 0 ? status.stdout.split(/\r?\n/).filter(Boolean) : ["(status unavailable)"];
@@ -319,27 +416,62 @@ export async function verifyDeliveredSha(path, { commitSha, startHead, branch },
   return { resolvedSha, descendsFromStartHead: descends === true, onBranch, reason };
 }
 
+/** True for a verify POST result worth retrying (no answer, 408, 429, 5xx). */
+function verifyRetryable(result) {
+  if (result?.ok) return false;
+  const status = result?.status ?? null;
+  return status === null || status === 408 || status === 429 || status >= 500;
+}
+
 /**
  * After the exit report: when the server answers with `verify` (a writable delivery awaiting
- * the daemon's check), run verifyDeliveredSha in the worktree and POST the result. Never throws.
+ * the daemon's check), run verifyDeliveredSha in the worktree and POST the result.
+ *
+ * The check uses the daemon's OWN recorded `startHead` and `branch` (`local`), never only the
+ * server's echo: a server-supplied value that differs from the local one fails the check
+ * (`start_head_mismatch` / `branch_mismatch`), and with no local value the check fails
+ * (`start_state_unknown`). The POST is retried with bounded backoff on 408 / 429 / 5xx /
+ * network errors.
+ *
+ * Resolves `true` once the verify settled (accepted, or refused with a final 4xx), `false`
+ * when it is still pending after every retry — the caller then keeps the attempt record so
+ * the restart reconcile re-sends the exit (whose response names the pending `verify` again).
+ * Resolves `true` when there is nothing to verify. Never throws.
+ * @param {{ startHead?: string|null, branch?: string|null }|null} [local]
  */
-export async function verifyAfterExit(rest, attemptUuid, verify, worktreePath, { logger = NOOP_LOGGER, ...opts } = {}) {
-  if (!verify?.deliveryUuid || typeof rest?.verify !== "function") return null;
+export async function verifyAfterExit(rest, attemptUuid, verify, worktreePath, local = null,
+  { logger = NOOP_LOGGER, attempts = 5, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), ...opts } = {}) {
+  if (!verify?.deliveryUuid || typeof rest?.verify !== "function") return true;
+  const fail = (reason) => ({ resolvedSha: null, descendsFromStartHead: false, onBranch: false, reason });
   let check;
+  const startHead = local?.startHead ?? null;
+  const branch = local?.branch ?? null;
   try {
-    check = worktreePath
-      ? await verifyDeliveredSha(worktreePath, verify, opts)
-      : { resolvedSha: null, descendsFromStartHead: false, onBranch: false, reason: "worktree_unknown" };
+    if (!worktreePath) check = fail("worktree_unknown");
+    else if (!startHead || !branch) check = fail("start_state_unknown");
+    else if (verify.startHead && String(verify.startHead).toLowerCase() !== String(startHead).toLowerCase()) check = fail("start_head_mismatch");
+    else if (verify.branch && verify.branch !== branch) check = fail("branch_mismatch");
+    else check = await verifyDeliveredSha(worktreePath, { commitSha: verify.commitSha, startHead, branch }, opts);
   } catch (error) {
-    check = { resolvedSha: null, descendsFromStartHead: false, onBranch: false, reason: "check_failed" };
+    check = fail("check_failed");
     logger.warn(`[Chorus] swarm SHA check for ${attemptUuid} failed: ${error?.message ?? error}`);
   }
   if (check.reason) logger.warn(`[Chorus] swarm delivery ${verify.deliveryUuid}: commit ${verify.commitSha} not verified (${check.reason})`);
-  try {
-    return await rest.verify(attemptUuid, { deliveryUuid: verify.deliveryUuid, ...check });
-  } catch {
-    return null;
+  for (let i = 0; i < attempts; i++) {
+    let result;
+    try {
+      result = await rest.verify(attemptUuid, { deliveryUuid: verify.deliveryUuid, ...check });
+    } catch {
+      result = { ok: false, status: null };
+    }
+    if (!verifyRetryable(result)) {
+      if (!result?.ok) logger.warn(`[Chorus] swarm verify for delivery ${verify.deliveryUuid} refused (${result?.status}); not retried`);
+      return true;
+    }
+    if (i < attempts - 1) await sleep(Math.min(8_000, 1_000 * 2 ** i));
   }
+  logger.warn(`[Chorus] swarm verify for delivery ${verify.deliveryUuid} could not be reported; the restart reconcile will retry`);
+  return false;
 }
 
 /** True when the worktree lock names exactly this attempt and pid (restart reconcile ownership proof). */
@@ -493,9 +625,14 @@ function pruneGenerations(dir, below) {
   }
 }
 
+/** The recorded process identity of a lock record (null for a pre-identity record). */
+function lockIdentity(lock) {
+  return lock && (lock.startTime || lock.bootId) ? { startTime: lock.startTime ?? null, bootId: lock.bootId ?? null } : null;
+}
+
 /** A pid that is not provably gone (alive, or alive-but-unidentifiable). */
-function pidPresent(pid, command, { identify }) {
-  return Number.isSafeInteger(pid) && pid > 0 && identify(pid, command) !== "gone";
+function pidPresent(lock, { identify }) {
+  return Number.isSafeInteger(lock.pid) && lock.pid > 0 && identify(lock.pid, lock.command, lockIdentity(lock)) !== "gone";
 }
 
 /**
@@ -522,12 +659,13 @@ function classifyHolder(dir, lock, { attemptUuid, holders, isAlive, identify, se
   const otherDaemonAlive = Number.isSafeInteger(lock.daemonPid) && lock.daemonPid > 0 && lock.daemonPid !== selfPid && isAlive(lock.daemonPid);
   if (attemptUuid && lock.attemptUuid === attemptUuid) {
     // The same attempt in another daemon process (or one this daemon lost track of).
-    if (pidPresent(lock.pid, lock.command, { identify })) return { state: "duplicate", reason: "other_process" };
+    if (pidPresent(lock, { identify })) return { state: "duplicate", reason: "other_process" };
     if (!Number.isSafeInteger(lock.pid) && otherDaemonAlive) return { state: "duplicate", reason: "other_daemon" };
     return { state: "free" };
   }
   if (Number.isSafeInteger(lock.pid) && lock.pid > 0) {
-    const identity = identify(lock.pid, lock.command);
+    // A recorded start time / boot id that differs from the live process = pid reused: gone.
+    const identity = identify(lock.pid, lock.command, lockIdentity(lock));
     if (identity === "gone") return { state: "free" };
     // Killable only when BOTH the process looks like our worker AND this host's
     // swarm-attempts.json recorded that attempt with that pid — a reused pid that happens to
@@ -552,7 +690,8 @@ function classifyHolder(dir, lock, { attemptUuid, holders, isAlive, identify, se
  *   identify?: (pid:number, command?:string|null)=>"gone"|"match"|"unknown",
  *   holders?: Map<string, any>, sleep?: (ms:number)=>Promise<void>, pollMs?: number,
  *   killImpl?: (pid:number, signal:string)=>void, isRecordedAttempt?: (attemptUuid:string, pid:number)=>boolean,
- *   beforeClaim?: (gen:number)=>Promise<void>|void }} opts
+ *   beforeClaim?: (gen:number)=>Promise<void>|void, noKill?: boolean }} opts
+ *   noKill: never interrupt a live holder — fail with worktree_busy instead (the removal claim)
  *   killImpl: injectable process.kill for killProcessTree; isRecordedAttempt: the swarm-attempts.json proof
  *   that a foreign lock's pid is this host's recorded worker (absent → never killed, busy);
  *   beforeClaim: test seam, awaited between "the holder is free" and creating the next generation
@@ -576,7 +715,7 @@ async function acquireLockNow(worktreePath, opts) {
   const logger = opts.logger ?? NOOP_LOGGER;
   const holders = opts.holders ?? processHolders;
   const isAlive = opts.isAlive ?? isPidAlive;
-  const identify = opts.identify ?? ((pid, command) => identifyPid(pid, command, { isAlive }));
+  const identify = opts.identify ?? ((pid, command, expected) => identifyPid(pid, command, { isAlive, expected }));
   const killer = opts.killer ?? killProcessTree;
   const killTimeoutMs = opts.killTimeoutMs ?? DEFAULT_KILL_TIMEOUT_MS;
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -615,6 +754,9 @@ async function acquireLockNow(worktreePath, opts) {
     }
     if (holder.state === "duplicate") {
       throw new SwarmWorktreeError("attempt_already_running", `Attempt ${attemptUuid} is already running in ${worktreePath} (${holder.reason}) — not starting a second writer`);
+    }
+    if (holder.state === "live" && opts.noKill) {
+      throw new SwarmWorktreeError("worktree_busy", `Worktree ${worktreePath} is held by a live attempt (not interrupted: noKill)`);
     }
     if (holder.state === "live" && !killed) {
       killed = true;
@@ -658,12 +800,17 @@ async function acquireLockNow(worktreePath, opts) {
     gen,
     lock: record,
     tookOver,
-    /** Record the writer's pid once the process exists (it is the identity a later daemon checks). */
-    setPid(pid, child = null) {
+    /**
+     * Record the writer's pid once the process exists, with its `{ startTime, bootId }`
+     * (readProcessIdentity): the identity a later daemon must match before it kills the pid.
+     */
+    setPid(pid, child = null, identity = null) {
       if (released || !Number.isSafeInteger(pid)) return;
       entry.pid = pid;
       entry.child = child;
       record.pid = pid;
+      record.startTime = identity?.startTime ?? null;
+      record.bootId = identity?.bootId ?? null;
       // Only our own generation is ever written; once superseded it is left alone.
       if (!isCurrent()) {
         logger.warn(`[Chorus] swarm worktree lock for ${worktreePath}: attempt ${attemptUuid} was superseded — pid not recorded`);
@@ -701,7 +848,7 @@ export function isLockHeld(worktreePath, opts = {}) {
   const isAlive = opts.isAlive ?? isPidAlive;
   const holder = classifyHolder(dir, readCurrent(dir).lock, {
     attemptUuid: null, holders: opts.holders ?? processHolders, isAlive,
-    identify: opts.identify ?? ((pid, command) => identifyPid(pid, command, { isAlive })),
+    identify: opts.identify ?? ((pid, command, expected) => identifyPid(pid, command, { isAlive, expected })),
     selfPid: process.pid, isRecordedAttempt: opts.isRecordedAttempt ?? null,
   });
   return holder.state !== "free";
@@ -750,15 +897,35 @@ export async function removeIfSafe(path, opts) {
     return { removed: false, reason: "missing" };
   }
   if (isLockHeld(path, opts)) return { removed: false, reason: "in_use" };
-  const state = await inspect(path, opts);
-  if (!state.clean) return { removed: false, reason: "dirty", dirty: state.dirty.slice(0, 20) };
-  // A stale lock (dead holder) is outside the tree, but drop it so nothing is left behind.
-  dropStaleLock(path, opts);
-  const cwd = opts.repoRoot && existsSync(opts.repoRoot) ? opts.repoRoot : path;
-  const result = await runGit(["worktree", "remove", path], { ...opts, cwd });
-  if (result.code !== 0) {
-    logger.warn(`[Chorus] swarm worktree ${path} could not be removed: ${result.stderr.trim().slice(0, 200)}`);
-    return { removed: false, reason: "remove_failed" };
+  // Hold a REMOVAL CLAIM on the lock from the clean check through `git worktree remove`: a
+  // writer that tries to start meanwhile sees a holder (in-process: still starting; another
+  // daemon process: this live daemon) and waits / fails `worktree_busy` instead of starting in
+  // a tree that is being removed. The claim never interrupts anyone (noKill, no wait).
+  let claim;
+  try {
+    claim = await acquireLock(path, {
+      attemptUuid: `removal:${randomBytes(8).toString("hex")}`, command: null, logger, killTimeoutMs: 0, noKill: true,
+      ...(opts.holders ? { holders: opts.holders } : {}), ...(opts.isAlive ? { isAlive: opts.isAlive } : {}),
+      ...(opts.identify ? { identify: opts.identify } : {}), ...(opts.isRecordedAttempt ? { isRecordedAttempt: opts.isRecordedAttempt } : {}),
+    });
+  } catch (error) {
+    if (error?.code === "worktree_busy") return { removed: false, reason: "in_use" };
+    throw error;
+  }
+  try {
+    const state = await inspect(path, opts);
+    if (!state.clean) return { removed: false, reason: "dirty", dirty: state.dirty.slice(0, 20) };
+    // A pre-0.26 daemon's in-tree lock file (ignored, but `worktree remove` would refuse it).
+    try { unlinkSync(join(path, SWARM_LOCK_FILE)); } catch { /* absent */ }
+    const cwd = opts.repoRoot && existsSync(opts.repoRoot) ? opts.repoRoot : path;
+    // filterCwd: `worktree remove` runs its clean check inside the target worktree.
+    const result = await runGit(["worktree", "remove", path], { ...opts, cwd, filterCwd: path });
+    if (result.code !== 0) {
+      logger.warn(`[Chorus] swarm worktree ${path} could not be removed: ${result.stderr.trim().slice(0, 200)}`);
+      return { removed: false, reason: "remove_failed" };
+    }
+  } finally {
+    claim.release();
   }
   // Drop the now-empty run directory (never anything with content).
   try { rmdirSync(dirname(path)); } catch { /* not empty / gone */ }
@@ -843,9 +1010,10 @@ export function createSwarmWorktreeManager(deps = {}) {
       workerUuid: payload.workerUuid,
       startHead,
       created: wt.created,
-      setPid: (pid, child) => lock.setPid(pid, child),
+      setPid: (pid, child, identity) => lock.setPid(pid, child, identity),
       /** After exit: check the DELIVERED commit the server names (`verify`) and report it. */
-      verifyDelivery: (rest, attemptUuid, verify) => verifyAfterExit(rest, attemptUuid, verify, wt.path, { logger, ...gitOpts }),
+      verifyDelivery: (rest, attemptUuid, verify) =>
+        verifyAfterExit(rest, attemptUuid, verify, wt.path, { startHead, branch: wt.branch }, { logger, ...gitOpts, ...deps.verifyOptions }),
       cleanup: () => lock.release(),
     };
   }

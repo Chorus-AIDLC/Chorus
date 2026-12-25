@@ -12,7 +12,8 @@ import {
   CLAUDE_READONLY_DENIED_TOOLS, SWARM_WORKER_CAPABILITY, classifyAttemptReport, classifySwarmExit,
   claudeReadonlyArgs, createBudgetProbe, createSwarmAttemptStore, createSwarmRestClient,
   createSwarmWorkerDispatcher, prepareSwarmAttempt, reconcileSwarmAttemptsOnStart, reportSwarmExit,
-  readClaudeSettingsEnv, swarmCapabilities, SwarmPrepareError,
+  readClaudeSettingsEnv, swarmCapabilities, SwarmPrepareError, SWARM_READONLY_ONLY_CAPABILITY,
+  compareProcessIdentity, identifyPid, readBootId, readProcessStartTime,
 } from "../swarm-worker.mjs";
 import { classifySelfCheck, createClaudeReadonlyLadder, startSelfCheckMcpServer } from "../swarm-selfcheck.mjs";
 import { parseScopedAnchor } from "../session-anchor.mjs";
@@ -29,10 +30,19 @@ const TOKEN = "chw_attempt_token";
 
 
 describe("capability + anchor", () => {
-  it("only claude-code and codex declare swarmWorker", () => {
-    expect(swarmCapabilities("claude-code")).toEqual([SWARM_WORKER_CAPABILITY]);
-    expect(swarmCapabilities("codex")).toEqual(["swarmWorker"]);
-    for (const other of ["agy", "trae", "kiro", "pi", "dsh", "offline"]) expect(swarmCapabilities(other)).toEqual([]);
+  it("only claude-code and codex declare swarmWorker; only a yolo daemon declares it without swarmReadonlyOnly", () => {
+    expect(swarmCapabilities("claude-code", "yolo")).toEqual([SWARM_WORKER_CAPABILITY]);
+    expect(swarmCapabilities("codex", "yolo")).toEqual(["swarmWorker"]);
+    expect(SWARM_READONLY_ONLY_CAPABILITY).toBe("swarmReadonlyOnly");
+    // chorus mode (the default, and anything that is not yolo): readonly attempts only
+    for (const mode of ["chorus", undefined, "bogus"]) {
+      expect(swarmCapabilities("claude-code", mode)).toEqual(["swarmWorker", "swarmReadonlyOnly"]);
+      expect(swarmCapabilities("codex", mode)).toEqual(["swarmWorker", "swarmReadonlyOnly"]);
+    }
+    for (const other of ["agy", "trae", "kiro", "pi", "dsh", "offline"]) {
+      expect(swarmCapabilities(other, "yolo")).toEqual([]);
+      expect(swarmCapabilities(other, "chorus")).toEqual([]);
+    }
   });
 
   it("parseScopedAnchor returns kind swarm with worker uuid and attempt", () => {
@@ -104,6 +114,22 @@ describe("prepareSwarmAttempt — credential isolation and ladders", () => {
     await expect(prepareSwarmAttempt({ payload: swarmPayload({ token: null }), creds: CREDS, cwd: "/r", backend: "claude-code" })).rejects.toMatchObject({ exitReason: "token_unavailable" });
     await expect(prepareSwarmAttempt({ payload: swarmPayload(), creds: CREDS, cwd: "/r", backend: "agy" })).rejects.toBeInstanceOf(SwarmPrepareError);
     await expect(prepareSwarmAttempt({ payload: swarmPayload({ mode: "writable" }), creds: CREDS, cwd: "/r", backend: "claude-code" })).rejects.toMatchObject({ exitReason: "worktree_unavailable" });
+  });
+
+  it("a chorus-mode daemon refuses a writable attempt (writable_requires_yolo) before touching git; readonly still runs", async () => {
+    const prepareWorktree = vi.fn();
+    for (const backend of ["claude-code", "codex"]) {
+      await expect(prepareSwarmAttempt({ payload: swarmPayload({ mode: "writable" }), creds: CREDS, cwd: "/r", backend,
+        permissionMode: "chorus", prepareWorktree })).rejects.toMatchObject({ exitReason: "writable_requires_yolo" });
+    }
+    expect(prepareWorktree).not.toHaveBeenCalled();
+    const readonly = await prepareSwarmAttempt({ payload: swarmPayload(), creds: CREDS, cwd: "/r", backend: "codex", permissionMode: "chorus" });
+    expect(readonly.levels.readonlyEnforcement).toBe("harness_sandbox");
+    readonly.cleanup();
+    const yolo = await prepareSwarmAttempt({ payload: swarmPayload({ mode: "writable" }), creds: CREDS, cwd: "/r", backend: "codex",
+      permissionMode: "yolo", prepareWorktree: async () => ({ cwd: "/r/wt", path: "/r/wt", branch: "chorus/swarm/x/w1", startHead: "a".repeat(40) }) });
+    expect(yolo.cwd).toBe("/r/wt");
+    yolo.cleanup();
   });
 });
 
@@ -238,6 +264,15 @@ describe("REST classification + client", () => {
     expect(await reportSwarmExit({ exit: down }, "a", { exitReason: "x" }, { sleep: async () => {}, attempts: 3 })).toBe(false);
     expect(down).toHaveBeenCalledTimes(3);
   });
+
+  it("reportSwarmExit is unsettled while the follow-up verify is still pending (onAccepted → false)", async () => {
+    const exit = vi.fn(async () => ({ ok: true, data: { verify: { deliveryUuid: "d" } } }));
+    expect(await reportSwarmExit({ exit }, "a", { exitReason: "x" }, { onAccepted: async () => false })).toBe(false);
+    expect(await reportSwarmExit({ exit }, "a", { exitReason: "x" }, { onAccepted: async () => { throw new Error("boom"); } })).toBe(false);
+    expect(await reportSwarmExit({ exit }, "a", { exitReason: "x" }, { onAccepted: async () => true })).toBe(true);
+    expect(await reportSwarmExit({ exit }, "a", { exitReason: "x" }, { onAccepted: async () => null })).toBe(true);
+    expect(exit).toHaveBeenCalledTimes(4); // the exit itself is never re-sent in-process
+  });
 });
 
 describe("router hook: received at enqueue; a non-current attempt is final", () => {
@@ -285,8 +320,8 @@ describe("restart reconciliation", () => {
     const dir = mkdtempSync(join(tmpdir(), "swarm-store-"));
     try {
       const store = createSwarmAttemptStore({ path: join(dir, "swarm-attempts.json") });
-      store.record({ attemptUuid: "a1", agentUuid: "agent-1", connectionUuid: "conn-old", pid: 4242, command: "/bin/claude" });
-      store.record({ attemptUuid: "a2", agentUuid: "agent-1", connectionUuid: "conn-old", pid: 4343, command: "/bin/claude" });
+      store.record({ attemptUuid: "a1", agentUuid: "agent-1", connectionUuid: "conn-old", pid: 4242, command: "/bin/claude", startTime: "linux:100", bootId: "boot-1" });
+      store.record({ attemptUuid: "a2", agentUuid: "agent-1", connectionUuid: "conn-old", pid: 4343, command: "/bin/claude", startTime: "linux:200", bootId: "boot-1" });
       store.record({ attemptUuid: "other", agentUuid: "agent-2", connectionUuid: "c", pid: 1, command: "x" });
       const alive = new Set([4242]);
       const killPid = vi.fn((pid) => alive.delete(pid));
@@ -294,6 +329,7 @@ describe("restart reconciliation", () => {
       const outcomes = await reconcileSwarmAttemptsOnStart({
         store, agentUuid: "agent-1", rest: { exit }, logger: silent,
         isAlive: (pid) => alive.has(pid), inspectPid: () => true, killPid, sleep: async () => {},
+        bootId: () => "boot-1", readIdentity: () => ({ startTime: "linux:100", bootId: "boot-1" }),
       });
       expect(killPid).toHaveBeenCalledExactlyOnceWith(4242);
       expect(exit.mock.calls).toEqual([
@@ -312,10 +348,11 @@ describe("restart reconciliation", () => {
     const dir = mkdtempSync(join(tmpdir(), "swarm-store-"));
     try {
       const store = createSwarmAttemptStore({ path: join(dir, "s.json") });
-      store.record({ attemptUuid: "a1", agentUuid: "agent-1", connectionUuid: "c", pid: 99, command: "claude" });
+      store.record({ attemptUuid: "a1", agentUuid: "agent-1", connectionUuid: "c", pid: 99, command: "claude", startTime: "s", bootId: "b" });
       const killPid = vi.fn();
       await reconcileSwarmAttemptsOnStart({ store, agentUuid: "agent-1", rest: { exit: async () => ({ ok: false, status: null }) },
-        isAlive: () => true, inspectPid: () => false, killPid, sleep: async () => {}, reportOptions: { attempts: 1 } });
+        isAlive: () => true, inspectPid: () => false, killPid, sleep: async () => {}, reportOptions: { attempts: 1 },
+        bootId: () => "b", readIdentity: () => ({ startTime: "s", bootId: "b" }) });
       expect(killPid).not.toHaveBeenCalled();
       expect(store.list("agent-1")).toHaveLength(1);
     } finally {
@@ -324,10 +361,11 @@ describe("restart reconciliation", () => {
   });
 
   it("an alive pid that is not provably ours (identity or worktree-lock owner) is never killed and never reported gone", async () => {
+    const id = { startTime: "linux:1", bootId: "boot-1" };
     const store = { list: () => [
-      { attemptUuid: "a1", agentUuid: "agent-1", connectionUuid: "c", pid: 11, command: "claude" },
-      { attemptUuid: "a2", agentUuid: "agent-1", connectionUuid: "c", pid: 12, command: "claude", worktree: "/wt/2" },
-      { attemptUuid: "a3", agentUuid: "agent-1", connectionUuid: "c", pid: 13, command: "claude", worktree: "/wt/3" },
+      { attemptUuid: "a1", agentUuid: "agent-1", connectionUuid: "c", pid: 11, command: "claude", ...id },
+      { attemptUuid: "a2", agentUuid: "agent-1", connectionUuid: "c", pid: 12, command: "claude", worktree: "/wt/2", ...id },
+      { attemptUuid: "a3", agentUuid: "agent-1", connectionUuid: "c", pid: 13, command: "claude", worktree: "/wt/3", ...id },
     ], remove: vi.fn() };
     const alive = new Set([11, 12, 13]);
     const killPid = vi.fn((pid) => alive.delete(pid));
@@ -337,7 +375,7 @@ describe("restart reconciliation", () => {
       store, agentUuid: "agent-1", rest: { exit }, logger: silent, isAlive: (pid) => alive.has(pid),
       inspectPid: (pid) => pid !== 11, // a1: identity ambiguous (e.g. a Windows shim / reused pid)
       confirmOwner: (entry) => entry.attemptUuid === "a3", // a2: its worktree lock names someone else
-      killPid, sleep: async () => {}, killWaitMs: 0, verifyDelivery,
+      killPid, sleep: async () => {}, killWaitMs: 0, verifyDelivery, bootId: () => "boot-1", readIdentity: () => id,
     });
     expect(killPid).toHaveBeenCalledExactlyOnceWith(13);
     expect(outcomes.map((o) => [o.attemptUuid, o.pidGone])).toEqual([["a1", false], ["a2", false], ["a3", true]]);
@@ -345,6 +383,144 @@ describe("restart reconciliation", () => {
     expect(store.remove).toHaveBeenCalledExactlyOnceWith("a3");
     // the dead leftover's delivery is verified on its own worktree
     expect(verifyDelivery).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attemptUuid: "a3", worktree: "/wt/3" }), { deliveryUuid: "d3", commitSha: "abcdef1" });
+  });
+});
+
+describe("restart reconciliation: process identity (start time + boot id)", () => {
+  const base = { agentUuid: "agent-1", connectionUuid: "c", command: "claude" };
+  async function reconcile(entries, { live, boot = "boot-1", alive = new Set(entries.map((e) => e.pid)) } = {}) {
+    const store = { list: () => entries, remove: vi.fn() };
+    const killPid = vi.fn((pid) => alive.delete(pid));
+    const exit = vi.fn(async () => ({ ok: true }));
+    const outcomes = await reconcileSwarmAttemptsOnStart({
+      store, agentUuid: "agent-1", rest: { exit }, logger: silent, isAlive: (pid) => alive.has(pid),
+      inspectPid: () => true, killPid, sleep: async () => {}, killWaitMs: 0,
+      bootId: () => boot, readIdentity: (pid) => live[pid] ?? { startTime: null, bootId: null },
+    });
+    return { killPid, exit, outcomes, store };
+  }
+
+  it("same boot + same start time: killed (readonly and writable alike) and reported gone", async () => {
+    const { killPid, outcomes, store } = await reconcile([
+      { ...base, attemptUuid: "ro", pid: 21, startTime: "linux:5", bootId: "boot-1" },
+      { ...base, attemptUuid: "rw", pid: 22, startTime: "linux:6", bootId: "boot-1", worktree: "/wt/1" },
+    ], { live: { 21: { startTime: "linux:5", bootId: "boot-1" }, 22: { startTime: "linux:6", bootId: "boot-1" } } });
+    expect(killPid.mock.calls).toEqual([[21], [22]]);
+    expect(outcomes.map((o) => o.pidGone)).toEqual([true, true]);
+    expect(store.remove.mock.calls).toEqual([["ro"], ["rw"]]);
+  });
+
+  it("a pid reused by another process (start time differs) is never killed; the recorded worker is reported gone", async () => {
+    const { killPid, exit, outcomes } = await reconcile([
+      { ...base, attemptUuid: "ro", pid: 31, startTime: "linux:5", bootId: "boot-1" },
+      { ...base, attemptUuid: "rw", pid: 32, startTime: "linux:6", bootId: "boot-1", worktree: "/wt/1" },
+    ], { live: { 31: { startTime: "linux:999", bootId: "boot-1" }, 32: { startTime: "linux:777", bootId: "boot-1" } } });
+    expect(killPid).not.toHaveBeenCalled();
+    expect(outcomes.map((o) => o.pidGone)).toEqual([true, true]);
+    expect(exit.mock.calls.map(([, b]) => b)).toEqual([
+      { exitReason: "daemon_restart", pidGone: true, connectionUuid: "c" }, { exitReason: "daemon_restart", pidGone: true, connectionUuid: "c" }]);
+  });
+
+  it("an entry from a different boot is discarded without killing anything (daemon_restart, pidGone)", async () => {
+    // e.g. after a reboot an interactive `claude` happens to hold the recorded pid and its start time is unknown
+    const { killPid, exit, store } = await reconcile([
+      { ...base, attemptUuid: "ro", pid: 41, startTime: "linux:5", bootId: "boot-OLD" },
+      { ...base, attemptUuid: "rw", pid: 42, startTime: "linux:5", bootId: "boot-OLD", worktree: "/wt/1" },
+    ], { live: { 41: { startTime: "linux:5", bootId: "boot-1" }, 42: { startTime: "linux:5", bootId: "boot-1" } } });
+    expect(killPid).not.toHaveBeenCalled();
+    expect(exit.mock.calls.map(([a, b]) => [a, b.exitReason, b.pidGone])).toEqual([["ro", "daemon_restart", true], ["rw", "daemon_restart", true]]);
+    expect(store.remove).toHaveBeenCalledTimes(2);
+  });
+
+  it("an unreadable live identity or a legacy record without one is never killed and never reported gone", async () => {
+    const { killPid, outcomes, store } = await reconcile([
+      { ...base, attemptUuid: "legacy", pid: 51 },
+      { ...base, attemptUuid: "probe-failed", pid: 52, startTime: "win32:2026-12-25T00:00:00.0000000Z", bootId: "b" },
+    ], { boot: "b", live: { 52: { startTime: null, bootId: "b" } } });
+    expect(killPid).not.toHaveBeenCalled();
+    expect(outcomes.map((o) => o.pidGone)).toEqual([false, false]);
+    expect(store.remove).not.toHaveBeenCalled();
+  });
+
+  it("compareProcessIdentity: same / different / unknown", () => {
+    expect(compareProcessIdentity({ startTime: "a", bootId: "b" }, { startTime: "a", bootId: "b" })).toBe("same");
+    expect(compareProcessIdentity({ startTime: "a", bootId: "b" }, { startTime: "x", bootId: "b" })).toBe("different");
+    expect(compareProcessIdentity({ startTime: "a", bootId: "b" }, { startTime: null, bootId: "c" })).toBe("different");
+    expect(compareProcessIdentity({ startTime: "a", bootId: "b" }, { startTime: null, bootId: "b" })).toBe("unknown");
+    expect(compareProcessIdentity({}, { startTime: "a", bootId: "b" })).toBe("unknown");
+    expect(compareProcessIdentity(null, null)).toBe("unknown");
+  });
+
+  it("identifyPid with an expected identity: reused pid → gone, unproven → never match", () => {
+    const exec = () => "  77 /usr/bin/claude -p\n";
+    const opts = { platform: "linux", exec, isAlive: () => true };
+    expect(identifyPid(77, "claude", opts)).toBe("match"); // no recorded identity: the command check alone
+    expect(identifyPid(77, "claude", { ...opts, expected: { startTime: "linux:1", bootId: "b" }, readIdentity: () => ({ startTime: "linux:1", bootId: "b" }) })).toBe("match");
+    expect(identifyPid(77, "claude", { ...opts, expected: { startTime: "linux:1", bootId: "b" }, readIdentity: () => ({ startTime: "linux:2", bootId: "b" }) })).toBe("gone");
+    expect(identifyPid(77, "claude", { ...opts, expected: { startTime: "linux:1", bootId: "b" }, readIdentity: () => ({ startTime: "linux:1", bootId: "z" }) })).toBe("gone");
+    expect(identifyPid(77, "claude", { ...opts, expected: { startTime: "linux:1", bootId: "b" }, readIdentity: () => ({ startTime: null, bootId: null }) })).toBe("unknown");
+  });
+
+  it("identity probes per platform: Linux /proc, macOS ps + sysctl, Windows CIM (best-effort), and null on failure", () => {
+    // comm with spaces and parens; starttime is field 22
+    const stat = "1234 (my (weird) cmd) S 1 1234 1234 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10";
+    const files = { "/proc/1234/stat": stat, "/proc/sys/kernel/random/boot_id": "6f1c-boot\n" };
+    const readFile = (p) => { if (!(p in files)) throw new Error("ENOENT"); return files[p]; };
+    expect(readProcessStartTime(1234, { platform: "linux", readFile })).toBe("linux:987654");
+    expect(readProcessStartTime(99, { platform: "linux", readFile })).toBeNull();
+    expect(readBootId({ platform: "linux", readFile })).toBe("6f1c-boot");
+
+    const macExec = (cmd, args) => {
+      if (cmd === "ps") { expect(args).toEqual(["-o", "lstart=", "-p", "1234"]); return "Wed Dec 25  09:00:01 2026\n"; }
+      if (cmd === "sysctl") return "{ sec = 1766650000, usec = 123456 } Wed Dec 25 08:00:00 2026\n";
+      throw new Error(cmd);
+    };
+    expect(readProcessStartTime(1234, { platform: "darwin", exec: macExec })).toBe("ps:Wed Dec 25 09:00:01 2026");
+    expect(readBootId({ platform: "darwin", exec: macExec })).toBe("1766650000.123456");
+
+    const winCalls = [];
+    const winExec = (cmd, args) => {
+      winCalls.push([cmd, args.at(-1)]);
+      return args.at(-1).includes("Win32_Process") ? "2026-12-25T09:00:01.1234560Z\r\n" : "2026-12-25T07:00:00.0000000Z\r\n";
+    };
+    expect(readProcessStartTime(1234, { platform: "win32", exec: winExec })).toBe("win32:2026-12-25T09:00:01.1234560Z");
+    expect(readBootId({ platform: "win32", exec: winExec })).toBe("2026-12-25T07:00:00.0000000Z");
+    expect(winCalls[0][0]).toBe("powershell.exe");
+    expect(winCalls[0][1]).toContain("ProcessId=1234");
+    // no PowerShell / a probe failure: unreadable (never a match, so never killed)
+    const broken = () => { throw new Error("ENOENT"); };
+    expect(readProcessStartTime(1234, { platform: "win32", exec: broken })).toBeNull();
+    expect(readBootId({ platform: "win32", exec: broken })).toBeNull();
+    expect(readProcessStartTime(1234, { platform: "win32", exec: () => "" })).toBeNull();
+    expect(readProcessStartTime(-1)).toBeNull();
+  });
+
+  it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("reads this process's own identity on the host", () => {
+    const a = readProcessStartTime(process.pid);
+    expect(a).toEqual(expect.any(String));
+    expect(readProcessStartTime(process.pid)).toBe(a);
+    expect(readBootId()).toEqual(expect.any(String));
+  });
+
+  it("a restart with a pending verify keeps the record until the verify settles", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "swarm-store-"));
+    try {
+      const store = createSwarmAttemptStore({ path: join(dir, "s.json") });
+      store.record({ ...base, attemptUuid: "rw", pid: 61, startTime: "linux:1", bootId: "b", worktree: "/wt/1", startHead: "a".repeat(40), branch: "chorus/swarm/x/w1" });
+      // the exit endpoint re-returns the pending verify on every (idempotent) exit
+      const exit = vi.fn(async () => ({ ok: true, data: { verify: { deliveryUuid: "d1", commitSha: "abcdef1" } } }));
+      const verifyDelivery = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      const run = () => reconcileSwarmAttemptsOnStart({ store, agentUuid: "agent-1", rest: { exit }, logger: silent,
+        isAlive: () => false, sleep: async () => {}, verifyDelivery, bootId: () => "b" });
+      expect((await run())[0]).toMatchObject({ pidGone: true, settled: false });
+      expect(store.list("agent-1")).toHaveLength(1); // pending: kept for the next start
+      expect((await run())[0]).toMatchObject({ pidGone: true, settled: true });
+      expect(store.list("agent-1")).toEqual([]);
+      expect(verifyDelivery).toHaveBeenNthCalledWith(2, expect.objectContaining({ attemptUuid: "rw", startHead: "a".repeat(40), branch: "chorus/swarm/x/w1" }),
+        { deliveryUuid: "d1", commitSha: "abcdef1" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

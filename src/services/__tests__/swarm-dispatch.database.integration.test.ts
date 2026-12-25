@@ -453,6 +453,10 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect([d1.shaVerification, d2.shaVerification]).toEqual(["pending", "pending"]);
       const exit1 = await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "exited", pidGone: true });
       expect(exit1.verify).toEqual({ deliveryUuid: d1.uuid, commitSha: "deadbee1", startHead: start, branch: w1.branch });
+      // Idempotent: a repeated exit (the daemon's verify POST was lost; its restart reconcile
+      // re-sends the exit) names the still-pending verify again.
+      const exit1Again = await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "daemon_restart", pidGone: true });
+      expect(exit1Again).toMatchObject({ outcome: "exited", verify: exit1.verify });
       // REST: the daemon could not resolve the SHA in the worktree → unverified.
       const post = (attemptUuid: string, body: unknown) => routes.verify.POST(
         req(`/api/daemon/swarm-attempts/${attemptUuid}/verify`, { method: "POST", bearer: apiKey, body }), params(attemptUuid));
@@ -461,6 +465,8 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       // decided once: a later contradicting report changes nothing
       expect((await dsp.verifyDeliverySha(agent(), a1.uuid, { connectionUuid, deliveryUuid: d1.uuid, resolvedSha: full("deadbee1"), descendsFromStartHead: true, onBranch: true })))
         .toMatchObject({ shaVerification: "unverified", changed: false });
+      // once decided, a further exit has nothing left to verify
+      expect((await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "daemon_restart", pidGone: true })).verify).toBeNull();
       expect((await post(a1.uuid, { connectionUuid })).status).toBe(400);
       expect((await post(a1.uuid, { connectionUuid: "other", deliveryUuid: d1.uuid })).status).toBe(404);
       const exit2 = await dsp.reportAttemptExit(agent(), a2.uuid, { connectionUuid, exitReason: "exited", pidGone: true });

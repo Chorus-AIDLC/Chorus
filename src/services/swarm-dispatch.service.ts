@@ -761,6 +761,9 @@ export async function reportAttemptExit(
   return {
     attempt: toAttemptDTO(attempt), current: isCurrent(run, worker, attempt), outcome: result.outcome,
     // Writable: the delivered commit the daemon must now verify in the worktree (verifyDeliverySha).
+    // Idempotent: EVERY exit report (also a repeat for an attempt that already ended, e.g. the
+    // daemon's restart reconcile after its verify POST was lost) re-returns it while the
+    // delivery is still `pending`; null once it was decided.
     verify: run.mode === "writable" ? await pendingVerification(auth.companyUuid, attempt) : null,
   };
 }
