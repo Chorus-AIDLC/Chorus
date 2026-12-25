@@ -46,18 +46,20 @@ describe("confirmSwarmPlanFromPending", () => {
     expect(swarm.confirmPlan).not.toHaveBeenCalled();
   });
 
-  it("maps a racing stale_plan_version to stale and other swarm errors to their message", async () => {
+  it("maps a racing stale_plan_version to stale and other swarm errors to their code (translated client-side)", async () => {
     swarm.confirmPlan.mockRejectedValueOnce(new swarm.SwarmError("stale_plan_version"));
     expect(await confirmSwarmPlanFromPending("r1", "2", "k")).toEqual({ success: false, code: "stale" });
     swarm.confirmPlan.mockRejectedValueOnce(new swarm.SwarmError("target_not_actionable", "The task is done; the swarm run was cancelled"));
-    expect(await confirmSwarmPlanFromPending("r1", "2", "k")).toEqual({ success: false, error: "The task is done; the swarm run was cancelled" });
+    expect(await confirmSwarmPlanFromPending("r1", "2", "k")).toEqual({ success: false, swarmCode: "target_not_actionable" });
+    swarm.confirmPlan.mockRejectedValueOnce(new swarm.SwarmError("writable_requires_yolo", "Writable swarm runs are unavailable"));
+    expect(await confirmSwarmPlanFromPending("r1", "2", "k")).toEqual({ success: false, swarmCode: "writable_requires_yolo" });
   });
 
   it("refuses unauthenticated callers and hidden runs", async () => {
     mockAuth.mockResolvedValueOnce(null);
-    expect(await confirmSwarmPlanFromPending("r1", "2", "k")).toEqual({ success: false, error: "Unauthorized" });
+    expect(await confirmSwarmPlanFromPending("r1", "2", "k")).toEqual({ success: false, swarmCode: "unauthorized" });
     swarm.getRun.mockRejectedValueOnce(new swarm.SwarmError("forbidden", "No access"));
-    expect(await confirmSwarmPlanFromPending("r1", "2", "k")).toEqual({ success: false, error: "No access" });
+    expect(await confirmSwarmPlanFromPending("r1", "2", "k")).toEqual({ success: false, swarmCode: "forbidden" });
   });
 
   it("rethrows non-swarm errors", async () => {

@@ -2743,7 +2743,13 @@
       "idempotency_conflict": "This request was already used for another run",
       "forbidden": "You are not allowed to do this",
       "user_only": "Only a human user can do this",
-      "invalid_transition": "The run is no longer in a state that allows this"
+      "invalid_transition": "The run is no longer in a state that allows this",
+      "writable_requires_yolo": "Writable runs are unavailable: the main agent's daemon runs in chorus mode (readonly workers only). Use readonly, or restart the daemon in yolo mode.",
+      "not_found": "The swarm run or its target was not found",
+      "not_main_agent": "Only the main agent can do this",
+      "no_capable_daemon": "No swarm-capable daemon is online for the main agent",
+      "no_root_idea": "The target is not linked to an Idea",
+      "unauthorized": "Your session expired. Sign in again"
     },
     "section": {
       "title": "Swarm runs",
@@ -2756,6 +2762,7 @@
       "confirmTitle": "Confirm swarm plan",
       "confirmDescription": "The main agent proposed this plan. Confirming starts the run.",
       "noCapableDaemon": "No swarm-capable daemon is online for the main agent right now. The run can start; its workers wait until one connects.",
+      "writableUnavailable": "Writable is unavailable: the main agent's daemon runs in chorus mode, so its workers can only read. Readonly runs work. To run writable workers, restart the daemon in yolo mode.",
       "goal": "Goal",
       "goalPlaceholder": "What should the swarm achieve?",
       "mode": "Mode",
@@ -2942,7 +2949,8 @@
         "queue_stalled": "the daemon received it but never started it",
         "aggregation_timeout": "the main agent did not finalize within 24 hours",
         "worktree_dirty": "the worktree has uncommitted changes",
-        "start_head_diverged": "the worktree HEAD no longer descends from the base commit"
+        "start_head_diverged": "the worktree HEAD no longer descends from the base commit",
+        "writable_requires_yolo": "the daemon runs in chorus mode (readonly only); writable needs a yolo daemon"
       },
       "worktree": {
         "active": "active",

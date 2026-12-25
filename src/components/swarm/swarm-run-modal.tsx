@@ -53,7 +53,7 @@ import type {
   SwarmRunEventDTO,
   SwarmWorkerDTO,
 } from "@/services/swarm-run.types";
-import { cancelSwarmRun, fetchSwarmRun, mergeEvents, replaySwarmEvents } from "./swarm-client";
+import { cancelSwarmRun, fetchSwarmRun, mergeEvents, replaySwarmEvents, swarmErrorText } from "./swarm-client";
 import { useSwarmModalOptional } from "./swarm-modal-context";
 import {
   ATTEMPT_STATUS_KEYS,
@@ -181,7 +181,8 @@ export function useSwarmRunData(runUuid: string | null) {
         setRun(runResult.data);
         setError(null);
       } else {
-        setError(runResult.message);
+        // The error CODE: the view translates it (never the server's English message).
+        setError(runResult.code);
       }
       if (eventResult.ok && eventResult.data.length > 0) {
         lastSeqRef.current = Math.max(lastSeqRef.current, ...eventResult.data.map((e) => e.seq));
@@ -273,26 +274,33 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
   const [workerUuid, setWorkerUuid] = useState<string | null>(initialWorkerUuid ?? null);
   const [cancelTarget, setCancelTarget] = useState<{ workerUuid?: string } | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  // Synchronous double-click guard: state updates land after the second click's handler.
+  const cancelInFlight = useRef(false);
   const now = useNow();
 
   const doCancel = async () => {
-    if (!cancelTarget || cancelling) return;
+    if (!cancelTarget || cancelInFlight.current) return;
+    cancelInFlight.current = true;
     setCancelling(true);
-    const result = await cancelSwarmRun(runUuid, cancelTarget.workerUuid);
-    setCancelling(false);
-    setCancelTarget(null);
-    if (result.ok) {
-      toast.success(t(cancelTarget.workerUuid ? "cancel.workerDone" : "cancel.runDone"));
-      void refresh();
-    } else {
-      toast.error(`${t("serverError.generic")}: ${result.message}`);
+    try {
+      const result = await cancelSwarmRun(runUuid, cancelTarget.workerUuid);
+      setCancelTarget(null);
+      if (result.ok) {
+        toast.success(t(cancelTarget.workerUuid ? "cancel.workerDone" : "cancel.runDone"));
+        void refresh();
+      } else {
+        toast.error(swarmErrorText(t, result.code));
+      }
+    } finally {
+      cancelInFlight.current = false;
+      setCancelling(false);
     }
   };
 
   if (!run) {
     return (
       <div className="flex flex-1 items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
-        {error ? <span role="alert" className="text-destructive">{error}</span> : <><Loader2 className="h-4 w-4 animate-spin" />{t("loading")}</>}
+        {error ? <span role="alert" className="text-destructive">{swarmErrorText(t, error)}</span> : <><Loader2 className="h-4 w-4 animate-spin" />{t("loading")}</>}
       </div>
     );
   }

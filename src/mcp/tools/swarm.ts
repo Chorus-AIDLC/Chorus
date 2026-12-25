@@ -54,10 +54,18 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
   registerPermissionedTool(server, auth, "task:write", "chorus_swarm_propose_plan", {
     description:
       "Propose a swarm plan (parallel workers of yourself) on a Task, Idea or Proposal you own. " +
-      "The run waits in pending_confirmation until a human confirms it; nothing is dispatched before that.",
-    inputSchema: z.object({ targetType, targetUuid: z.string().describe("Target UUID"), plan: planSchema }),
-  }, async ({ targetType: type, targetUuid, plan }) =>
-    call(() => swarm.proposePlan(auth, { targetType: type, targetUuid, plan })));
+      "The run waits in pending_confirmation until a human confirms it; nothing is dispatched before that. " +
+      "Pass an idempotencyKey so a retried call returns the same run. A writable plan fails writable_requires_yolo " +
+      "when your only swarm-capable daemon runs in chorus mode (readonly workers only).",
+    inputSchema: z.object({
+      targetType,
+      targetUuid: z.string().describe("Target UUID"),
+      plan: planSchema,
+      idempotencyKey: z.string().min(8).max(200).optional()
+        .describe("Optional key (8-200 chars): a retry with the same key returns the same pending run"),
+    }),
+  }, async ({ targetType: type, targetUuid, plan, idempotencyKey }) =>
+    call(() => swarm.proposePlan(auth, { targetType: type, targetUuid, plan, idempotencyKey })));
 
   registerPermissionedTool(server, auth, "task:write", "chorus_swarm_update_plan", {
     description: "Edit a swarm plan still awaiting confirmation (bumps planVersion; widening it requires re-confirmation).",
@@ -69,7 +77,8 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
       "Launch a swarm goal request (status requested) that a human submitted on a target you own, after a " +
       "swarm_requested wake. The request is the authorisation: the run goes to running and dispatches with no " +
       "further confirmation. The budget comes from the requested tier — budget fields in the plan are ignored. " +
-      "Idempotent: a repeat returns the same run. Decline instead with chorus_swarm_cancel and a reason.",
+      "Idempotent: a repeat returns the same run. Decline instead with chorus_swarm_cancel and a reason. " +
+      "A writable plan fails writable_requires_yolo when your only swarm-capable daemon runs in chorus mode.",
     inputSchema: z.object({ runUuid: z.string().describe("Swarm run UUID (from the swarm_requested wake)"), plan: planSchema }),
   }, async ({ runUuid, plan }) => call(() => swarm.launchRequestedRun(auth, runUuid, plan)));
 

@@ -35,17 +35,23 @@ export function useSwarmAction(
   const modal = useSwarmModalOptional();
   const [eligibility, setEligibility] = useState<SwarmEligibility | null>(null);
   const [failed, setFailed] = useState(false);
+  // Which target the state above belongs to: a new target is "checking" until ITS answer
+  // arrives (never the previous target's eligibility, which could open the wrong dialog).
+  const [checkedFor, setCheckedFor] = useState<string | null>(null);
   const enabled = !!modal && !!targetUuid;
+  const targetKey = targetUuid ? `${targetType}:${targetUuid}` : null;
 
   useEffect(() => {
     if (!enabled || !targetUuid) return;
     let cancelled = false;
     void fetchSwarmEligibility(targetType, targetUuid).then((result) => {
       if (cancelled) return;
+      setCheckedFor(`${targetType}:${targetUuid}`);
       if (result.ok) {
         setEligibility(result.data);
         setFailed(false);
       } else {
+        setEligibility(null);
         setFailed(true);
       }
     });
@@ -54,9 +60,10 @@ export function useSwarmAction(
     };
   }, [enabled, targetType, targetUuid, refreshKey]);
 
+  const current = checkedFor === targetKey;
   let disabledReason: string | undefined;
-  if (failed) disabledReason = t("eligibility.unavailable");
-  else if (!eligibility) disabledReason = t("eligibility.checking");
+  if (current && failed) disabledReason = t("eligibility.unavailable");
+  else if (!current || !eligibility) disabledReason = t("eligibility.checking");
   else if (!eligibility.eligible) disabledReason = t(`eligibility.${eligibility.reason ?? "forbidden"}`);
 
   return {

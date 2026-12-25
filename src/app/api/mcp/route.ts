@@ -84,7 +84,8 @@ export async function POST(request: NextRequest) {
 
     // Swarm worker token: only the worker allow-list, never the agent's full surface.
     if (apiKey.startsWith(WORKER_TOKEN_PREFIX)) {
-      return handleWorkerRequest(request, apiKey);
+      // Awaited inside the try: a rejection gets the logged, structured 500 below.
+      return await handleWorkerRequest(request, apiKey);
     }
 
     const validation = await validateApiKey(apiKey);

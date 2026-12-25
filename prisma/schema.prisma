@@ -1,8 +1,9 @@
 // prisma/schema.prisma
 
 generator client {
-  provider = "prisma-client"
-  output   = "../src/generated/prisma"
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
@@ -1158,7 +1159,9 @@ model SwarmRun {
   confirmedVersion     Int?
   confirmedByUuid      String?
   confirmedAt          DateTime?
-  startIdempotencyKey  String?   @unique
+  startIdempotencyKey  String? // unique per company: @@unique([companyUuid, startIdempotencyKey])
+  // Optional key of the agent's propose call (a transport retry returns the same pending plan).
+  proposeIdempotencyKey String?
   spawnDepth           Int       @default(0) // always 0 in v1 (workers never spawn workers)
   maxWorkers           Int
   workerTimeoutSec     Int
@@ -1192,6 +1195,9 @@ model SwarmRun {
   @@index([status])
   // Sweeper passes: requested / pending_confirmation expiry by age.
   @@index([status, createdAt])
+  // Idempotency keys are client-chosen: scoped per company (no cross-tenant collision).
+  @@unique([companyUuid, startIdempotencyKey])
+  @@unique([companyUuid, proposeIdempotencyKey])
 }
 
 model SwarmWorker {
@@ -1302,6 +1308,8 @@ model SwarmRunEvent {
 
   @@unique([runUuid, seq])
   @@index([companyUuid, type, wakeDeliveredAt])
+  // Completion re-drive (redriveCompletions): open outbox entries only, oldest first, across companies.
+  @@index([createdAt], map: "SwarmRunEvent_completed_undelivered_idx", where: raw("\"type\" = 'completed' AND \"wakeDeliveredAt\" IS NULL"))
 }
 
 // Per-attempt worker credential (chw_ token). Table only in this change's first

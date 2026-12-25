@@ -2743,7 +2743,13 @@
       "idempotency_conflict": "このリクエストは別の実行で使用済みです",
       "forbidden": "この操作は許可されていません",
       "user_only": "この操作は人間のユーザーのみ可能です",
-      "invalid_transition": "実行は現在この操作を許可しない状態です"
+      "invalid_transition": "実行は現在この操作を許可しない状態です",
+      "writable_requires_yolo": "書き込み可能な実行は利用できません：メインエージェントのデーモンが chorus モード（読み取り専用ワーカーのみ）で動作しています。読み取り専用を使うか、デーモンを yolo モードで再起動してください。",
+      "not_found": "Swarm 実行またはその対象が見つかりません",
+      "not_main_agent": "この操作はメインエージェントのみ実行できます",
+      "no_capable_daemon": "メインエージェントに Swarm 対応のオンラインデーモンがありません",
+      "no_root_idea": "対象が Idea に紐づいていません",
+      "unauthorized": "セッションの有効期限が切れました。再度サインインしてください"
     },
     "section": {
       "title": "Swarm 実行",
@@ -2756,6 +2762,7 @@
       "confirmTitle": "Swarm プランを確認",
       "confirmDescription": "メインエージェントが提案したプランです。確認すると実行が始まります。",
       "noCapableDaemon": "現在、メインエージェントに Swarm 対応のデーモンがオンラインではありません。実行は開始でき、ワーカーは接続を待ちます。",
+      "writableUnavailable": "書き込み可能モードは利用できません：メインエージェントのデーモンが chorus モードで動作しているため、ワーカーは読み取りのみ可能です。読み取り専用の実行は利用できます。書き込み可能なワーカーを使うには、デーモンを yolo モードで再起動してください。",
       "goal": "目標",
       "goalPlaceholder": "Swarm で何を達成しますか？",
       "mode": "モード",
@@ -2942,7 +2949,8 @@
         "queue_stalled": "デーモンが受信しましたが開始されませんでした",
         "aggregation_timeout": "メインエージェントが 24 時間以内に完了処理をしませんでした",
         "worktree_dirty": "ワークツリーに未コミットの変更があります",
-        "start_head_diverged": "ワークツリーの HEAD がベースコミットから派生していません"
+        "start_head_diverged": "ワークツリーの HEAD がベースコミットから派生していません",
+        "writable_requires_yolo": "デーモンが chorus モード（読み取り専用）で動作しています。書き込み可能な実行には yolo モードのデーモンが必要です"
       },
       "worktree": {
         "active": "使用中",

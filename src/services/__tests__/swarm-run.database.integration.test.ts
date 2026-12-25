@@ -892,15 +892,15 @@ describe("swarm-run.service on a real database", () => {
       const launched = await svc.launchRequestedRun(freshAgent(), run.uuid, plan);
       expect(launched).toMatchObject({
         status: "running", goal: "audit in two shards", requestGoal: "audit", budgetTier: "small",
-        // $1 over 2 workers × 2 attempts: the tier USD stays a real run-level ceiling.
-        budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.25, maxAttemptsPerWorker: 2,
+        // $1 / 200k tokens over 2 workers × 2 attempts: the tier stays a real run-level ceiling.
+        budgetTokens: 200_000, workerBudgetTokens: 50_000, workerBudgetUsd: 0.25, maxAttemptsPerWorker: 2,
         planVersion: 2, confirmedVersion: 2, confirmedByUuid: userUuid, executionHost: "box", executionCwd: "/repo",
       });
       expect(launched.workers.map((w) => w.status)).toEqual(["dispatched", "dispatched"]);
       const launchEvent = (await events(run.uuid)).find((e) => e.type === "launched")!;
       expect(launchEvent.payload).toMatchObject({
-        planVersion: 2, budgetTier: "small", budgetTokens: 200_000, workerBudgetTokens: 100_000,
-        derivedBudgets: { budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.25, maxAttemptsPerWorker: 2 },
+        planVersion: 2, budgetTier: "small", budgetTokens: 200_000, workerBudgetTokens: 50_000,
+        derivedBudgets: { budgetTokens: 200_000, workerBudgetTokens: 50_000, workerBudgetUsd: 0.25, maxAttemptsPerWorker: 2 },
       });
       const again = await svc.launchRequestedRun(freshAgent(), run.uuid, { ...PLAN, workers: [PLAN.workers[0]] });
       expect(again.uuid).toBe(run.uuid);
@@ -1044,14 +1044,16 @@ describe("swarm-run.service on a real database", () => {
     it("derives tier budgets and validates requests", () => {
       expect(svc.deriveTierBudgets("medium", 3)).toEqual({ budgetTokens: 1_000_000, workerBudgetTokens: 333_333, workerBudgetUsd: 1.66, maxAttemptsPerWorker: 1 });
       expect(svc.deriveTierBudgets("medium", 3, 2)).toMatchObject({ workerBudgetUsd: 0.83, maxAttemptsPerWorker: 2 });
-      expect(svc.deriveTierBudgets("large", 8, 5)).toEqual({ budgetTokens: 4_000_000, workerBudgetTokens: 500_000, workerBudgetUsd: 0.5, maxAttemptsPerWorker: 5 });
+      expect(svc.deriveTierBudgets("large", 8, 5)).toEqual({ budgetTokens: 4_000_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.5, maxAttemptsPerWorker: 5 });
       // Small, 8 workers × 5 attempts would need $2 at the 0.05 floor: attempts are clamped to 2.
-      expect(svc.deriveTierBudgets("small", 8, 5)).toEqual({ budgetTokens: 200_000, workerBudgetTokens: 25_000, workerBudgetUsd: 0.06, maxAttemptsPerWorker: 2 });
+      expect(svc.deriveTierBudgets("small", 8, 5)).toEqual({ budgetTokens: 200_000, workerBudgetTokens: 12_500, workerBudgetUsd: 0.06, maxAttemptsPerWorker: 2 });
       for (const tier of ["small", "medium", "large"]) {
         for (let workers = 1; workers <= 8; workers++) {
           for (let attempts = 1; attempts <= 5; attempts++) {
             const b = svc.deriveTierBudgets(tier, workers, attempts);
             expect(workers * b.maxAttemptsPerWorker * b.workerBudgetUsd!).toBeLessThanOrEqual(svc.SWARM_BUDGET_TIERS[tier as "small"]!.usd + 1e-9);
+            // Tokens are a per-attempt cap too: every attempt that can run fits in the tier.
+            expect(workers * b.maxAttemptsPerWorker * b.workerBudgetTokens!).toBeLessThanOrEqual(svc.SWARM_BUDGET_TIERS[tier as "small"]!.tokens);
           }
         }
       }
@@ -1189,6 +1191,159 @@ describe("swarm-run.service on a real database", () => {
       spies.forEach((spy) => spy.mockRestore());
       expect(listed.length).toBeLessThanOrEqual(svc.MAX_RUNS_PER_IDEA);
       expect(listed[0].usage).toMatchObject({ knownCacheReadTokens: 0, knownCacheCreationTokens: 0 });
+    });
+  });
+
+  // ===== Review 2 fixes (swarm run b75bdcb3) =====
+
+  describe("review 2: completion outbox, chorus-mode daemons, idempotency scope", () => {
+    const WRITABLE = { ...PLAN, mode: "writable", baseSha: "abcdef1234567", workers: PLAN.workers.map((w, i) => ({ ...w, writeScope: [`src/${i}/**`] })) };
+    const later = () => new Date(Date.now() + 10_000);
+    const completionTurns = () => db.daemonSessionTurn.count({ where: { trigger: "swarm_run_completed", session: { companyUuid } } });
+    beforeEach(async () => {
+      // The re-drive passes are global: close every earlier test's open outboxes / requests.
+      await db.swarmRunEvent.updateMany({ where: { type: "completed", wakeDeliveredAt: null }, data: { wakeDeliveredAt: new Date() } });
+      await db.swarmRun.updateMany({ where: { status: "requested" }, data: { status: "cancelled" } });
+    });
+
+    it("a manual finalize closes the completion outbox: a daemon coming online later gets no swarm_run_completed wake", async () => {
+      const run = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
+      await svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() });
+      // The main agent's daemon goes offline; the run completes; the wake stays undelivered.
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline", lastSeenAt: new Date(Date.now() - 10 * 60_000) } });
+      await db.swarmWorker.updateMany({ where: { runUuid: run.uuid }, data: { status: "succeeded" } });
+      expect(await db.$transaction((t) => svc.maybeComplete(t, { uuid: run.uuid, companyUuid }))).toBe(true);
+      expect(await svc.deliverCompletion(companyUuid, run.uuid)).toMatchObject({ delivered: false, awaitingDaemon: true });
+      const open = (await events(run.uuid)).find((e) => e.type === "completed")!;
+      expect(open.wakeDeliveredAt).toBeNull();
+      // The main agent finalizes anyway (e.g. from another session that read getRun).
+      expect((await svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [] })).status).toBe("completed");
+      expect((await db.swarmRunEvent.findUniqueOrThrow({ where: { uuid: open.uuid } })).wakeDeliveredAt).not.toBeNull();
+      // The daemon comes online: the re-drive finds nothing; no wake turn is created.
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
+      expect(await svc.redriveCompletions({ olderThanMs: 0, now: later() })).toBe(0);
+      expect(await completionTurns()).toBe(0);
+      // A stray open entry for a finished run (an older finalize, or a race) is closed without a wake.
+      await db.swarmRunEvent.update({ where: { uuid: open.uuid }, data: { wakeDeliveredAt: null } });
+      expect(await svc.redriveCompletions({ olderThanMs: 0, now: later() })).toBe(0);
+      expect(await svc.deliverCompletion(companyUuid, run.uuid)).toMatchObject({ delivered: false });
+      expect((await db.swarmRunEvent.findUniqueOrThrow({ where: { uuid: open.uuid } })).wakeDeliveredAt).not.toBeNull();
+      expect(await completionTurns()).toBe(0);
+      // Only the notification written while the daemon was offline: no second wake notice.
+      expect(await db.notification.count({ where: { companyUuid, action: "swarm_run_completed", recipientType: "agent" } })).toBe(1);
+    });
+
+    it("the completion re-drive is served by a partial index on open completed events", async () => {
+      const rows = await db.$queryRaw<Array<{ indexdef: string }>>`
+        SELECT indexdef FROM pg_indexes WHERE indexname = 'SwarmRunEvent_completed_undelivered_idx'`;
+      expect(rows).toHaveLength(1);
+      expect(rows[0].indexdef).toMatch(/WHERE .*type.* = 'completed'.*wakeDeliveredAt.* IS NULL/);
+    });
+
+    it("a chorus-mode (swarmReadonlyOnly) daemon: writable propose / start / confirm / launch fail writable_requires_yolo; readonly works", async () => {
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker", "swarmReadonlyOnly"] } });
+      const yolo = { code: "writable_requires_yolo", status: 409 };
+      await expect(svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: WRITABLE, idempotencyKey: key() }))
+        .rejects.toMatchObject({ swarmCode: yolo.code, status: yolo.status, message: expect.stringContaining("chorus mode") });
+      await expect(svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: WRITABLE }))
+        .rejects.toMatchObject({ swarmCode: yolo.code });
+      expect(await db.swarmRun.count({ where: { companyUuid } })).toBe(0);
+      expect((await startTaskRun()).executionHost).toBe("box");
+      expect(await svc.getSwarmEligibility(freshUser(), "task", taskUuid)).toMatchObject({
+        eligible: true, capableDaemon: true, writableAvailable: false, connection: { uuid: connectionUuid, readonlyOnly: true },
+      });
+      // Goal request: the wake tells the agent; a writable launch is refused and the request stays requested.
+      const request = await svc.requestRun(freshUser(), { targetType: "task", targetUuid: taskUuid, request: { goal: "fix it" }, idempotencyKey: key() });
+      const wake = await db.notification.findFirstOrThrow({ where: { companyUuid, action: "swarm_requested", entityUuid: taskUuid } });
+      expect(wake.message).toContain(svc.REQUEST_READONLY_ONLY_NOTE.trim());
+      expect(wake.message).toContain("writable_requires_yolo");
+      await expect(svc.launchRequestedRun(freshAgent(), request.uuid, WRITABLE)).rejects.toMatchObject({ swarmCode: yolo.code });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: request.uuid } })).status).toBe("requested");
+      expect((await svc.launchRequestedRun(freshAgent(), request.uuid, PLAN)).status).toBe("running");
+      // A yolo daemon of the same agent makes writable available (the readonly-only one is skipped).
+      const other = await db.daemonConnection.create({ data: {
+        companyUuid, agentUuid, clientType: "codex", status: "online", host: "box", cwd: "/yolo", lastSeenAt: new Date(), capabilities: ["swarmWorker"],
+      } });
+      expect((await svc.getSwarmEligibility(freshUser(), "task", taskUuid)).writableAvailable).toBe(true);
+      const pending = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: WRITABLE });
+      // It goes away before confirmation: confirm is refused, the plan stays pending.
+      await db.daemonConnection.update({ where: { uuid: other.uuid }, data: { status: "offline" } });
+      await expect(svc.confirmPlan(freshUser(), pending.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: yolo.code });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: pending.uuid } })).status).toBe("pending_confirmation");
+      // No capable daemon at all: writable may still start and wait (unchanged behaviour).
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
+      expect((await svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: WRITABLE, idempotencyKey: key() })).executionHost).toBeNull();
+      expect(svc.buildRequestMessage({ uuid: "r", requestGoal: "g", goal: "g", budgetTier: "small" }, { writableUnavailable: true }))
+        .toBe(`Swarm request r, budget tier small ($1, 200000 tokens). Goal: g${svc.REQUEST_READONLY_ONLY_NOTE}`);
+    });
+
+    it("an idempotency replay re-checks project access", async () => {
+      const k = key();
+      const first = await svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k });
+      const admin = (await db.user.create({ data: { companyUuid, oidcSub: `admin-${Math.random()}` } })).uuid;
+      await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: admin, role: "admin" } });
+      // Ada loses access to the (now private) project.
+      await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "private", createdByUuid: admin } });
+      await expect(svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k }))
+        .rejects.toMatchObject({ status: 404 });
+      const pending = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN }).catch(() => null);
+      expect(pending).toBeNull(); // the agent has no access either (private project, not a member)
+      await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid, role: "editor" } });
+      expect((await svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k })).uuid).toBe(first.uuid);
+      // confirmPlan's key replay is re-checked too.
+      const kc = key();
+      await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "public" } });
+      const proposed = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
+      await svc.confirmPlan(freshUser(), proposed.uuid, { planVersion: 1, idempotencyKey: kc });
+      await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "private" } });
+      await db.projectMember.deleteMany({ where: { projectUuid, userUuid } });
+      await expect(svc.confirmPlan(freshUser(), proposed.uuid, { planVersion: 1, idempotencyKey: kc })).rejects.toMatchObject({ status: 404 });
+    });
+
+    it("start idempotency keys are unique per company, not across companies", async () => {
+      const k = key();
+      const mine = await svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k });
+      const otherCompany = (await db.company.create({ data: { name: "other co" } })).uuid;
+      const otherUser = (await db.user.create({ data: { companyUuid: otherCompany, oidcSub: `sub-${Math.random()}`, name: "Bo" } })).uuid;
+      const otherAgent = (await db.agent.create({ data: { companyUuid: otherCompany, name: "Kim", ownerUuid: otherUser } })).uuid;
+      const otherProject = (await db.project.create({ data: { companyUuid: otherCompany, name: "Q", visibility: "public" } })).uuid;
+      const otherIdea = (await db.idea.create({ data: {
+        companyUuid: otherCompany, projectUuid: otherProject, title: "I", createdByUuid: otherUser, assigneeType: "agent", assigneeUuid: otherAgent,
+      } })).uuid;
+      const bo = { type: "user", companyUuid: otherCompany, actorUuid: otherUser, name: "Bo" } as Auth;
+      // Same key in another company: no idempotency_conflict (no cross-tenant oracle / pre-claim).
+      const theirs = await svc.requestRun(bo, { targetType: "idea", targetUuid: otherIdea, request: { goal: "g" }, idempotencyKey: k });
+      expect(theirs.uuid).not.toBe(mine.uuid);
+      expect(await db.swarmRun.count({ where: { startIdempotencyKey: k } })).toBe(2);
+      // Within a company the key is still taken: another user of the same company conflicts.
+      const eve = (await db.user.create({ data: { companyUuid, oidcSub: `sub-${Math.random()}`, name: "Eve" } })).uuid;
+      await expect(svc.startPlan({ ...user, actorUuid: eve } as Auth, { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k }))
+        .rejects.toMatchObject({ swarmCode: "idempotency_conflict" });
+      const indexes = await db.$queryRaw<Array<{ indexdef: string }>>`
+        SELECT indexdef FROM pg_indexes WHERE indexname = 'SwarmRun_companyUuid_startIdempotencyKey_key'`;
+      expect(indexes[0].indexdef).toMatch(/UNIQUE INDEX .*"companyUuid", "startIdempotencyKey"/);
+    });
+
+    it("proposePlan accepts an optional idempotency key: a retry returns the same pending run", async () => {
+      const k = key();
+      const [a, b] = await Promise.all([
+        svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k }),
+        svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k }),
+      ]);
+      expect(a.uuid).toBe(b.uuid);
+      expect((await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k })).uuid).toBe(a.uuid);
+      expect(await db.swarmRun.count({ where: { companyUuid, status: "pending_confirmation" } })).toBe(1);
+      await expect(svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN, idempotencyKey: k }))
+        .rejects.toMatchObject({ swarmCode: "idempotency_conflict" });
+      await expect(svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: "short" }))
+        .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      // Without a key every call is a new plan (unchanged).
+      await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: null });
+      expect(await db.swarmRun.count({ where: { companyUuid, status: "pending_confirmation" } })).toBe(3);
+      // Confirming the keyed plan does not disturb its propose key.
+      await svc.confirmPlan(freshUser(), a.uuid, { planVersion: 1, idempotencyKey: key() });
+      expect((await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k })).uuid).toBe(a.uuid);
     });
   });
 });

@@ -32,7 +32,7 @@ import {
 
 export type PendingActionResult =
   | { success: true; warning?: "noteFailed" }
-  | { success: false; code?: "stale"; error?: string };
+  | { success: false; code?: "stale"; error?: string; swarmCode?: string };
 
 const STALE: PendingActionResult = { success: false, code: "stale" };
 
@@ -129,14 +129,15 @@ const SWARM_STALE_CODES = new Set(["stale_plan_version", "invalid_transition", "
 function swarmFailure(error: unknown): PendingActionResult {
   if (error instanceof SwarmError) {
     if (SWARM_STALE_CODES.has(error.swarmCode)) return STALE;
-    return { success: false, error: error.message };
+    // The code only: the client shows its translated label (the message is English).
+    return { success: false, swarmCode: error.swarmCode };
   }
   throw error;
 }
 
 async function guardSwarmRun(runUuid: string, expectedVersion: string) {
   const auth = await getServerAuthContext();
-  if (!auth) return { ok: false as const, result: { success: false, error: "Unauthorized" } as PendingActionResult };
+  if (!auth) return { ok: false as const, result: { success: false, swarmCode: "unauthorized" } as PendingActionResult };
   try {
     const run = await getRun(auth, runUuid);
     if (run.status !== "pending_confirmation" || String(run.planVersion) !== expectedVersion) {

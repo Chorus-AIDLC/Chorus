@@ -145,6 +145,35 @@ describe("UseSwarmButton", () => {
     expect(screen.queryByTestId("swarm-plan-dialog")).toBeNull();
   });
 
+  it("a target change resets eligibility: the new target is checking until its own answer arrives", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    handler = (url) => (url.includes("targetUuid=t1") ? ok(eligibility()) : undefined);
+    const view = renderShell(<UseSwarmButton targetType="task" targetUuid="t1" />);
+    const button = await screen.findByTestId("use-swarm-button");
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
+    fetchMock.mockImplementationOnce(async () => {
+      await gate;
+      return { ok: true, status: 200, json: async () => ({ success: true, data: eligibility({ eligible: false, reason: "no_agent_owner" }) }) } as Response;
+    });
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <SwarmModalProvider>
+          <UseSwarmButton targetType="task" targetUuid="t2" />
+          <SwarmRunModal />
+          <SwarmPlanDialog />
+        </SwarmModalProvider>
+      </NextIntlClientProvider>,
+    );
+    const next = screen.getByTestId("use-swarm-button");
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    expect(next.textContent).toContain(en.swarm.eligibility.checking);
+    fireEvent.click(next);
+    expect(screen.queryByTestId("swarm-plan-dialog")).toBeNull();
+    release();
+    await waitFor(() => expect(next.textContent).toContain(en.swarm.eligibility.no_agent_owner));
+  });
+
   it("renders nothing outside the shell provider", () => {
     handler = () => undefined;
     render(
@@ -224,7 +253,20 @@ describe("SwarmPlanDialog (create)", () => {
       : prev(url, init));
     fireEvent.click(within(dialog).getByTestId("swarm-plan-start"));
     const alert = await within(dialog).findByTestId("swarm-plan-error");
-    expect(alert.textContent).toBe(`${en.swarm.serverError.target_not_actionable}: The task is done`);
+    // Translated by code; the server's English message is never shown.
+    expect(alert.textContent).toBe(en.swarm.serverError.target_not_actionable);
+  });
+
+  it("tells the user writable is unavailable on a chorus-mode daemon and disables the option", async () => {
+    handler = (url) => (url.includes("/eligibility")
+      ? ok(eligibility({ writableAvailable: false, connection: { uuid: "c1", host: "h", cwd: "/r", clientType: "claude_code", readonlyOnly: true } }))
+      : undefined);
+    renderShell(<UseSwarmButton targetType="task" targetUuid="t1" title="Task T" />);
+    const button = await screen.findByTestId("use-swarm-button");
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("false"));
+    fireEvent.click(button);
+    const dialog = await screen.findByTestId("swarm-plan-dialog");
+    expect(within(dialog).getByTestId("swarm-writable-unavailable").textContent).toBe(en.swarm.plan.writableUnavailable);
   });
 });
 
@@ -390,8 +432,8 @@ describe("SwarmPlanDialog (confirm)", () => {
     const confirm = await screen.findByTestId("swarm-plan-confirm");
     fireEvent.click(confirm);
     const alert = await screen.findByTestId("swarm-plan-error");
-    expect(alert.textContent).toContain(en.swarm.serverError.stale_plan_version);
-    expect(alert.textContent).toContain("current 4");
+    expect(alert.textContent).toBe(en.swarm.serverError.stale_plan_version);
+    expect(alert.textContent).not.toContain("current 4");
   });
 });
 
@@ -481,6 +523,41 @@ describe("SwarmRunModal", () => {
       },
     };
   }
+
+  it("translates a load failure by code; an unknown code gets the generic message, never raw text", async () => {
+    handler = (url) => (url === "/api/swarm-runs/r1"
+      ? { status: 404, body: { success: false, error: { code: "not_found", message: "Swarm run not found" } } }
+      : url.startsWith("/api/swarm-runs/r1/events") ? ok({ events: [], lastSeq: 0 }) : undefined);
+    renderShell(<Opener run="r1" />);
+    fireEvent.click(screen.getByText("open-run"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(en.swarm.serverError.not_found);
+    cleanup();
+    handler = (url) => (url === "/api/swarm-runs/r1" ? { status: 500, body: { success: false, error: "Internal boom" } } : undefined);
+    renderShell(<Opener run="r1" />);
+    fireEvent.click(screen.getByText("open-run"));
+    expect((await screen.findByRole("alert")).textContent).toBe(en.swarm.serverError.generic);
+  });
+
+  it("cancel: a synchronous double click sends one POST, and a failure toast is translated", async () => {
+    const { toast } = await import("sonner");
+    let cancels = 0;
+    setup();
+    const prev = handler;
+    handler = (url, init) => {
+      if (url === "/api/swarm-runs/r1/cancel" && init?.method === "POST") {
+        cancels++;
+        return { status: 409, body: { success: false, error: { code: "invalid_transition", message: "Run is aggregating" } } };
+      }
+      return prev(url, init);
+    };
+    fireEvent.click(await screen.findByTestId("swarm-cancel-run"));
+    const confirm = await screen.findByTestId("swarm-cancel-confirm");
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(en.swarm.serverError.invalid_transition));
+    expect(cancels).toBe(1);
+  });
 
   it("Overview shows the run state, budget and cancel controls", async () => {
     setup();

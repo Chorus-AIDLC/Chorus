@@ -531,6 +531,44 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       }
     });
 
+    it("chorus-mode daemon (swarmReadonlyOnly): writable is refused at start, never dispatched, and its exit is not retried", async () => {
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker", "swarmReadonlyOnly"] } });
+      // Start: a writable plan whose only capable daemon is readonly-only is refused up front.
+      await expect(startRun(WRITABLE)).rejects.toMatchObject({ swarmCode: "writable_requires_yolo", status: 409 });
+      expect(await db.swarmRun.count({ where: { companyUuid } })).toBe(0);
+      // Readonly still runs on it.
+      expect((await startRun()).workers.every((w) => w.status === "dispatched")).toBe(true);
+      // Eligibility tells the UI.
+      const elig = await json(await routes.eligibility.GET(req(`/api/swarm-runs/eligibility?targetType=task&targetUuid=${taskUuid}`, { asUser: true }), params("")));
+      expect(elig.body.data).toMatchObject({ eligible: true, capableDaemon: true, writableAvailable: false, connection: { readonlyOnly: true } });
+      // A writable run already fixed on this place (the daemon reconnected in chorus mode):
+      // its undispatched workers fail writable_requires_yolo instead of being dispatched.
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker"] } });
+      const run = await startRun(WRITABLE);
+      const a1 = await attemptOf(run.uuid, 1);
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker", "swarmReadonlyOnly"] } });
+      // Defence in depth: the daemon refused the attempt; the reason is not retryable.
+      expect((await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "writable_requires_yolo", pidGone: true })).outcome).toBe("failed");
+      expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: a1.workerUuid } })).toMatchObject({ status: "failed", failureReason: "writable_requires_yolo" });
+      expect(dsp.NON_RETRYABLE_EXIT_REASONS.has("writable_requires_yolo")).toBe(true);
+      const w2 = await db.swarmWorker.findFirstOrThrow({ where: { runUuid: run.uuid, index: 2 } });
+      await db.swarmAttempt.updateMany({ where: { workerUuid: w2.uuid }, data: { status: "lost", endedAt: new Date(), exitConfirmedAt: new Date() } });
+      await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { status: "retrying" } });
+      const before = await db.swarmAttempt.count({ where: { runUuid: run.uuid } });
+      expect((await dsp.dispatchPending(companyUuid, run.uuid)).waiting).toBe("writable_requires_yolo");
+      expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(before);
+      expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: w2.uuid } })).toMatchObject({ status: "failed", failureReason: "writable_requires_yolo" });
+      // A yolo connection in the fixed place is used instead of the chorus-mode one.
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker"] } });
+      const yolo = await db.daemonConnection.create({ data: {
+        companyUuid, agentUuid, clientType: "codex", status: "online", host: "box", cwd: "/repo", lastSeenAt: new Date(Date.now() - 1000), capabilities: ["swarmWorker"],
+      } });
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker", "swarmReadonlyOnly"], lastSeenAt: new Date() } });
+      const fixed = await db.swarmRun.findFirstOrThrow({ where: { uuid: run.uuid } });
+      expect((await dsp.findExecutionConnection(fixed))?.uuid).toBe(yolo.uuid);
+      expect((await dsp.findExecutionConnection({ ...fixed, mode: "readonly" }))?.uuid).toBe(connectionUuid);
+    });
+
     it("worktree report: removed only after merged; retained writes worktree_retained once; main agent only", async () => {
       const run = await startRun(WRITABLE);
       const [w1, w2] = run.workers;
@@ -1095,7 +1133,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       const plan = { ...PLAN, budgetTokens: 5_000_000, workerBudgetTokens: 5_000_000 };
       const launched = await rpc(apiKey, "chorus_swarm_launch", { runUuid, plan });
       expect(launched.isError).toBe(false);
-      expect(launched.value).toMatchObject({ status: "running", budgetTokens: 200_000, workerBudgetTokens: 100_000, workerBudgetUsd: 0.25, maxAttemptsPerWorker: 2 });
+      expect(launched.value).toMatchObject({ status: "running", budgetTokens: 200_000, workerBudgetTokens: 50_000, workerBudgetUsd: 0.25, maxAttemptsPerWorker: 2 });
       expect((await attemptsOf(runUuid)).map((a) => a.attempt)).toEqual([1, 1]);
       const again = await rpc(apiKey, "chorus_swarm_launch", { runUuid, plan });
       expect(again.value.uuid).toBe(runUuid);

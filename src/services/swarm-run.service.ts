@@ -30,7 +30,7 @@ import {
 } from "@/services/project-access.service";
 import { STALE_THRESHOLD_MS } from "@/services/daemon-connection.service";
 import * as notificationService from "@/services/notification.service";
-import { createTurnAndResolveTarget } from "@/services/notification-turn";
+import { createTurnAndResolveTarget, resolveSwarmCapableConnection } from "@/services/notification-turn";
 import { createWakeContext } from "@/services/daemon-wake-context";
 import { revokeForRun, scrubAttemptTokens, swarmWorkerAudit, swarmWorkerLabel } from "@/services/swarm-credential.service";
 import { createActivity } from "@/services/activity.service";
@@ -71,6 +71,7 @@ import {
   type SwarmRunListItemDTO,
   type SwarmRunDetailDTO,
   type SwarmRunEventDTO,
+  type SwarmMode,
   type SwarmTargetType,
   type SwarmUsageDTO,
   type SwarmWorkerDTO,
@@ -541,21 +542,32 @@ function assertActionable(owner: SwarmOwner): void {
 interface KeyedCreate {
   targetType: string;
   targetUuid: string;
-  /** `request` = a goal request (requestRun), `plan` = a plan card (startPlan). */
+  /** `request` = a goal request (requestRun), `plan` = a plan card (startPlan / proposePlan). */
   kind: "request" | "plan";
 }
 
 /**
- * The run an idempotency key already created, or null. A key reused by another actor, for
- * another target, or for the other kind of create (goal request vs plan card) is an
- * `idempotency_conflict` — a replay never returns a run the new call did not describe.
+ * The run an idempotency key already created, or null. Keys are unique per company, never
+ * across companies. A key reused by another actor, for another target, or for the other
+ * kind of create (goal request vs plan card) is an `idempotency_conflict` — a replay never
+ * returns a run the new call did not describe. A replay re-checks the caller's read access
+ * to the run's project (access may have been revoked since the first call).
+ * `scope: "propose"` looks up the agent propose key instead of the start / confirm key.
  */
-async function findRunByKey(auth: AuthContext, key: string, expected?: KeyedCreate): Promise<RunRow | null> {
-  const run = await prisma.swarmRun.findUnique({ where: { startIdempotencyKey: key } });
+async function findRunByKey(
+  auth: AuthContext,
+  key: string,
+  expected?: KeyedCreate,
+  scope: "start" | "propose" = "start",
+): Promise<RunRow | null> {
+  const run = scope === "propose"
+    ? await prisma.swarmRun.findUnique({ where: { companyUuid_proposeIdempotencyKey: { companyUuid: auth.companyUuid, proposeIdempotencyKey: key } } })
+    : await prisma.swarmRun.findUnique({ where: { companyUuid_startIdempotencyKey: { companyUuid: auth.companyUuid, startIdempotencyKey: key } } });
   if (!run) return null;
-  if (run.companyUuid !== auth.companyUuid || (run.createdByUuid !== auth.actorUuid && run.confirmedByUuid !== auth.actorUuid)) {
-    throw new SwarmError("idempotency_conflict", "Idempotency key already used");
-  }
+  const ownKey = scope === "propose"
+    ? run.createdByUuid === auth.actorUuid
+    : run.createdByUuid === auth.actorUuid || run.confirmedByUuid === auth.actorUuid;
+  if (!ownKey) throw new SwarmError("idempotency_conflict", "Idempotency key already used");
   if (expected && (
     run.targetType !== expected.targetType ||
     run.targetUuid !== expected.targetUuid ||
@@ -563,6 +575,7 @@ async function findRunByKey(auth: AuthContext, key: string, expected?: KeyedCrea
   )) {
     throw new SwarmError("idempotency_conflict", "Idempotency key already used for a different swarm run");
   }
+  await requireProjectAccess(auth, run.projectUuid, "viewer");
   return run;
 }
 
@@ -572,41 +585,58 @@ async function findRunByKey(auth: AuthContext, key: string, expected?: KeyedCrea
  */
 export async function proposePlan(
   auth: AuthContext,
-  input: { targetType: string; targetUuid: string; plan: unknown },
+  input: { targetType: string; targetUuid: string; plan: unknown; idempotencyKey?: unknown },
 ): Promise<SwarmRunDetailDTO> {
   requireUserOrAgent(auth);
+  // Optional: a transport retry with the same key returns the same pending plan.
+  const key = input.idempotencyKey === undefined || input.idempotencyKey === null ? null : parseIdempotencyKey(input.idempotencyKey);
+  const keyed: KeyedCreate = { targetType: input.targetType, targetUuid: input.targetUuid, kind: "plan" };
+  if (key) {
+    const replay = await findRunByKey(auth, key, keyed, "propose");
+    if (replay) return getRunDetail(auth.companyUuid, replay.uuid);
+  }
   const targetType = parseTargetType(input.targetType);
   const plan = parsePlan(input.plan);
   // Access first: an outsider learns nothing about the target's owner or lineage.
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
-  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid, { actor: auth });
+  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid, { actor: auth, mode: plan.mode });
   assertActionable(owner);
   const actor = actorFromAuth(auth);
-  const run = await runTx(async (tx) => {
-    const created = await tx.swarmRun.create({
-      data: {
-        companyUuid: auth.companyUuid,
-        projectUuid: owner.projectUuid,
-        targetType,
-        targetUuid: input.targetUuid,
-        rootIdeaUuid: owner.rootIdeaUuid,
-        mainAgentUuid: owner.mainAgentUuid,
-        mainSessionId: owner.mainSessionId,
-        createdByType: auth.type,
-        createdByUuid: auth.actorUuid,
-        status: "pending_confirmation",
-        ...planRunData(plan),
-      },
+  let run: RunRow;
+  try {
+    run = await runTx(async (tx) => {
+      const created = await tx.swarmRun.create({
+        data: {
+          companyUuid: auth.companyUuid,
+          projectUuid: owner.projectUuid,
+          targetType,
+          targetUuid: input.targetUuid,
+          rootIdeaUuid: owner.rootIdeaUuid,
+          mainAgentUuid: owner.mainAgentUuid,
+          mainSessionId: owner.mainSessionId,
+          createdByType: auth.type,
+          createdByUuid: auth.actorUuid,
+          status: "pending_confirmation",
+          proposeIdempotencyKey: key,
+          ...planRunData(plan),
+        },
+      });
+      await createWorkers(tx, created, plan, null);
+      await appendEvent(tx, created, {
+        type: "plan_created",
+        dedupeKey: `plan:${created.uuid}:1`,
+        actor,
+        payload: planPayload(plan, 1),
+      });
+      return created;
     });
-    await createWorkers(tx, created, plan, null);
-    await appendEvent(tx, created, {
-      type: "plan_created",
-      dedupeKey: `plan:${created.uuid}:1`,
-      actor,
-      payload: planPayload(plan, 1),
-    });
-    return created;
-  });
+  } catch (error) {
+    if (key && isUniqueViolation(error)) {
+      const winner = await findRunByKey(auth, key, keyed, "propose");
+      if (winner) return getRunDetail(auth.companyUuid, winner.uuid);
+    }
+    throw error;
+  }
   await afterCommit(run, { action: "created", actorUuid: auth.actorUuid });
   return getRunDetail(auth.companyUuid, run.uuid);
 }
@@ -628,7 +658,7 @@ export async function startPlan(
   const targetType = parseTargetType(input.targetType);
   const plan = parsePlan(input.plan);
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
-  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid);
+  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid, { mode: plan.mode });
   assertActionable(owner);
   const actor = actorFromAuth(auth);
   const now = new Date();
@@ -748,7 +778,7 @@ export async function confirmPlan(
   await requireProjectAccess(auth, pre.projectUuid, "editor");
   let owner: SwarmOwner | null = null;
   try {
-    owner = await resolveSwarmOwner(auth.companyUuid, pre.targetType as SwarmTargetType, pre.targetUuid);
+    owner = await resolveSwarmOwner(auth.companyUuid, pre.targetType as SwarmTargetType, pre.targetUuid, { mode: pre.mode as SwarmMode });
     await requireEntityAccess(auth, owner.targetType, owner.targetUuid, "editor");
   } catch (error) {
     // A deleted target is "not actionable" (cancel below); every other failure propagates.
@@ -838,9 +868,33 @@ function describeTier(raw: string | null): string {
   return `${tier} ($${budget.usd}, ${budget.tokens} tokens)`;
 }
 
-/** The `swarm_requested` wake text: it must carry the run UUID, goal and tier (the wake's entity is the TARGET). */
-export function buildRequestMessage(run: Pick<RunRow, "uuid" | "requestGoal" | "goal" | "budgetTier">): string {
-  return `Swarm request ${run.uuid}, budget tier ${describeTier(run.budgetTier)}. Goal: ${run.requestGoal ?? run.goal}`;
+/** Appended to the `swarm_requested` text when the main agent's daemon runs in chorus mode. */
+export const REQUEST_READONLY_ONLY_NOTE =
+  " Note: writable mode is unavailable for this request: your daemon runs in chorus mode (readonly swarm workers only), " +
+  "so a writable launch is refused with writable_requires_yolo. Plan mode readonly, or cancel with a reason if the goal needs code changes.";
+
+/**
+ * The `swarm_requested` wake text: it must carry the run UUID, goal and tier (the wake's
+ * entity is the TARGET). `writableUnavailable` adds the chorus-mode note (the prompt template
+ * itself is shared byte for byte by every plugin, so the server-side message carries it).
+ */
+export function buildRequestMessage(
+  run: Pick<RunRow, "uuid" | "requestGoal" | "goal" | "budgetTier">,
+  options: { writableUnavailable?: boolean } = {},
+): string {
+  const text = `Swarm request ${run.uuid}, budget tier ${describeTier(run.budgetTier)}. Goal: ${run.requestGoal ?? run.goal}`;
+  return options.writableUnavailable ? text + REQUEST_READONLY_ONLY_NOTE : text;
+}
+
+/** True when the run's main agent can run readonly swarm attempts but no writable ones (chorus-mode daemon only). */
+async function writableUnavailableFor(run: RunRow): Promise<boolean> {
+  const lookup = {
+    companyUuid: run.companyUuid, agentUuid: run.mainAgentUuid, projectUuid: run.projectUuid,
+    entityType: run.targetType as SwarmTargetType, entityUuid: run.targetUuid, directIdeaUuid: run.rootIdeaUuid,
+  };
+  const readonly = await resolveSwarmCapableConnection(lookup);
+  if (!readonly?.readonlyOnly) return false;
+  return !(await resolveSwarmCapableConnection({ ...lookup, mode: "writable" }));
 }
 
 /**
@@ -933,10 +987,11 @@ export async function deliverRequestWake(
   const hasTurn = async () =>
     !!(await prisma.daemonSessionTurn.findUnique({ where: { wakeNotificationUuid }, select: { uuid: true } }));
   if (!run || run.status !== "requested" || (await hasTurn())) return { delivered: false, wakeNotificationUuid };
-  const [project, title, name] = await Promise.all([
+  const [project, title, name, writableUnavailable] = await Promise.all([
     prisma.project.findFirst({ where: { uuid: run.projectUuid, companyUuid }, select: { name: true } }),
     targetTitle(companyUuid, run.targetType, run.targetUuid),
     actorName(companyUuid, run.createdByType, run.createdByUuid),
+    writableUnavailableFor(run),
   ]);
   try {
     await ensureWakeTurn({
@@ -947,7 +1002,7 @@ export async function deliverRequestWake(
       entityTitle: title,
       projectName: project?.name ?? "",
       action: "swarm_requested",
-      message: buildRequestMessage(run),
+      message: buildRequestMessage(run, { writableUnavailable }),
       actorType: run.createdByType,
       actorUuid: run.createdByUuid,
       actorName: name,
@@ -1081,7 +1136,7 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
   let owner: SwarmOwner | null = null;
   let ownerChanged = false;
   try {
-    owner = await resolveSwarmOwner(auth.companyUuid, pre.targetType as SwarmTargetType, pre.targetUuid, { actor: auth });
+    owner = await resolveSwarmOwner(auth.companyUuid, pre.targetType as SwarmTargetType, pre.targetUuid, { actor: auth, mode: plan.mode });
   } catch (error) {
     if (!(error instanceof SwarmError)) throw error;
     if (error.swarmCode === "not_main_agent" || error.swarmCode === "no_agent_owner") ownerChanged = true;
@@ -1575,6 +1630,15 @@ export async function deliverCompletion(
   const event = await prisma.swarmRunEvent.findFirst({ where: { companyUuid, dedupeKey } });
   if (!event || event.wakeDeliveredAt) return { delivered: false, wakeNotificationUuid };
   const run = await loadRun(companyUuid, runUuid);
+  if (run.status !== "aggregating") {
+    // Already finalized (by the main agent or the 24 h auto-finalize): nothing is left to
+    // wake the main agent for. Close the outbox entry without a wake turn or notification.
+    await prisma.swarmRunEvent.updateMany({
+      where: { uuid: event.uuid, companyUuid, wakeDeliveredAt: null },
+      data: { wakeDeliveredAt: new Date() },
+    });
+    return { delivered: false, wakeNotificationUuid };
+  }
   const [workers, project, title, name] = await Promise.all([
     prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, select: { status: true } }),
     prisma.project.findFirst({ where: { uuid: run.projectUuid, companyUuid }, select: { name: true } }),
@@ -1774,9 +1838,16 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     if (retained.length) {
       await tx.swarmWorker.updateMany({ where: { runUuid, companyUuid: auth.companyUuid, uuid: { in: retained } }, data: { worktreeState: "retained" } });
     }
+    const endedAt = new Date();
     await tx.swarmRun.updateMany({
       where: { uuid: runUuid, companyUuid: auth.companyUuid, status: "aggregating" },
-      data: { status: input.status, summary: json(redactSecrets(input.summary)), endedAt: new Date() },
+      data: { status: input.status, summary: json(redactSecrets(input.summary)), endedAt },
+    });
+    // The main agent finalized, so it no longer needs the completion wake: close the outbox
+    // in the same transaction (a later re-drive must not wake it for a finished run).
+    await tx.swarmRunEvent.updateMany({
+      where: { runUuid, companyUuid: auth.companyUuid, type: "completed", wakeDeliveredAt: null },
+      data: { wakeDeliveredAt: endedAt },
     });
     const workerByUuid = new Map(workers.map((worker) => [worker.uuid, worker]));
     for (const conflict of input.conflicts) {
@@ -2454,7 +2525,12 @@ export interface SwarmEligibilityDTO {
   mainAgentUuid: string | null;
   /** False while the main agent has no online `swarmWorker` connection: a run may still start, its workers wait. */
   capableDaemon: boolean;
-  connection: { uuid: string; host: string; cwd: string | null; clientType: string } | null;
+  /**
+   * False when the only capable daemon runs in chorus mode (`swarmReadonlyOnly`): a writable
+   * run is refused with `writable_requires_yolo`; readonly runs work as usual.
+   */
+  writableAvailable: boolean;
+  connection: { uuid: string; host: string; cwd: string | null; clientType: string; readonlyOnly: boolean } | null;
 }
 
 /** Why "Use swarm" is (un)available on a target, for the caller. Never throws for a missing / foreign target. */
@@ -2465,7 +2541,7 @@ export async function getSwarmEligibility(
 ): Promise<SwarmEligibilityDTO> {
   const targetType = parseTargetType(rawTargetType);
   const none = (reason: SwarmIneligibleReason, mainAgentUuid: string | null = null): SwarmEligibilityDTO => ({
-    eligible: false, reason, mainAgentUuid, capableDaemon: false, connection: null,
+    eligible: false, reason, mainAgentUuid, capableDaemon: false, writableAvailable: false, connection: null,
   });
   try {
     await requireEntityAccess(auth, targetType, targetUuid, "viewer");
@@ -2482,10 +2558,18 @@ export async function getSwarmEligibility(
     throw error;
   }
   const connection = owner.connection
-    ? { uuid: owner.connection.uuid, host: owner.connection.host, cwd: owner.connection.cwd, clientType: owner.connection.clientType }
+    ? {
+      uuid: owner.connection.uuid, host: owner.connection.host, cwd: owner.connection.cwd,
+      clientType: owner.connection.clientType, readonlyOnly: owner.connection.readonlyOnly,
+    }
     : null;
+  // The readonly pick is chorus-mode: writable works only if another (yolo) connection qualifies.
+  const writableAvailable = !connection?.readonlyOnly || !!(await resolveSwarmCapableConnection({
+    companyUuid: auth.companyUuid, agentUuid: owner.mainAgentUuid, projectUuid: owner.projectUuid,
+    entityType: targetType, entityUuid: targetUuid, directIdeaUuid: owner.rootIdeaUuid, mode: "writable",
+  }));
   const result = (reason: SwarmIneligibleReason | null): SwarmEligibilityDTO => ({
-    eligible: reason === null, reason, mainAgentUuid: owner.mainAgentUuid, capableDaemon: !!connection, connection,
+    eligible: reason === null, reason, mainAgentUuid: owner.mainAgentUuid, capableDaemon: !!connection, writableAvailable, connection,
   });
   try {
     await requireEntityAccess(auth, targetType, targetUuid, "editor");

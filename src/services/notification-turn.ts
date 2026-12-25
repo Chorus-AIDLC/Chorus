@@ -772,6 +772,15 @@ export async function resolveIdeaSessionOriginTarget(
 
 /** Capability a daemon connection self-reports when it can run swarm worker attempts. */
 export const SWARM_WORKER_CAPABILITY = "swarmWorker";
+/**
+ * Declared NEXT TO `swarmWorker` by a daemon in the `chorus` permission mode: it runs
+ * readonly attempts only. Its workers have no file-edit / shell tools, so it is never handed
+ * a writable attempt (only a `yolo` daemon — `swarmWorker` without this — runs writable).
+ */
+export const SWARM_READONLY_ONLY_CAPABILITY = "swarmReadonlyOnly";
+
+/** A connection that can run swarm attempts, and whether it is limited to readonly ones. */
+export type SwarmCapableConnection = ConnectionView & { readonlyOnly: boolean };
 
 /**
  * Resolve the connection a SwarmRun executes on (add-swarm-run-single-agent §3.0),
@@ -791,17 +800,23 @@ export async function resolveSwarmCapableConnection(input: {
   entityType: LineageEntityType;
   entityUuid: string;
   directIdeaUuid: string | null;
-}): Promise<ConnectionView | null> {
+  /** `writable`: only connections WITHOUT `swarmReadonlyOnly` qualify (default readonly: all). */
+  mode?: "readonly" | "writable";
+}): Promise<SwarmCapableConnection | null> {
   const capable = await prisma.daemonConnection.findMany({
     where: {
       companyUuid: input.companyUuid,
       agentUuid: input.agentUuid,
       capabilities: { has: SWARM_WORKER_CAPABILITY },
     },
-    select: { uuid: true },
+    select: { uuid: true, capabilities: true },
   });
-  if (capable.length === 0) return null;
-  const capableUuids = new Set(capable.map((row) => row.uuid));
+  const readonlyOnly = new Set(
+    capable.filter((row) => row.capabilities.includes(SWARM_READONLY_ONLY_CAPABILITY)).map((row) => row.uuid),
+  );
+  const eligible = input.mode === "writable" ? capable.filter((row) => !readonlyOnly.has(row.uuid)) : capable;
+  if (eligible.length === 0) return null;
+  const capableUuids = new Set(eligible.map((row) => row.uuid));
   const connections = (await listConnectionsForAgent(input.companyUuid, input.agentUuid))
     .filter((c) => capableUuids.has(c.uuid) && c.effectiveStatus === "online");
   if (connections.length === 0) return null;
@@ -830,7 +845,7 @@ export async function resolveSwarmCapableConnection(input: {
     }
   }
   return selection.kind === "directed" || selection.kind === "online_first"
-    ? selection.connection
+    ? { ...selection.connection, readonlyOnly: readonlyOnly.has(selection.connection.uuid) }
     : null;
 }
 

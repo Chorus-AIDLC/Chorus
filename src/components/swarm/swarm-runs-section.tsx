@@ -8,7 +8,7 @@
 // A `requested` goal request (simplify-swarm-goal-entry) reads as waiting for the agent
 // to plan, with its goal, budget tier and a cancel action.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { Ban, Loader2, Network } from "lucide-react";
@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useRealtimeEntityTypeEvent } from "@/contexts/realtime-context";
 import type { SwarmRunListItemDTO } from "@/services/swarm-run.types";
-import { cancelSwarmRun, fetchIdeaSwarmRuns } from "./swarm-client";
+import { cancelSwarmRun, fetchIdeaSwarmRuns, swarmErrorText } from "./swarm-client";
 import { useSwarmModalOptional } from "./swarm-modal-context";
 import { RUN_STATUS_KEYS, WORKER_STATUS_KEYS, budgetTierLabel, runStatusClass, workerStatusClass } from "./swarm-status";
 
@@ -42,6 +42,8 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   const [runs, setRuns] = useState<SwarmRunListItemDTO[]>([]);
   const [cancelUuid, setCancelUuid] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  // Synchronous double-click guard: state updates land after the second click's handler.
+  const cancelInFlight = useRef(false);
 
   const load = useCallback(async () => {
     const result = await fetchIdeaSwarmRuns(ideaUuid);
@@ -56,16 +58,21 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   });
 
   const doCancel = async () => {
-    if (!cancelUuid || cancelling) return;
+    if (!cancelUuid || cancelInFlight.current) return;
+    cancelInFlight.current = true;
     setCancelling(true);
-    const result = await cancelSwarmRun(cancelUuid);
-    setCancelling(false);
-    setCancelUuid(null);
-    if (result.ok) {
-      toast.success(t("cancel.requestDone"));
-      void load();
-    } else {
-      toast.error(`${t("serverError.generic")}: ${result.message}`);
+    try {
+      const result = await cancelSwarmRun(cancelUuid);
+      setCancelUuid(null);
+      if (result.ok) {
+        toast.success(t("cancel.requestDone"));
+        void load();
+      } else {
+        toast.error(swarmErrorText(t, result.code));
+      }
+    } finally {
+      cancelInFlight.current = false;
+      setCancelling(false);
     }
   };
 

@@ -2743,7 +2743,13 @@
       "idempotency_conflict": "该请求已被另一个运行使用",
       "forbidden": "你无权执行此操作",
       "user_only": "只有人类用户可以执行此操作",
-      "invalid_transition": "运行当前的状态不允许此操作"
+      "invalid_transition": "运行当前的状态不允许此操作",
+      "writable_requires_yolo": "无法使用可写运行：主 Agent 的守护进程运行在 chorus 模式（仅只读工作者）。请使用只读模式，或以 yolo 模式重启守护进程。",
+      "not_found": "未找到该 Swarm 运行或其目标",
+      "not_main_agent": "只有主 Agent 可以执行此操作",
+      "no_capable_daemon": "主 Agent 当前没有在线的、支持 Swarm 的守护进程",
+      "no_root_idea": "该目标未关联到 Idea",
+      "unauthorized": "会话已过期，请重新登录"
     },
     "section": {
       "title": "Swarm 运行",
@@ -2756,6 +2762,7 @@
       "confirmTitle": "确认 Swarm 计划",
       "confirmDescription": "这是主 Agent 提议的计划。确认后运行将开始。",
       "noCapableDaemon": "主 Agent 当前没有在线的支持 Swarm 的守护进程。运行可以开始，工作者会等待连接上线。",
+      "writableUnavailable": "无法使用可写模式：主 Agent 的守护进程运行在 chorus 模式，其工作者只能读取。只读运行不受影响。如需可写工作者，请以 yolo 模式重启守护进程。",
       "goal": "目标",
       "goalPlaceholder": "Swarm 要达成什么？",
       "mode": "模式",
@@ -2942,7 +2949,8 @@
         "queue_stalled": "守护进程已接收但从未启动",
         "aggregation_timeout": "主 Agent 未在 24 小时内完成汇总",
         "worktree_dirty": "工作树中有未提交的更改",
-        "start_head_diverged": "工作树 HEAD 已不再基于基准提交"
+        "start_head_diverged": "工作树 HEAD 已不再基于基准提交",
+        "writable_requires_yolo": "守护进程运行在 chorus 模式（仅只读）；可写运行需要 yolo 模式的守护进程"
       },
       "worktree": {
         "active": "使用中",

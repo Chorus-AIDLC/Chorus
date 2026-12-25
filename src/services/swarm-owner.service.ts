@@ -7,9 +7,13 @@ import { prisma } from "@/lib/prisma";
 import { formatSessionAnchor } from "@/lib/session-anchor";
 import type { AuthContext } from "@/types/auth";
 import { resolveDirectIdeaUuid } from "@/services/lineage.service";
-import { resolveSwarmCapableConnection } from "@/services/notification-turn";
-import type { ConnectionView } from "@/services/daemon-connection.service";
-import { SwarmError, type SwarmTargetType } from "@/services/swarm-run.types";
+import { resolveSwarmCapableConnection, type SwarmCapableConnection } from "@/services/notification-turn";
+import { SwarmError, type SwarmMode, type SwarmTargetType } from "@/services/swarm-run.types";
+
+/** The user/agent-facing explanation of `writable_requires_yolo`. */
+export const WRITABLE_REQUIRES_YOLO_MESSAGE =
+  "Writable swarm runs are unavailable: the main agent's daemon runs in chorus mode (readonly swarm workers only). " +
+  "Use mode readonly, or restart the daemon in yolo mode to run writable workers.";
 
 export interface SwarmOwner {
   targetType: SwarmTargetType;
@@ -20,7 +24,7 @@ export interface SwarmOwner {
   mainAgentUuid: string;
   mainSessionId: string;
   rootIdeaUuid: string;
-  connection: ConnectionView | null;
+  connection: SwarmCapableConnection | null;
 }
 
 export interface ResolveSwarmOwnerOptions {
@@ -28,6 +32,13 @@ export interface ResolveSwarmOwnerOptions {
   actor?: Pick<AuthContext, "type" | "actorUuid">;
   /** Throw `no_capable_daemon` instead of returning `connection: null`. */
   requireConnection?: boolean;
+  /**
+   * The run mode the connection must serve. `writable` skips `swarmReadonlyOnly`
+   * (chorus-mode) connections, and throws `writable_requires_yolo` when such a connection
+   * is the only capable one online: a writable run is refused up front, never dispatched
+   * to a daemon that would refuse it (and the daemon is never escalated).
+   */
+  mode?: SwarmMode;
 }
 
 /**
@@ -73,8 +84,9 @@ async function loadIdeaOwner(companyUuid: string, ideaUuid: string) {
  * | idea     | the idea's agent assignee          | `<ideaUuid>`      | the idea              |
  * | proposal | the first input Idea's agent assignee | `<inputIdeaUuid>` | that idea          |
  *
- * Throws `not_found`, `no_agent_owner`, `no_root_idea`, `not_main_agent` and (only with
- * `requireConnection`) `no_capable_daemon`.
+ * Throws `not_found`, `no_agent_owner`, `no_root_idea`, `not_main_agent`, (only with
+ * `requireConnection`) `no_capable_daemon` and (only with `mode: "writable"`)
+ * `writable_requires_yolo`.
  */
 export async function resolveSwarmOwner(
   companyUuid: string,
@@ -136,14 +148,18 @@ export async function resolveSwarmOwner(
     throw new SwarmError("no_root_idea", `The ${targetType} has no Idea lineage`);
   }
 
-  const connection = await resolveSwarmCapableConnection({
+  const lookup = {
     companyUuid,
     agentUuid: mainAgentUuid,
     projectUuid,
     entityType: targetType,
     entityUuid: targetUuid,
     directIdeaUuid: rootIdeaUuid,
-  });
+  };
+  const connection = await resolveSwarmCapableConnection({ ...lookup, mode: options.mode ?? "readonly" });
+  if (!connection && options.mode === "writable" && (await resolveSwarmCapableConnection(lookup))?.readonlyOnly) {
+    throw new SwarmError("writable_requires_yolo", WRITABLE_REQUIRES_YOLO_MESSAGE);
+  }
   if (!connection && options.requireConnection) {
     throw new SwarmError("no_capable_daemon", "The main agent has no online swarm-capable daemon");
   }

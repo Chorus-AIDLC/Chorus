@@ -16,6 +16,7 @@ import {
   Lightbulb,
   Search,
   Inbox,
+  Clock,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { staggerItem } from "@/lib/animation";
@@ -81,12 +82,14 @@ function getTypeIcon(action: string) {
     case "proposal_approved":
     case "task_verified":
     case "swarm_run_completed":
-      return { Icon: CheckCircle2, color: "text-green-600" };
+      return { Icon: CheckCircle2, color: "text-green-600 dark:text-[#6FD19A]" };
     case "proposal_rejected":
     case "task_reopened":
     case "swarm_request_cancelled":
+      return { Icon: XCircle, color: "text-red-500 dark:text-[#F08078]" };
     case "swarm_run_auto_finalized":
-      return { Icon: XCircle, color: "text-red-500" };
+      // A normal end of a run the main agent never finalized: neutral, not a failure.
+      return { Icon: Clock, color: "text-muted-foreground" };
     case "comment_added":
       return { Icon: MessageSquare, color: "text-orange-500" };
     case "mentioned":

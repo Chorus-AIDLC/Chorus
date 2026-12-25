@@ -2743,7 +2743,13 @@
       "idempotency_conflict": "이 요청은 이미 다른 실행에 사용되었습니다",
       "forbidden": "이 작업을 할 권한이 없습니다",
       "user_only": "사람 사용자만 이 작업을 할 수 있습니다",
-      "invalid_transition": "실행이 더 이상 이 작업을 허용하지 않는 상태입니다"
+      "invalid_transition": "실행이 더 이상 이 작업을 허용하지 않는 상태입니다",
+      "writable_requires_yolo": "쓰기 가능 실행을 사용할 수 없습니다: 메인 에이전트의 데몬이 chorus 모드(읽기 전용 워커만)로 실행 중입니다. 읽기 전용을 사용하거나 데몬을 yolo 모드로 다시 시작하세요.",
+      "not_found": "Swarm 실행 또는 대상을 찾을 수 없습니다",
+      "not_main_agent": "메인 에이전트만 이 작업을 할 수 있습니다",
+      "no_capable_daemon": "메인 에이전트에 온라인 상태의 Swarm 지원 데몬이 없습니다",
+      "no_root_idea": "대상이 Idea에 연결되어 있지 않습니다",
+      "unauthorized": "세션이 만료되었습니다. 다시 로그인하세요"
     },
     "section": {
       "title": "Swarm 실행",
@@ -2756,6 +2762,7 @@
       "confirmTitle": "Swarm 계획 확인",
       "confirmDescription": "메인 에이전트가 제안한 계획입니다. 확인하면 실행이 시작됩니다.",
       "noCapableDaemon": "현재 메인 에이전트에 Swarm을 지원하는 데몬이 온라인 상태가 아닙니다. 실행은 시작할 수 있으며 워커는 연결될 때까지 기다립니다.",
+      "writableUnavailable": "쓰기 가능 모드를 사용할 수 없습니다: 메인 에이전트의 데몬이 chorus 모드로 실행 중이어서 워커는 읽기만 할 수 있습니다. 읽기 전용 실행은 가능합니다. 쓰기 가능 워커가 필요하면 데몬을 yolo 모드로 다시 시작하세요.",
       "goal": "목표",
       "goalPlaceholder": "Swarm으로 무엇을 달성해야 하나요?",
       "mode": "모드",
@@ -2942,7 +2949,8 @@
         "queue_stalled": "데몬이 받았지만 시작하지 않음",
         "aggregation_timeout": "메인 에이전트가 24시간 이내에 마무리하지 않음",
         "worktree_dirty": "워크트리에 커밋되지 않은 변경 사항이 있음",
-        "start_head_diverged": "워크트리 HEAD가 더 이상 기준 커밋에서 파생되지 않음"
+        "start_head_diverged": "워크트리 HEAD가 더 이상 기준 커밋에서 파생되지 않음",
+        "writable_requires_yolo": "데몬이 chorus 모드(읽기 전용)로 실행 중입니다. 쓰기 가능 실행에는 yolo 모드 데몬이 필요합니다"
       },
       "worktree": {
         "active": "사용 중",

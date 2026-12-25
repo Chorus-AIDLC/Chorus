@@ -22,6 +22,9 @@ export const SWARM_ERROR_STATUS = {
   target_not_actionable: 409,
   idempotency_conflict: 409,
   no_capable_daemon: 409,
+  // The only swarm-capable daemon runs in `chorus` mode (capability `swarmReadonlyOnly`):
+  // its workers have no file-edit tools, and the daemon is never escalated for a swarm.
+  writable_requires_yolo: 409,
   no_agent_owner: 422,
   no_root_idea: 422,
 } as const;
@@ -90,7 +93,7 @@ export const ACTIVE_ATTEMPT_STATUSES: readonly SwarmAttemptStatus[] = ["dispatch
 
 /** Failure reasons for a worker that ends without ever delivering. */
 export const WORKER_END_REASONS = [
-  "budget_exhausted", "attempts_exhausted", "no_capable_daemon_timeout", "run_cancelled",
+  "budget_exhausted", "attempts_exhausted", "no_capable_daemon_timeout", "run_cancelled", "writable_requires_yolo",
 ] as const;
 
 export function isTerminalWorker(status: string): boolean {
@@ -260,7 +263,9 @@ export interface SwarmTierBudgets {
  * like the wake message.
  *
  * - `budgetTokens` = the tier's run tokens (the dispatcher's run-level stop);
- *   `workerBudgetTokens` = floor(tokens / workers).
+ *   `workerBudgetTokens` is, like the USD figure, a PER-ATTEMPT cap (the daemon's probe
+ *   counts one attempt), so it is floor(tokens / (workers × attempts)) with the clamped
+ *   attempts below: workers × attempts × workerBudgetTokens never exceeds the tier's tokens.
  * - `workerBudgetUsd` is a PER-ATTEMPT cap (every attempt gets the worker's USD budget), so
  *   the tier's USD is split over every attempt that can ever run:
  *   floor(usd × 100 / (workers × attempts)) / 100, at least 0.05. To keep that honest the
@@ -282,7 +287,7 @@ export function deriveTierBudgets(
   const attempts = Math.max(1, Math.min(maxAttemptsPerWorker, affordable));
   return {
     budgetTokens: budget.tokens,
-    workerBudgetTokens: Math.floor(budget.tokens / workerCount),
+    workerBudgetTokens: Math.floor(budget.tokens / (workerCount * attempts)),
     workerBudgetUsd: Math.max(MIN_WORKER_BUDGET_USD, Math.floor((budget.usd * 100) / (workerCount * attempts)) / 100),
     maxAttemptsPerWorker: attempts,
   };

@@ -88,17 +88,36 @@ describe("Pending swarm plan card", () => {
     expect(toast.success).toHaveBeenCalledWith(en.pending.toast.confirm_swarm_plan);
   });
 
-  it("treats a stale result as a refresh and shows server errors inline", async () => {
-    actions.cancelSwarmPlanFromPending.mockResolvedValueOnce({ success: false, error: "The task is done" });
+  it("treats a stale result as a refresh and shows translated server errors inline", async () => {
+    actions.cancelSwarmPlanFromPending.mockResolvedValueOnce({ success: false, swarmCode: "target_not_actionable" });
     renderList();
     fireEvent.click(screen.getByTestId("pending-action-cancel_swarm_plan"));
     fireEvent.click(within(screen.getByTestId("pending-swarm-dialog")).getByTestId("pending-dialog-confirm"));
-    expect((await screen.findByRole("alert")).textContent).toBe("The task is done");
+    expect((await screen.findByRole("alert")).textContent).toBe(en.swarm.serverError.target_not_actionable);
+    // An unknown code gets the translated generic message, never raw text.
+    actions.cancelSwarmPlanFromPending.mockResolvedValueOnce({ success: false, swarmCode: "something_new" });
+    const retry = within(screen.getByTestId("pending-swarm-dialog")).getByTestId("pending-dialog-confirm");
+    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(en.swarm.serverError.generic));
     actions.cancelSwarmPlanFromPending.mockResolvedValueOnce({ success: false, code: "stale" });
     const again = within(screen.getByTestId("pending-swarm-dialog")).getByTestId("pending-dialog-confirm");
     await waitFor(() => expect((again as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(screen.getByTestId("pending-swarm-dialog")).getByTestId("pending-dialog-confirm"));
     await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(en.pending.stale));
     await waitFor(() => expect(screen.queryByTestId("pending-swarm-dialog")).toBeNull());
+  });
+
+  it("a synchronous double click sends one cancel", async () => {
+    let resolve!: (value: { success: true }) => void;
+    actions.cancelSwarmPlanFromPending.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    renderList();
+    fireEvent.click(screen.getByTestId("pending-action-cancel_swarm_plan"));
+    const confirm = within(screen.getByTestId("pending-swarm-dialog")).getByTestId("pending-dialog-confirm");
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    resolve({ success: true });
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    expect(actions.cancelSwarmPlanFromPending).toHaveBeenCalledTimes(1);
   });
 });

@@ -4,6 +4,7 @@
 // and never throws, so callers can show the server's reason (stale_plan_version,
 // target_not_actionable, …) verbatim.
 
+import type { useTranslations } from "next-intl";
 import { authFetch } from "@/lib/auth-client";
 import type {
   SwarmPlanInput,
@@ -21,7 +22,23 @@ export interface SwarmEligibility {
   reason: SwarmIneligibleReason | null;
   mainAgentUuid: string | null;
   capableDaemon: boolean;
-  connection: { uuid: string; host: string; cwd: string | null; clientType: string } | null;
+  /** False when the only capable daemon runs in chorus mode: writable runs are refused (`writable_requires_yolo`). */
+  writableAvailable: boolean;
+  connection: { uuid: string; host: string; cwd: string | null; clientType: string; readonlyOnly: boolean } | null;
+}
+
+/**
+ * The translated text of a failed swarm call: `<ns>serverError.<code>` when the code is
+ * known, else the translated generic message. Never the server's (English) message.
+ * `ns` is the key prefix of `t` ("" for `useTranslations("swarm")`, "swarm." for the root).
+ */
+export function swarmErrorText(
+  t: ReturnType<typeof useTranslations>,
+  code: string | null | undefined,
+  ns: "" | "swarm." = "",
+): string {
+  const key = `${ns}serverError.${code}`;
+  return code && t.has(key) ? t(key) : t(`${ns}serverError.generic`);
 }
 
 export type SwarmResult<T> =

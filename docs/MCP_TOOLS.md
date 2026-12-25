@@ -2092,9 +2092,11 @@ There is deliberately **no agent-side start or confirm** tool. An agent-proposed
 | `large` | 20 | 4 000 000 |
 | `unlimited` | — | — |
 
-At launch, with `n` workers and `a` = the plan's `maxAttemptsPerWorker`: `budgetTokens` = the tier's tokens (the run-level dispatch stop) and `workerBudgetTokens` = floor(tokens / n). `workerBudgetUsd` is a per-attempt cap, so the tier's USD is split over every attempt that can run: `a` is first clamped to floor(usd / (n × 0.05)) (at least 1), then `workerBudgetUsd` = floor(usd × 100 / (n × a)) / 100 (minimum 0.05). So n × a × `workerBudgetUsd` never exceeds the tier's USD; with at most 8 workers the clamp only applies to Small with 8 workers (attempts ≤ 2). `unlimited` sets the three budgets to null and keeps the plan's attempts. Budget fields in the agent's plan are ignored. A null tier means `medium`.
+At launch, with `n` workers and `a` = the plan's `maxAttemptsPerWorker`: `budgetTokens` = the tier's tokens (the run-level dispatch stop). `workerBudgetTokens` and `workerBudgetUsd` are both per-attempt caps (the daemon's probe counts one attempt), so the tier is split over every attempt that can run: `a` is first clamped to floor(usd / (n × 0.05)) (at least 1), then `workerBudgetTokens` = floor(tokens / (n × a)) and `workerBudgetUsd` = floor(usd × 100 / (n × a)) / 100 (minimum 0.05). So n × a × `workerBudgetTokens` never exceeds the tier's tokens and n × a × `workerBudgetUsd` never exceeds the tier's USD; with at most 8 workers the clamp only applies to Small with 8 workers (attempts ≤ 2). `unlimited` sets the three budgets to null and keeps the plan's attempts. Budget fields in the agent's plan are ignored. A null tier means `medium`.
 
-Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `not_found`, `attempt_not_found` and `credential_revoked`.
+Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `writable_requires_yolo`, `not_found`, `attempt_not_found` and `credential_revoked`.
+
+**Chorus-mode daemons** (`writable_requires_yolo`). A daemon in the default `chorus` permission mode self-reports `swarmReadonlyOnly` next to `swarmWorker`: its workers have no file-edit or shell tools, and it is never escalated for a swarm. It runs readonly attempts only. A writable plan whose only capable online connection is such a daemon is refused up front by `propose_plan`, plan start / confirmation and `launch` with `writable_requires_yolo` (409; nothing is created or dispatched; plan `readonly`, or restart the daemon in `yolo` mode). A writable run is never dispatched to a `swarmReadonlyOnly` connection; if its daemon reconnects in chorus mode mid-run, its undispatched workers fail `writable_requires_yolo`, and a daemon that refuses a writable attempt anyway reports that exit reason, which is not retried. The `swarm_requested` wake message says so when it applies, and `GET /api/swarm-runs/eligibility` reports `writableAvailable: false`.
 
 **Plan card** (the `plan` object of `propose_plan` / `update_plan` / `launch`):
 
@@ -2107,7 +2109,7 @@ Errors are returned as an MCP error result whose text is `{ "error": "<code>", "
 | maxAttemptsPerWorker | integer 1-5 | No | Default 2; a lost or timed-out attempt is retried until this limit |
 | dispatchWaitSec | integer 60-86400 | No | Default 1800; how long a worker may wait for a capable daemon before it fails (`no_capable_daemon_timeout`) |
 | budgetTokens | integer > 0 | No | Run-level advisory token budget; dispatch stops when known usage exceeds it |
-| workerBudgetTokens | integer > 0 | No | Per-worker token budget (enforced by the daemon's usage probe) |
+| workerBudgetTokens | integer > 0 | No | Per-attempt token budget of each worker (enforced by the daemon's usage probe; every attempt gets the full figure) |
 | workerBudgetUsd | number (0, 10000] | No | Per-worker USD budget (native cap on Claude Code) |
 | baseSha | string | Writable only | Base commit, 7-40 lowercase hex |
 | workers | array (1-8) | Yes | `{ goal, expectedOutput, input?, writeScope? }`; `goal` and `expectedOutput` are 1-4000 chars; `writeScope` (up to 50 globs) is required and non-empty for every writable worker |
@@ -2126,6 +2128,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 | targetType | `"task"` \| `"proposal"` \| `"idea"` | Yes | Entity the run attaches to |
 | targetUuid | string | Yes | Target UUID |
 | plan | object | Yes | Plan card (see above) |
+| idempotencyKey | string (8-200) | No | A retry with the same key (same agent and target, unique per company) returns the same pending run instead of creating a duplicate |
 
 **Output**: Run detail JSON (run, workers, attempts, deliveries, usage)
 

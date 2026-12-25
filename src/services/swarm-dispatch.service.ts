@@ -30,7 +30,7 @@ import {
   type TurnView,
 } from "@/services/daemon-session.service";
 import { deliverTurnPing } from "@/services/daemon-instruction.service";
-import { resolveSwarmCapableConnection } from "@/services/notification-turn";
+import { SWARM_READONLY_ONLY_CAPABILITY, resolveSwarmCapableConnection } from "@/services/notification-turn";
 import { alignExpiryToDeadline, issue, revokeForAttempt, scrubAttemptTokens } from "@/services/swarm-credential.service";
 import { SWARM_WORKER_TRIGGER, type SwarmTurnPayload } from "@/services/swarm-turn-payload";
 import {
@@ -82,6 +82,7 @@ export const SWARM_SWEEP_INTERVAL_MS = 15_000;
 /** Arbitrary constant key for pg_try_advisory_xact_lock ("chorus-swarm-sweeper"). */
 export const SWARM_SWEEPER_LOCK_KEY = 7_265_340_202;
 export const SWARM_WORKER_CAPABILITY = "swarmWorker";
+export { SWARM_READONLY_ONLY_CAPABILITY };
 /** Control entity type of a swarm attempt (interrupt addressing). */
 export const SWARM_CONTROL_ENTITY = "swarm_worker";
 
@@ -92,8 +93,11 @@ const ISOLATION_LEVELS = ["full", "best_effort"] as const;
 // Deterministic start failures: a retry would fail the same way.
 // `worktree_dirty` / `start_head_diverged`: the reused worktree has uncommitted changes or a
 // HEAD that no longer descends from baseSha; every retry would find the same tree.
+// `writable_requires_yolo`: a chorus-mode daemon refused a writable attempt (it never
+// escalates its permissions); a retry on the same daemon is refused the same way.
 export const NON_RETRYABLE_EXIT_REASONS = new Set([
   "budget_exceeded", "not_a_git_repo", "worktree_conflict", "base_sha_unavailable", "worktree_dirty", "start_head_diverged",
+  "writable_requires_yolo",
 ]);
 
 type RunRow = Awaited<ReturnType<typeof prisma.swarmRun.findFirstOrThrow>>;
@@ -156,19 +160,36 @@ function attemptRef(attempt: AttemptRow): SwarmAttemptRef {
  * The run's fixed execution connection: the main agent's online connection that declares
  * `swarmWorker` on the run's `executionHost` + `executionCwd`. A run started with no
  * capable connection has no fixed place yet; the first capable connection found through
- * the owner precedence (pin → Idea session → project cwd) fixes it.
+ * the owner precedence (pin → Idea session → project cwd) fixes it. A writable run never
+ * selects a `swarmReadonlyOnly` (chorus-mode) connection.
  */
 export async function findExecutionConnection(run: RunRow, now: Date = new Date()): Promise<ExecutionConnection | null> {
+  return (await findExecutionPlace(run, now)).connection;
+}
+
+/**
+ * {@link findExecutionConnection} plus `readonlyOnlyBlocked`: true when a writable run has
+ * no usable connection BUT a chorus-mode (`swarmReadonlyOnly`) one is online in its place —
+ * the run cannot make progress there until the daemon runs in yolo mode.
+ */
+async function findExecutionPlace(
+  run: RunRow,
+  now: Date,
+): Promise<{ connection: ExecutionConnection | null; readonlyOnlyBlocked: boolean }> {
+  const writable = run.mode === "writable";
   if (run.executionHost === null) {
-    const found = await resolveSwarmCapableConnection({
+    const lookup = {
       companyUuid: run.companyUuid,
       agentUuid: run.mainAgentUuid,
       projectUuid: run.projectUuid,
       entityType: run.targetType as "task" | "idea" | "proposal",
       entityUuid: run.targetUuid,
       directIdeaUuid: run.rootIdeaUuid,
-    });
-    return found ? { uuid: found.uuid, host: found.host, cwd: found.cwd, fixes: true } : null;
+    };
+    const found = await resolveSwarmCapableConnection({ ...lookup, mode: writable ? "writable" : "readonly" });
+    if (found) return { connection: { uuid: found.uuid, host: found.host, cwd: found.cwd, fixes: true }, readonlyOnlyBlocked: false };
+    const blocked = writable && !!(await resolveSwarmCapableConnection(lookup))?.readonlyOnly;
+    return { connection: null, readonlyOnlyBlocked: blocked };
   }
   const rows = await prisma.daemonConnection.findMany({
     where: {
@@ -178,11 +199,16 @@ export async function findExecutionConnection(run: RunRow, now: Date = new Date(
       cwd: run.executionCwd,
       capabilities: { has: SWARM_WORKER_CAPABILITY },
     },
-    select: { uuid: true, host: true, cwd: true, status: true, lastSeenAt: true },
+    select: { uuid: true, host: true, cwd: true, status: true, lastSeenAt: true, capabilities: true },
     orderBy: { lastSeenAt: "desc" },
   });
-  const online = rows.find((row) => isEffectivelyOnline(row.status, row.lastSeenAt, now.getTime()));
-  return online ? { uuid: online.uuid, host: online.host, cwd: online.cwd, fixes: false } : null;
+  const onlineRows = rows.filter((row) => isEffectivelyOnline(row.status, row.lastSeenAt, now.getTime()));
+  const usable = writable
+    ? onlineRows.filter((row) => !row.capabilities.includes(SWARM_READONLY_ONLY_CAPABILITY))
+    : onlineRows;
+  const online = usable[0];
+  if (online) return { connection: { uuid: online.uuid, host: online.host, cwd: online.cwd, fixes: false }, readonlyOnlyBlocked: false };
+  return { connection: null, readonlyOnlyBlocked: writable && onlineRows.length > 0 };
 }
 
 // ===== Dispatch =====
@@ -197,7 +223,7 @@ export interface DispatchedAttempt {
 export interface DispatchResult {
   dispatched: DispatchedAttempt[];
   /** Why nothing (more) was dispatched, when there was undispatched work. */
-  waiting: "no_capable_daemon" | "budget_exhausted" | null;
+  waiting: "no_capable_daemon" | "budget_exhausted" | "writable_requires_yolo" | null;
 }
 
 /** True when the run's known usage passed its advisory token budget. */
@@ -267,7 +293,15 @@ export async function dispatchPending(companyUuid: string, runUuid: string, opti
   }
   const undispatched = await prisma.swarmWorker.count({ where: { runUuid, companyUuid, status: { in: ["pending", "retrying"] } } });
   if (undispatched === 0) return result;
-  const connection = await findExecutionConnection(run, now);
+  const { connection, readonlyOnlyBlocked } = await findExecutionPlace(run, now);
+  if (!connection && readonlyOnlyBlocked) {
+    // A writable run whose daemon (re)connected in chorus mode: it would refuse every
+    // attempt. End the undispatched workers with a clear reason instead of dispatching
+    // them to fail (or letting them wait out the dispatch window).
+    await failUndispatchedWorkers(run.companyUuid, run.uuid, "writable_requires_yolo");
+    result.waiting = "writable_requires_yolo";
+    return result;
+  }
   if (!connection) {
     await recordNoCapableDaemon(run);
     result.waiting = "no_capable_daemon";

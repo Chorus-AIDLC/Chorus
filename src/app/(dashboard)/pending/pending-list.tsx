@@ -46,7 +46,7 @@ import {
   cancelSwarmPlanFromPending,
   type PendingActionResult,
 } from "./actions";
-import { newIdempotencyKey } from "@/components/swarm/swarm-client";
+import { newIdempotencyKey, swarmErrorText } from "@/components/swarm/swarm-client";
 
 export type PendingTab = "all" | "approvals" | "elaboration" | "execution";
 
@@ -564,14 +564,18 @@ export function SwarmPlanPendingDialog({
   const [idempotencyKey] = useState(newIdempotencyKey);
   const runUuid = item.swarmRun?.uuid ?? item.key.replace(/^swarm_plan_pending:/, "");
   const confirming = kind === "confirm_swarm_plan";
+  // Synchronous double-click guard (isPending only flips after the next render).
+  const inFlight = useRef(false);
 
   const run = () => {
-    if (isPending) return;
+    if (isPending || inFlight.current) return;
+    inFlight.current = true;
     setError(null);
     startTransition(async () => {
-      const result = confirming
-        ? await confirmSwarmPlanFromPending(runUuid, item.version, idempotencyKey)
-        : await cancelSwarmPlanFromPending(runUuid, item.version);
+      const result = await (confirming
+        ? confirmSwarmPlanFromPending(runUuid, item.version, idempotencyKey)
+        : cancelSwarmPlanFromPending(runUuid, item.version)
+      ).finally(() => { inFlight.current = false; });
       if (result.success) {
         toast.success(t(`pending.toast.${kind}`));
         onDone();
@@ -582,7 +586,7 @@ export function SwarmPlanPendingDialog({
         onDone();
         return;
       }
-      setError(result.error || t("pending.actionFailed"));
+      setError(result.swarmCode ? swarmErrorText(t, result.swarmCode, "swarm.") : t("pending.actionFailed"));
     });
   };
 

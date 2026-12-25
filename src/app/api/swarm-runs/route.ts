@@ -2,7 +2,7 @@
 // add-swarm-run-single-agent §3.5 — create / list swarm runs.
 //   POST { targetType, targetUuid, plan, idempotencyKey } — a user STARTS the run (the
 //        click is the authorisation); an agent (the target's main agent) creates it in
-//        pending_confirmation.
+//        pending_confirmation (its idempotencyKey is optional).
 //   POST { targetType, targetUuid, request: { goal, budgetTier }, idempotencyKey } — a user
 //        goal request (simplify-swarm-goal-entry): a `requested` run the main agent plans
 //        and launches. Users only.
@@ -28,7 +28,7 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
   }
   if (auth.type !== "agent") return errors.forbidden("Unsupported actor");
   requireAgentBit(auth, "task:write");
-  return success(await proposePlan(auth, input));
+  return success(await proposePlan(auth, { ...input, idempotencyKey: body.idempotencyKey }));
 });
 
 export const GET = withErrorHandler(async (request: NextRequest) => {

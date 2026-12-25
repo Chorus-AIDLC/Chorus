@@ -44,6 +44,7 @@ import {
   newIdempotencyKey,
   requestSwarmRun,
   startSwarmRun,
+  swarmErrorText,
   type SwarmEligibility,
   type SwarmResult,
 } from "./swarm-client";
@@ -162,11 +163,8 @@ export function SwarmPlanDialog() {
 
 function useServerError() {
   const t = useTranslations("swarm");
-  return (result: Extract<SwarmResult<unknown>, { ok: false }>): string => {
-    const known = ["stale_plan_version", "target_not_actionable", "no_agent_owner", "invalid_plan", "idempotency_conflict", "forbidden", "user_only", "invalid_transition"];
-    const prefix = known.includes(result.code) ? t(`serverError.${result.code}`) : t("serverError.generic");
-    return result.message && result.message !== result.code ? `${prefix}: ${result.message}` : prefix;
-  };
+  // Translated by code only: the server's message is English and never shown.
+  return (result: Extract<SwarmResult<unknown>, { ok: false }>): string => swarmErrorText(t, result.code);
 }
 
 function CreatePlanDialog({
@@ -262,6 +260,8 @@ function CreatePlanDialog({
   };
 
   const writable = draft.mode === "writable";
+  // The only capable daemon runs in chorus mode: the server refuses writable (writable_requires_yolo).
+  const writableUnavailable = eligibility?.writableAvailable === false;
   // The USD field lives in whichever group tells the truth about it.
   const usdMode = usdEnforcementFor(eligibility?.connection?.clientType);
   const usdField = (
@@ -282,6 +282,11 @@ function CreatePlanDialog({
             {eligibility && !eligibility.capableDaemon && (
               <p className="rounded-md bg-[#FFF3E0] px-3 py-2 text-xs text-[#B26A00] dark:bg-[#33240f] dark:text-[#F0B860]">
                 {t("plan.noCapableDaemon")}
+              </p>
+            )}
+            {writableUnavailable && (
+              <p className="rounded-md bg-[#FFF3E0] px-3 py-2 text-xs text-[#B26A00] dark:bg-[#33240f] dark:text-[#F0B860]" data-testid="swarm-writable-unavailable">
+                {t("plan.writableUnavailable")}
               </p>
             )}
             {!advanced && (
@@ -362,7 +367,7 @@ function CreatePlanDialog({
                       </SelectTrigger>
                       <SelectContent className="z-[120]">
                         <SelectItem value="readonly">{t("mode.readonly")}</SelectItem>
-                        <SelectItem value="writable">{t("mode.writable")}</SelectItem>
+                        <SelectItem value="writable" disabled={writableUnavailable && !writable}>{t("mode.writable")}</SelectItem>
                       </SelectContent>
                     </Select>
                     <p className="text-[11px] text-muted-foreground">{t(`plan.modeHint.${draft.mode}`)}</p>
@@ -629,6 +634,11 @@ function ConfirmPlanDialog({
                   <span className="text-muted-foreground">{t("plan.version", { version: run.planVersion })}</span>
                 </div>
                 <p className="whitespace-pre-wrap text-sm text-foreground">{run.goal}</p>
+                {run.mode === "writable" && eligibility?.writableAvailable === false && (
+                  <p className="rounded-md bg-[#FFF3E0] px-3 py-2 text-xs text-[#B26A00] dark:bg-[#33240f] dark:text-[#F0B860]" data-testid="swarm-writable-unavailable">
+                    {t("plan.writableUnavailable")}
+                  </p>
+                )}
                 {run.mode === "writable" && (
                   <p className="text-xs text-muted-foreground">{t("plan.baseSha")}: <span className="font-mono text-foreground">{run.baseSha ?? "—"}</span></p>
                 )}
