@@ -1061,6 +1061,12 @@ export class Waker {
       if (settled && recorded) deps.store?.remove(attemptUuid);
     };
 
+    // A redelivered wake for an attempt this Waker is already running: never a second
+    // writer, and no exit report (that would end the live attempt on the server).
+    if (attemptUuid && this.executions.get(execKey)?.swarmAttemptUuid === attemptUuid) {
+      this.logger.warn(`[Chorus] ${label}: already running here — duplicate wake ignored`);
+      return;
+    }
     this.executions.set(execKey, {
       entityType: "swarm_worker", entityUuid: swarm.workerUuid, sessionId,
       rootIdeaUuid: swarm.rootIdeaUuid ?? null, directIdeaUuid: swarm.rootIdeaUuid ?? null,
@@ -1092,6 +1098,12 @@ export class Waker {
         });
       } catch (err) {
         const reason = err instanceof SwarmPrepareError ? err.exitReason : "prepare_failed";
+        if (reason === "attempt_already_running") {
+          // The same attempt holds the worktree (another Waker / daemon process): it owns the
+          // attempt's lifecycle, so this duplicate neither starts nor reports anything.
+          this.logger.warn(`[Chorus] ${label}: already running — duplicate wake ignored`);
+          return;
+        }
         this.logger.warn(`[Chorus] ${label}: not started (${reason})`);
         await finish(reason);
         return;

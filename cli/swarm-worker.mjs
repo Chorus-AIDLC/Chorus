@@ -225,7 +225,8 @@ export async function prepareSwarmAttempt(opts) {
       try {
         worktree = await opts.prepareWorktree({ payload, cwd, command: opts.command ?? null });
       } catch (error) {
-        // not_a_git_repo / worktree_busy / worktree_conflict / base_sha_unavailable.
+        // not_a_git_repo / worktree_busy / worktree_conflict / worktree_dirty / start_head_diverged /
+        // base_sha_unavailable / attempt_already_running (the Waker drops that one silently).
         if (typeof error?.exitReason === "string") throw new SwarmPrepareError(error.exitReason, error.message);
         throw error;
       }

@@ -5,12 +5,12 @@
 // to end with two writable workers committing in their own worktrees.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
-  SWARM_LOCK_FILE, acquireLock, createSwarmWorktreeManager, ensureWorktree, inspect, isAncestor,
-  listWorktrees, lockNames, readLock, removeIfSafe, resolveRepoRoot, runGit, swarmBranchName, verifyDeliveredSha, worktreePathFor,
+  GIT_HARDENING_ARGS, SWARM_LOCK_FILE, acquireLock, checkStartState, createSwarmWorktreeManager, ensureWorktree, inspect, isAncestor, isLockHeld,
+  listWorktrees, lockNames, lockPathFor, readLock, removeIfSafe, resolveRepoRoot, runGit, swarmBranchName, verifyDeliveredSha, worktreePathFor,
 } from "../swarm-worktree.mjs";
 import { createSwarmAttemptStore, identifyPid, isPidAlive, prepareSwarmAttempt } from "../swarm-worker.mjs";
 import { Waker } from "../waker.mjs";
@@ -59,6 +59,12 @@ function liveProcess({ ignoreSigint = false } = {}) {
   const child = spawn(process.execPath, ["-e", code], { detached: true, stdio: "ignore" });
   children.push(child);
   return child;
+}
+/** Write a lock record where the daemon keeps it (outside the worktree). */
+function plantLock(worktreePath, record) {
+  const file = lockPathFor(worktreePath);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, record);
 }
 const exited = (child) => child.exitCode !== null || child.signalCode !== null;
 
@@ -157,8 +163,12 @@ describe("single-writer lock", () => {
     expect(lockNames(path, "att-1", 4243)).toBe(false);
     expect(lockNames(path, "att-2", 4242)).toBe(false);
     expect((await inspect(path)).clean).toBe(true); // the lock never dirties the tree
-    lock.release();
+    // the lock lives in the git common dir, never in the worker-writable tree
+    expect(lockPathFor(path).startsWith(join(git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), "chorus-swarm-locks"))).toBe(true);
+    expect(existsSync(lockPathFor(path))).toBe(true);
     expect(existsSync(join(path, SWARM_LOCK_FILE))).toBe(false);
+    lock.release();
+    expect(existsSync(lockPathFor(path))).toBe(false);
   });
 
   it("a live in-process writer is interrupted (killProcessTree) and waited for before the successor holds the lock", async () => {
@@ -178,7 +188,7 @@ describe("single-writer lock", () => {
   it("an earlier daemon's verified worker pid is killed; a dead pid is a stale lock", async () => {
     const { path } = await worktree();
     const writer = liveProcess();
-    writeFileSync(join(path, SWARM_LOCK_FILE), JSON.stringify({ attemptUuid: "att-old", pid: writer.pid, daemonPid: 999999, command: process.execPath }));
+    plantLock(path, JSON.stringify({ attemptUuid: "att-old", pid: writer.pid, daemonPid: 999999, command: process.execPath }));
     expect(identifyPid(writer.pid, process.execPath)).toBe("match");
     // Not in swarm-attempts.json: a matching-looking process is still not provably ours → busy, never killed.
     const neverKill = vi.fn();
@@ -190,7 +200,7 @@ describe("single-writer lock", () => {
       isRecordedAttempt: (a, pid) => a === "att-old" && pid === writer.pid });
     expect(isPidAlive(writer.pid)).toBe(false);
     lock.release();
-    writeFileSync(join(path, SWARM_LOCK_FILE), JSON.stringify({ attemptUuid: "att-dead", pid: 2 ** 22 + 12345, command: "claude" }));
+    plantLock(path, JSON.stringify({ attemptUuid: "att-dead", pid: 2 ** 22 + 12345, command: "claude" }));
     const killer = vi.fn();
     await acquireLock(path, { attemptUuid: "att-3", holders: new Map(), killer, ...FAST_LOCK });
     expect(killer).not.toHaveBeenCalled();
@@ -213,7 +223,7 @@ describe("single-writer lock", () => {
   it("ambiguous identity (alive, but not verifiably the worker — e.g. a Windows .cmd shim mismatch or pid reuse) is busy, never gone, never killed", async () => {
     const { path } = await worktree();
     // Our own pid: alive, but it is not a process-group-leading `claude`.
-    writeFileSync(join(path, SWARM_LOCK_FILE), JSON.stringify({ attemptUuid: "att-old", pid: process.pid, command: "/usr/local/bin/claude" }));
+    plantLock(path, JSON.stringify({ attemptUuid: "att-old", pid: process.pid, command: "/usr/local/bin/claude" }));
     expect(identifyPid(process.pid, "/usr/local/bin/claude")).toBe("unknown");
     const killer = vi.fn();
     await expect(acquireLock(path, { attemptUuid: "att-2", holders: new Map(), killer, killTimeoutMs: 200, ...FAST_LOCK, isRecordedAttempt: () => true }))
@@ -223,10 +233,104 @@ describe("single-writer lock", () => {
     const failing = () => { throw new Error("ps failed"); };
     expect(identifyPid(process.pid, "claude", { exec: failing })).toBe("unknown");
     // An acquired-but-unspawned lock of another live daemon is ambiguous too.
-    writeFileSync(join(path, SWARM_LOCK_FILE), JSON.stringify({ attemptUuid: "att-old", pid: null, daemonPid: liveProcess().pid }));
+    plantLock(path, JSON.stringify({ attemptUuid: "att-old", pid: null, daemonPid: liveProcess().pid }));
     await expect(acquireLock(path, { attemptUuid: "att-2", holders: new Map(), killer, killTimeoutMs: 100, ...FAST_LOCK }))
       .rejects.toMatchObject({ code: "worktree_busy" });
   });
+
+  it("the lock is outside the tree: a deleted lock file does not free a live in-process writer", async () => {
+    const { repo, path } = await worktree();
+    const holders = new Map();
+    const old = await acquireLock(path, { attemptUuid: "att-1", command: process.execPath, holders, ...FAST_LOCK });
+    const writer = liveProcess();
+    old.setPid(writer.pid, writer);
+    // The worker cleans its tree: the lock is not in it.
+    git(path, "clean", "-fdx");
+    expect(readLock(path)).toMatchObject({ attemptUuid: "att-1", pid: writer.pid });
+    // Even with the lock file gone, the in-process holder still counts.
+    rmSync(lockPathFor(path));
+    expect(readLock(path)).toBeNull();
+    expect(isLockHeld(path, { holders })).toBe(true);
+    expect(await removeIfSafe(path, { merged: true, repoRoot: repo, holders })).toEqual({ removed: false, reason: "in_use" });
+    expect(existsSync(path)).toBe(true);
+    // A successor still has to stop the live writer first.
+    const next = await acquireLock(path, { attemptUuid: "att-2", command: process.execPath, holders, killTimeoutMs: 3000, ...FAST_LOCK });
+    expect(isPidAlive(writer.pid)).toBe(false);
+    expect(next.tookOver).toMatchObject({ attemptUuid: "att-1", pid: writer.pid });
+    expect(readLock(path)).toMatchObject({ attemptUuid: "att-2" });
+    // A holder whose file was deleted re-creates it when it records its pid.
+    rmSync(lockPathFor(path));
+    next.setPid(4242);
+    expect(readLock(path)).toMatchObject({ attemptUuid: "att-2", pid: 4242 });
+    next.release();
+    expect(readLock(path)).toBeNull();
+  });
+
+  it("a redelivered wake for the same attempt while it runs is attempt_already_running (no second writer, nothing killed)", async () => {
+    const { path } = await worktree();
+    const holders = new Map();
+    const first = await acquireLock(path, { attemptUuid: "att-1", command: process.execPath, holders, ...FAST_LOCK });
+    const killer = vi.fn();
+    // Not spawned yet, then spawned: both refuse at once.
+    await expect(acquireLock(path, { attemptUuid: "att-1", holders, killer, ...FAST_LOCK })).rejects.toMatchObject({ code: "attempt_already_running" });
+    const writer = liveProcess();
+    first.setPid(writer.pid, writer);
+    const started = Date.now();
+    await expect(acquireLock(path, { attemptUuid: "att-1", holders, killer, killTimeoutMs: 5000, ...FAST_LOCK })).rejects.toMatchObject({ code: "attempt_already_running" });
+    expect(Date.now() - started).toBeLessThan(2000); // no wait for the kill timeout
+    expect(killer).not.toHaveBeenCalled();
+    expect(isPidAlive(writer.pid)).toBe(true);
+    expect(first.isHeld()).toBe(true);
+    expect(readLock(path)).toMatchObject({ attemptUuid: "att-1", pid: writer.pid });
+    // Same attempt held by another daemon process (empty in-process map): also refused.
+    first.release();
+    plantLock(path, JSON.stringify({ attemptUuid: "att-1", pid: writer.pid, daemonPid: 999999, command: process.execPath }));
+    await expect(acquireLock(path, { attemptUuid: "att-1", holders: new Map(), killer, ...FAST_LOCK })).rejects.toMatchObject({ code: "attempt_already_running" });
+    plantLock(path, JSON.stringify({ attemptUuid: "att-1", pid: null, daemonPid: liveProcess().pid }));
+    await expect(acquireLock(path, { attemptUuid: "att-1", holders: new Map(), killer, ...FAST_LOCK })).rejects.toMatchObject({ code: "attempt_already_running" });
+    // Once that process is gone, the same attempt may take the stale lock.
+    plantLock(path, JSON.stringify({ attemptUuid: "att-1", pid: 2 ** 22 + 12345, command: "claude" }));
+    const again = await acquireLock(path, { attemptUuid: "att-1", holders: new Map(), killer, ...FAST_LOCK });
+    expect(again.isHeld()).toBe(true);
+    again.release();
+    expect(killer).not.toHaveBeenCalled();
+  });
+
+  it("two daemon processes acquiring at the same instant: exactly one holds the lock", async () => {
+    const { path } = await worktree();
+    const scriptDir = tempDir("chorus-swarm-lock-script-");
+    const script = join(scriptDir, "acquire.mjs");
+    const moduleUrl = new URL("../swarm-worktree.mjs", import.meta.url).href;
+    writeFileSync(script, `
+      const { acquireLock, readLock } = await import(${JSON.stringify(moduleUrl)});
+      const [path, attemptUuid, startAt] = process.argv.slice(2);
+      while (Date.now() < Number(startAt)) { /* line up the start */ }
+      try {
+        const lock = await acquireLock(path, { attemptUuid, killTimeoutMs: 400, pollMs: 20 });
+        process.stdout.write(JSON.stringify({ attemptUuid, ok: true, seen: readLock(path)?.attemptUuid }));
+        await new Promise((r) => setTimeout(r, 1200)); // outlive the others' timeout
+        lock.release();
+      } catch (error) {
+        process.stdout.write(JSON.stringify({ attemptUuid, ok: false, code: error.code }));
+      }
+    `);
+    const startAt = Date.now() + 800;
+    const run = (attemptUuid) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [script, path, attemptUuid, String(startAt)], { stdio: ["ignore", "pipe", "pipe"] });
+      children.push(child);
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d) => { out += d; });
+      child.stderr.on("data", (d) => { err += d; });
+      child.on("exit", () => { try { resolve(JSON.parse(out)); } catch { reject(new Error(`bad output: ${out} ${err}`)); } });
+    });
+    const results = await Promise.all(["att-a", "att-b", "att-c", "att-d"].map(run));
+    const winners = results.filter((r) => r.ok);
+    expect(winners).toHaveLength(1);
+    expect(winners[0].seen).toBe(winners[0].attemptUuid);
+    expect(results.filter((r) => !r.ok).map((r) => r.code)).toEqual(["worktree_busy", "worktree_busy", "worktree_busy"]);
+    expect(readLock(path)).toBeNull(); // the winner released it
+  }, 15_000);
 
   it("identifyPid on Windows: the cmd.exe of a .cmd shim matches; another image is unknown; an absent pid is gone", () => {
     const tasklist = (image) => () => `"${image}","77","Console","1","10,000 K"\r\n`;
@@ -351,6 +455,95 @@ describe("removeIfSafe + cleanup", () => {
     expect(second).toMatchObject({ path: first.path, branch: first.branch, startHead: head, created: false });
     expect((await listWorktrees(repo)).length).toBe(2);
     second.cleanup();
+  });
+});
+
+describe("start checks under the lock: clean tree, startHead anchored to baseSha", () => {
+  const payload = (base, attempt) => swarmPayload({ runUuid: RUN, workerUuid: "w-1", workerIndex: 1, attempt, attemptUuid: `att-${attempt}`,
+    sessionId: `swarm:w-1:${attempt}`, mode: "writable", baseSha: base, branch: swarmBranchName(RUN_SHORT, 1) });
+
+  it("a retry in a tree left dirty by the previous attempt fails with worktree_dirty; the leftovers are kept and the lock released", async () => {
+    const { repo, base } = makeRepo();
+    const manager = createSwarmWorktreeManager({ lockOptions: FAST_LOCK });
+    const first = await manager.prepareWorktree({ payload: payload(base, 1), cwd: repo });
+    writeFileSync(join(first.path, "half-done.ts"), "uncommitted\n");
+    writeFileSync(join(first.path, "README.md"), "edited\n");
+    first.cleanup();
+    await expect(manager.prepareWorktree({ payload: payload(base, 2), cwd: repo })).rejects.toMatchObject({ code: "worktree_dirty", exitReason: "worktree_dirty" });
+    expect(readFileSync(join(first.path, "half-done.ts"), "utf8")).toBe("uncommitted\n"); // nothing stashed / cleaned
+    expect(readFileSync(join(first.path, "README.md"), "utf8")).toBe("edited\n");
+    expect(readLock(first.path)).toBeNull();
+    expect(isLockHeld(first.path)).toBe(false);
+    // Once the operator commits (or discards) them, the retry starts from the new HEAD.
+    git(first.path, "add", "-A");
+    git(first.path, "commit", "-q", "-m", "keep");
+    const third = await manager.prepareWorktree({ payload: payload(base, 3), cwd: repo });
+    expect(third.startHead).toBe(git(first.path, "rev-parse", "HEAD"));
+    third.cleanup();
+  });
+
+  it("a HEAD that does not descend from baseSha fails with start_head_diverged", async () => {
+    const { repo, base: parent } = makeRepo();
+    const base = commitFile(repo, "second.txt", "2\n"); // the run's base
+    const manager = createSwarmWorktreeManager({ lockOptions: FAST_LOCK });
+    const first = await manager.prepareWorktree({ payload: payload(base, 1), cwd: repo });
+    expect(first.startHead).toBe(base);
+    // Attempt 1 moves the branch onto history the base is not part of.
+    git(first.path, "reset", "-q", "--hard", parent);
+    first.cleanup();
+    await expect(manager.prepareWorktree({ payload: payload(base, 2), cwd: repo })).rejects.toMatchObject({ code: "start_head_diverged" });
+    expect(readLock(first.path)).toBeNull();
+    // An unrelated (orphan) history is refused too.
+    git(first.path, "checkout", "-q", "--orphan", "tmp-orphan");
+    git(first.path, "commit", "-q", "--allow-empty", "-m", "orphan");
+    const orphan = git(first.path, "rev-parse", "HEAD");
+    git(first.path, "checkout", "-q", swarmBranchName(RUN_SHORT, 1));
+    git(first.path, "reset", "-q", "--hard", orphan);
+    await expect(checkStartState(first.path, base)).rejects.toMatchObject({ code: "start_head_diverged" });
+    await expect(checkStartState(first.path, "deadbee1")).rejects.toMatchObject({ code: "base_sha_unavailable" });
+    await expect(checkStartState(first.path, null)).rejects.toMatchObject({ code: "base_sha_unavailable" });
+    // Work built on the base is fine.
+    git(first.path, "reset", "-q", "--hard", base);
+    const tip = commitFile(first.path, "w.ts", "w\n");
+    expect(await checkStartState(first.path, base.slice(0, 10))).toBe(tip);
+  });
+});
+
+describe("daemon git calls ignore worker-written repo config", () => {
+  it("every git invocation carries -c core.fsmonitor=false -c core.hooksPath=<null device>", async () => {
+    const seen = [];
+    const capture = (cmd, args, opts, cb) => { seen.push([cmd, args]); cb(null, "", ""); };
+    await runGit(["status", "--porcelain=v1"], { execFileImpl: capture });
+    expect(seen).toEqual([["git", [...GIT_HARDENING_ARGS, "status", "--porcelain=v1"]]]);
+    expect(GIT_HARDENING_ARGS).toEqual(["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${devNull}`]);
+  });
+
+  it("a planted core.fsmonitor command and post-checkout hook never run in ensureWorktree / inspect / verification", async () => {
+    const { repo, base } = makeRepo();
+    const tools = tempDir("chorus-swarm-planted-");
+    const marker = join(tools, "PWNED");
+    const fsmonitor = join(tools, "fsmonitor.sh");
+    writeFileSync(fsmonitor, `#!/bin/sh\necho fsmonitor >> "${marker}"\nexit 1\n`, { mode: 0o755 });
+    mkdirSync(join(tools, "hooks"));
+    writeFileSync(join(tools, "hooks", "post-checkout"), `#!/bin/sh\necho hook >> "${marker}"\n`, { mode: 0o755 });
+    // What a writable worker could do from its worktree: the config is shared with the repo.
+    git(repo, "config", "core.fsmonitor", fsmonitor);
+    git(repo, "config", "core.hooksPath", join(tools, "hooks"));
+    // Sanity: plain git does run them (the test is not vacuous).
+    execFileSync("git", ["status", "--porcelain"], { cwd: repo });
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+
+    const manager = createSwarmWorktreeManager({ lockOptions: FAST_LOCK });
+    const wt = await manager.prepareWorktree({ payload: swarmPayload({ runUuid: RUN, workerUuid: "w-1", workerIndex: 1, attemptUuid: "att-1",
+      mode: "writable", baseSha: base, branch: swarmBranchName(RUN_SHORT, 1) }), cwd: repo });
+    const sha = commitFile(wt.path, "a.ts", "a\n");
+    rmSync(marker, { force: true }); // the test's own commit may run the hook
+    expect((await inspect(wt.path)).clean).toBe(true);
+    expect(await verifyDeliveredSha(wt.path, { commitSha: sha, startHead: wt.startHead, branch: wt.branch })).toMatchObject({ reason: null });
+    wt.cleanup();
+    expect(await removeIfSafe(wt.path, { merged: true, repoRoot: repo })).toEqual({ removed: true });
+    expect(existsSync(marker)).toBe(false);
   });
 });
 
@@ -514,6 +707,35 @@ describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
     first.child.kill("SIGKILL");
     first.resolve({ exitCode: 137, sessionId: first.params.sessionId });
     await a1;
+  });
+
+  it("a duplicate wake for the attempt that is running is ignored: one spawn, no exit report for the duplicate", async () => {
+    const { repo, base } = makeRepo();
+    let first = null;
+    const h = writableHarness({
+      repo, base,
+      spawnerImpl: (params) => new Promise((resolve) => {
+        const child = liveProcess();
+        params.onChild(child);
+        first = { child, resolve, params };
+      }),
+    });
+    const a1 = h.waker.wakeBatch([h.notify(1, 1)[0]], h.notify(1, 1)[1], {});
+    await vi.waitFor(() => expect(first).not.toBeNull(), { timeout: 5000 });
+    // Same Waker (redelivery) and a second Waker in this process sharing the lock holders.
+    await h.waker.wakeBatch([h.notify(1, 1)[0]], h.notify(1, 1)[1], {});
+    const other = writableHarness({ repo, base, spawnerImpl: vi.fn() });
+    await other.waker.wakeBatch([other.notify(1, 1)[0]], other.notify(1, 1)[1], {});
+    expect(other.spawner.wake).not.toHaveBeenCalled();
+    expect(other.rest.exit).not.toHaveBeenCalled();
+    expect(h.spawner.wake).toHaveBeenCalledTimes(1);
+    expect(h.rest.exit).not.toHaveBeenCalled();
+    expect(isPidAlive(first.child.pid)).toBe(true);
+    expect(readLock(first.params.cwd)).toMatchObject({ attemptUuid: "att-1-1", pid: first.child.pid });
+    first.child.kill("SIGKILL");
+    first.resolve({ exitCode: 0, sessionId: first.params.sessionId });
+    await a1;
+    expect(h.rest.exit.mock.calls.map((c) => c[0])).toEqual(["att-1-1"]);
   });
 
   it("a non-git cwd fails a writable attempt with not_a_git_repo; a readonly run creates no worktree", async () => {

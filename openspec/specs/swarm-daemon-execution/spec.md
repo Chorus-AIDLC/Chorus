@@ -106,14 +106,21 @@ Failed, unmerged or dirty worktrees SHALL be kept, and they SHALL be listed in t
 
 Each writable worktree SHALL have at most one live writer process at any time.
 - **Server side.** The server SHALL NOT dispatch a new attempt of a writable worker until the previous attempt's exit has been confirmed, either by a daemon exit report or by the connection's restart reconciliation.
-- **Daemon side.** Before starting an attempt in a worktree, the daemon SHALL hold the worktree lock: a lock file recording the pid and the attempt. If the lock is held by a live process from an earlier attempt, the daemon SHALL interrupt that process and wait for it to exit. If it is still alive after the kill timeout, the daemon SHALL fail the start with `worktree_busy` and SHALL NOT start a second writer.
+- **Daemon side.** Before starting an attempt in a worktree, the daemon SHALL hold the worktree lock: a lock file recording the pid and the attempt. The lock file SHALL live outside the worker-writable tree (in the repository's git common dir), SHALL be created atomically across daemon processes, and a missing lock file SHALL NOT override a live holder known to the daemon process. If the lock is held by a live process from an earlier attempt, the daemon SHALL interrupt that process and wait for it to exit. If it is still alive after the kill timeout, the daemon SHALL fail the start with `worktree_busy` and SHALL NOT start a second writer. A second start of the same attempt while it is still running (a redelivered wake) SHALL NOT start a second writer and SHALL NOT report an exit for that attempt.
+- **Start state.** Under the lock, the daemon SHALL refuse to start in a tree with uncommitted or untracked changes (`worktree_dirty`; the files are kept, never stashed or reset), and SHALL refuse a HEAD that does not descend from the run's base SHA (`start_head_diverged`).
 - **Late commits.** Commits made by an earlier attempt after its successor took over the lock SHALL NOT be counted as the successor's delivery. The successor SHALL start from a recorded HEAD, and its delivered SHA SHALL be checked to descend from that HEAD.
+- **Daemon git calls.** Every git command the daemon runs SHALL disable repository-configured fsmonitor commands and hooks (`-c core.fsmonitor=false -c core.hooksPath=<null device>`), so configuration written by a worker cannot run code in the daemon's checks. This protects the verification results; it is not an identity boundary.
 
 #### Scenario: Delayed interrupt of the old writer
 - **WHEN** attempt 1 of writable worker W stops heartbeating but its process is still alive and writing
 - **AND** attempt 2 is requested
 - **THEN** attempt 2 is not dispatched until attempt 1's exit is confirmed
 - **AND** if the daemon cannot stop attempt 1 within the kill timeout, attempt 2 fails to start with `worktree_busy` and no two processes write the worktree at the same time
+
+#### Scenario: Retry over a dirty tree
+- **WHEN** attempt 1 of writable worker W exits leaving uncommitted changes in its worktree
+- **AND** attempt 2 starts
+- **THEN** attempt 2 fails to start with `worktree_dirty` and the changes stay in the worktree
 
 ### Requirement: Cancel reaches the worker process
 

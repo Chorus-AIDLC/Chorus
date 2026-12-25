@@ -5,11 +5,24 @@
 //     `<repoRoot>/.chorus/swarm-worktrees/<runShort>/<index>` on branch
 //     `chorus/swarm/<runShort>/w<index>` created from the run's base SHA. Idempotent: a
 //     redelivery, a new attempt or a daemon restart reuses the same path and branch;
-//   • acquireLock: `<worktree>/.chorus-swarm.lock` ({ pid, attemptUuid, … }) is the
-//     single-writer authority. A live holder from an earlier attempt is interrupted
-//     (killProcessTree) and waited for; if it is still alive after the kill timeout — or
-//     its identity cannot be confirmed — the start fails with `worktree_busy`. Ambiguity
+//   • acquireLock: the single-writer authority. The lock lives OUTSIDE the worker-writable
+//     tree, in the repository's git common dir
+//     (`<common>/chorus-swarm-locks/<runShort>-w<index>-<hash>.lock`, { pid, attemptUuid, … }),
+//     so `git clean -fdx` / `rm` in the worktree cannot drop it. It is created atomically
+//     (written to a temp file, then `link`ed into place, which fails if it exists), and every
+//     read-classify-replace runs under a short-lived `O_EXCL` guard file, so two daemon
+//     processes can never both take it. An in-process holder is authoritative even when the
+//     lock file is missing. A live holder from an earlier attempt is interrupted
+//     (killProcessTree) and waited for; if it is still alive after the kill timeout — or its
+//     identity cannot be confirmed — the start fails with `worktree_busy`. A second start of
+//     the SAME attempt while it is still running (a redelivered wake) fails immediately with
+//     `attempt_already_running`, which the Waker drops without reporting an exit. Ambiguity
 //     always errs toward "alive / busy", never toward "gone";
+//   • prepareWorktree start checks, under the lock: the tree must be clean (a retry never
+//     starts on the previous attempt's uncommitted leftovers — it fails with
+//     `worktree_dirty` and the leftovers are kept for the operator; nothing is stashed or
+//     reset), and the HEAD recorded as `startHead` must descend from the run's base SHA
+//     (`start_head_diverged` otherwise, e.g. after a worker `git reset --hard` elsewhere);
 //   • inspect / isAncestor: clean/dirty + HEAD, and the `git merge-base --is-ancestor`
 //     check that a delivered SHA descends from the attempt's recorded startHead;
 //   • removeIfSafe: removes a worktree only when the server marks it merged, the tree is
@@ -17,20 +30,31 @@
 //   • createSwarmWorktreeManager: the Waker's `prepareWorktree` plus the cleanup pass that
 //     asks the server for each recorded worker's `worktreeState` before removing anything.
 //
-// Every git call goes through execFile (never a shell). A missing git binary or a cwd
-// outside a git repository fails the attempt with `not_a_git_repo`.
+// Every git call goes through execFile (never a shell) with `-c core.fsmonitor=false
+// -c core.hooksPath=<null device>`: a writable worker shares the repository config, and
+// must not be able to make the daemon's own checks (status, merge-base, worktree add) run
+// a command it planted. This keeps the daemon's verification results trustworthy; it is
+// not an identity boundary (the worker runs as the same OS user). Clean/smudge filter
+// drivers are not neutralised. A missing git binary or a cwd outside a git repository
+// fails the attempt with `not_a_git_repo`.
 
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync,
+  statSync, unlinkSync, writeFileSync, writeSync,
+} from "node:fs";
+import { devNull, hostname } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { killProcessTree } from "./process-killer.mjs";
 import { identifyPid, isPidAlive } from "./swarm-worker.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 
 export const SWARM_WORKTREES_DIR = ".chorus/swarm-worktrees";
+/** The pre-0.26 in-tree lock name: still git-ignored so an old file never dirties a tree. */
 export const SWARM_LOCK_FILE = ".chorus-swarm.lock";
+export const SWARM_LOCKS_DIR = "chorus-swarm-locks";
 export const DEFAULT_KILL_TIMEOUT_MS = 15_000;
 const SHA_RE = /^[0-9a-f]{7,40}$/i;
 const GIT_TIMEOUT_MS = 30_000;
@@ -53,10 +77,13 @@ export class SwarmWorktreeError extends Error {
  * @param {string[]} args
  * @param {{ cwd?: string, execFileImpl?: typeof execFile, timeoutMs?: number }} [opts]
  */
+export const GIT_HARDENING_ARGS = Object.freeze(["-c", "core.fsmonitor=false", "-c", `core.hooksPath=${devNull}`]);
+
 export function runGit(args, opts = {}) {
   const run = opts.execFileImpl ?? execFile;
   return new Promise((resolvePromise, reject) => {
-    run("git", args, {
+    // Worker-written repo config (core.fsmonitor, hooks) never runs code in a daemon check.
+    run("git", [...GIT_HARDENING_ARGS, ...args], {
       cwd: opts.cwd, encoding: "utf8", windowsHide: true, timeout: opts.timeoutMs ?? GIT_TIMEOUT_MS,
       maxBuffer: 16 * 1024 * 1024,
       // Never let a repo-local hook or credential prompt hang the daemon.
@@ -326,42 +353,173 @@ export function lockNames(worktreePath, attemptUuid, pid) {
 const processHolders = new Map();
 /** Per-path acquisition chain (two attempts of one worker can be in flight at once). */
 const acquireChains = new Map();
+/** A guard file older than this (or whose pid is dead) was left by a crashed process. */
+const GUARD_STALE_MS = 30_000;
+const GUARD_SPIN_MS = 2_000;
 
-export function lockPathFor(worktreePath) {
-  return join(worktreePath, SWARM_LOCK_FILE);
+/** The git common dir of `repoRoot`, synchronously (`.git` dir, or a linked worktree's `.git` file). */
+function commonGitDirSync(repoRoot) {
+  const dotGit = join(repoRoot, ".git");
+  let st;
+  try { st = statSync(dotGit); } catch { return null; }
+  if (st.isDirectory()) return dotGit;
+  try {
+    const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, "utf8"));
+    if (!m) return null;
+    const gitDir = resolve(repoRoot, m[1]);
+    let common = gitDir;
+    try { common = resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim()); } catch { /* not linked */ }
+    return common;
+  } catch {
+    return null;
+  }
 }
 
-/** The parsed lock, or null when absent / unreadable (unreadable = no claim). */
-export function readLock(worktreePath) {
+function canonical(p) {
+  try { return realpathSync.native(p); } catch { return resolve(p); }
+}
+
+/**
+ * Where the lock for a swarm worktree lives: in the repository's git common dir, never in the
+ * worktree itself. Derived from the `<repoRoot>/.chorus/swarm-worktrees/<runShort>/<index>`
+ * path (never from the worktree's own, worker-writable `.git` file). Null when the path is not
+ * a swarm worktree path or the repository cannot be located.
+ */
+export function lockPathFor(worktreePath) {
+  const abs = resolve(String(worktreePath ?? ""));
+  const index = basename(abs);
+  const runShort = basename(dirname(abs));
+  const listDir = dirname(dirname(abs));
+  if (basename(listDir) !== "swarm-worktrees" || basename(dirname(listDir)) !== ".chorus") return null;
+  if (!RUN_SHORT_RE.test(runShort) || !/^[1-9][0-9]*$/.test(index)) return null;
+  const repoRoot = canonical(dirname(dirname(listDir)));
+  const common = commonGitDirSync(repoRoot);
+  if (!common) return null;
+  // Repo roots sharing one common dir (linked worktrees) get distinct locks.
+  const tag = createHash("sha256").update(canonical(join(repoRoot, ".chorus", "swarm-worktrees", runShort, index))).digest("hex").slice(0, 12);
+  return join(common, SWARM_LOCKS_DIR, `${runShort}-w${index}-${tag}.lock`);
+}
+
+function parseLock(raw) {
   try {
-    const parsed = JSON.parse(readFileSync(lockPathFor(worktreePath), "utf8"));
+    const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" && typeof parsed.attemptUuid === "string" ? parsed : null;
   } catch {
     return null;
   }
 }
 
-function writeLock(worktreePath, lock) {
-  const file = lockPathFor(worktreePath);
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+function readLockFile(file) {
+  if (!file) return null;
+  try { return parseLock(readFileSync(file, "utf8")); } catch { return null; }
+}
+
+/** The parsed lock, or null when absent / unreadable (unreadable = no claim). */
+export function readLock(worktreePath) {
+  return readLockFile(lockPathFor(worktreePath));
+}
+
+function tmpName(file) {
+  return `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+}
+
+/** Create `file` atomically (fully written, then hard-linked in; EEXIST if it already exists). */
+function createExclusive(file, lock) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = tmpName(file);
+  writeFileSync(tmp, JSON.stringify(lock), { mode: 0o600 });
+  try {
+    linkSync(tmp, file);
+  } finally {
+    try { unlinkSync(tmp); } catch { /* gone */ }
+  }
+}
+
+/** Replace our own lock in place (atomic rename: readers never see a partial file). */
+function replaceLock(file, lock) {
+  const tmp = tmpName(file);
   writeFileSync(tmp, JSON.stringify(lock), { mode: 0o600 });
   renameSync(tmp, file);
 }
 
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 /**
- * Who holds the lock right now: `free` (no lock, our own attempt, or a provably dead
- * holder), `live` (a holder we may interrupt: an in-process child, or a verified worker
- * pid), or `ambiguous` (alive but its identity cannot be confirmed — never killed, never
- * treated as gone).
+ * Run `fn` while holding `<lock>.guard` (O_EXCL), so a read-classify-replace of the lock is
+ * atomic across daemon processes. The section is synchronous and short; a guard left by a
+ * crashed process (dead pid, or older than GUARD_STALE_MS) is removed. Returns
+ * `{ ok: true, value }`, or `{ ok: false }` when the guard stayed contended for `spinMs`.
  */
-function classifyHolder(worktreePath, lock, { attemptUuid, holders, isAlive, identify, selfPid, isRecordedAttempt }) {
-  if (!lock || lock.attemptUuid === attemptUuid) return { state: "free" };
-  const local = holders.get(lockPathFor(worktreePath));
-  if (local && local.attemptUuid === lock.attemptUuid) {
-    if (local.child && Number.isSafeInteger(local.child.pid) && isAlive(local.child.pid)) return { state: "live", local };
-    if (local.child) return { state: "free" };
+function withGuard(file, fn, { spinMs = GUARD_SPIN_MS, isAlive = isPidAlive } = {}) {
+  const guard = `${file}.guard`;
+  mkdirSync(dirname(file), { recursive: true });
+  const until = Date.now() + spinMs;
+  for (;;) {
+    let fd = null;
+    try {
+      fd = openSync(guard, "wx", 0o600);
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+    if (fd !== null) {
+      try {
+        writeSync(fd, String(process.pid));
+        closeSync(fd);
+        fd = null;
+        return { ok: true, value: fn() };
+      } finally {
+        if (fd !== null) { try { closeSync(fd); } catch { /* closed */ } }
+        try { unlinkSync(guard); } catch { /* gone */ }
+      }
+    }
+    try {
+      const st = statSync(guard);
+      const owner = Number.parseInt(readFileSync(guard, "utf8"), 10);
+      const ownerDead = Number.isSafeInteger(owner) && owner > 0 && owner !== process.pid && !isAlive(owner);
+      if (ownerDead || Date.now() - st.mtimeMs > GUARD_STALE_MS) {
+        try { unlinkSync(guard); } catch { /* raced */ }
+        continue;
+      }
+    } catch { /* vanished between open and stat: retry */ }
+    if (Date.now() >= until) return { ok: false };
+    sleepSync(5);
+  }
+}
+
+/** A pid that is not provably gone (alive, or alive-but-unidentifiable). */
+function pidPresent(pid, command, { identify }) {
+  return Number.isSafeInteger(pid) && pid > 0 && identify(pid, command) !== "gone";
+}
+
+/**
+ * Who holds the lock right now:
+ *  - `free` (nothing holds it, or the holder is provably dead);
+ *  - `duplicate` (this very attempt is already running — a redelivered wake): never a
+ *    second writer, never killed;
+ *  - `live` (a holder we may interrupt: an in-process child, or a verified worker pid);
+ *  - `ambiguous` (alive but its identity cannot be confirmed — never killed, never gone).
+ * The in-process holder is consulted FIRST: a lock file the worker deleted does not make a
+ * running writer look free.
+ */
+function classifyHolder(file, lock, { attemptUuid, holders, isAlive, identify, selfPid, isRecordedAttempt }) {
+  const local = holders.get(file);
+  if (local) {
+    if (attemptUuid && local.attemptUuid === attemptUuid) return { state: "duplicate", reason: "in_process" };
+    if (local.child && Number.isSafeInteger(local.child.pid)) {
+      return isAlive(local.child.pid) ? { state: "live", local } : { state: "free" };
+    }
     // Still preparing in this process (no child yet): it owns the tree; wait for it.
     return { state: "ambiguous", reason: "starting" };
+  }
+  if (!lock) return { state: "free" };
+  const otherDaemonAlive = Number.isSafeInteger(lock.daemonPid) && lock.daemonPid > 0 && lock.daemonPid !== selfPid && isAlive(lock.daemonPid);
+  if (attemptUuid && lock.attemptUuid === attemptUuid) {
+    // The same attempt in another daemon process (or one this daemon lost track of).
+    if (pidPresent(lock.pid, lock.command, { identify })) return { state: "duplicate", reason: "other_process" };
+    if (!Number.isSafeInteger(lock.pid) && otherDaemonAlive) return { state: "duplicate", reason: "other_daemon" };
+    return { state: "free" };
   }
   if (Number.isSafeInteger(lock.pid) && lock.pid > 0) {
     const identity = identify(lock.pid, lock.command);
@@ -373,16 +531,15 @@ function classifyHolder(worktreePath, lock, { attemptUuid, holders, isAlive, ide
     return { state: "ambiguous", reason: identity === "match" ? "attempt_unrecorded" : "identity_unconfirmed" };
   }
   // Acquired but never spawned: owned by the daemon that wrote it.
-  if (Number.isSafeInteger(lock.daemonPid) && lock.daemonPid > 0 && lock.daemonPid !== selfPid && isAlive(lock.daemonPid)) {
-    return { state: "ambiguous", reason: "other_daemon" };
-  }
+  if (otherDaemonAlive) return { state: "ambiguous", reason: "other_daemon" };
   return { state: "free" };
 }
 
 /**
  * Take the worktree lock for `attemptUuid`. A live earlier holder is interrupted with
  * killProcessTree and waited for up to `killTimeoutMs`; a holder that is still alive, or
- * whose identity is ambiguous, fails the start with `worktree_busy`.
+ * whose identity is ambiguous, fails the start with `worktree_busy`. The same attempt
+ * already running fails at once with `attempt_already_running`.
  *
  * @param {string} worktreePath
  * @param {{ attemptUuid: string, command?: string|null, killTimeoutMs?: number, logger?: any,
@@ -392,10 +549,10 @@ function classifyHolder(worktreePath, lock, { attemptUuid, holders, isAlive, ide
  *   killImpl?: (pid:number, signal:string)=>void, isRecordedAttempt?: (attemptUuid:string, pid:number)=>boolean }} opts
  *   killImpl: injectable process.kill for killProcessTree; isRecordedAttempt: the swarm-attempts.json proof
  *   that a foreign lock's pid is this host's recorded worker (absent → never killed, busy)
- * @returns {Promise<{ path: string, lock: object, tookOver: object|null, setPid: (pid:number, child?:any)=>void, release: ()=>void, isHeld: ()=>boolean }>}
+ * @returns {Promise<{ path: string, file: string, lock: object, tookOver: object|null, setPid: (pid:number, child?:any)=>void, release: ()=>void, isHeld: ()=>boolean }>}
  */
 export function acquireLock(worktreePath, opts) {
-  const file = lockPathFor(worktreePath);
+  const file = lockPathFor(worktreePath) ?? `invalid:${worktreePath}`;
   const previous = acquireChains.get(file) ?? Promise.resolve();
   const next = previous.catch(() => {}).then(() => acquireLockNow(worktreePath, opts));
   const settled = next.catch(() => {});
@@ -407,6 +564,8 @@ export function acquireLock(worktreePath, opts) {
 async function acquireLockNow(worktreePath, opts) {
   const { attemptUuid } = opts;
   if (!attemptUuid) throw new SwarmWorktreeError("worktree_busy", "A worktree lock needs an attempt identity");
+  const file = lockPathFor(worktreePath);
+  if (!file) throw new SwarmWorktreeError("worktree_conflict", `Cannot locate the lock for ${worktreePath} (not a swarm worktree of a git repository)`);
   const logger = opts.logger ?? NOOP_LOGGER;
   const holders = opts.holders ?? processHolders;
   const isAlive = opts.isAlive ?? isPidAlive;
@@ -416,19 +575,45 @@ async function acquireLockNow(worktreePath, opts) {
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const pollMs = opts.pollMs ?? 100;
   const selfPid = process.pid;
-  const file = lockPathFor(worktreePath);
   const ctx = { attemptUuid, holders, isAlive, identify, selfPid, isRecordedAttempt: opts.isRecordedAttempt ?? null };
   const deadline = Date.now() + killTimeoutMs;
+  const record = {
+    version: 2, attemptUuid, pid: null, daemonPid: selfPid, command: opts.command ?? null,
+    host: hostname(), worktree: worktreePath, acquiredAt: null,
+  };
 
-  let lock = readLock(worktreePath);
-  let holder = classifyHolder(worktreePath, lock, ctx);
-  const tookOver = lock && lock.attemptUuid !== attemptUuid ? { attemptUuid: lock.attemptUuid, pid: lock.pid ?? null } : null;
+  // One atomic step: classify the current holder and, when free, replace the lock with ours.
+  const attempt = () => withGuard(file, () => {
+    const lock = readLockFile(file);
+    const holder = classifyHolder(file, lock, ctx);
+    if (holder.state !== "free") return { lock, holder };
+    if (existsSync(file)) unlinkSync(file); // stale (dead holder) or unreadable: no claim
+    record.acquiredAt = new Date().toISOString();
+    createExclusive(file, record);
+    return { lock, holder, acquired: true };
+  }, { isAlive });
+
+  let tookOver = null;
   let killed = false;
-  while (holder.state !== "free") {
+  let lastLock = null;
+  for (;;) {
+    const step = attempt();
+    const result = step.ok ? step.value : { lock: lastLock, holder: { state: "ambiguous", reason: "contended" } };
+    lastLock = result.lock ?? lastLock;
+    if (result.lock && result.lock.attemptUuid !== attemptUuid && !tookOver) {
+      tookOver = { attemptUuid: result.lock.attemptUuid, pid: result.lock.pid ?? null };
+    }
+    if (result.acquired) break;
+    const { holder } = result;
+    if (holder.state === "duplicate") {
+      throw new SwarmWorktreeError("attempt_already_running", `Attempt ${attemptUuid} is already running in ${worktreePath} (${holder.reason}) — not starting a second writer`);
+    }
     if (holder.state === "live" && !killed) {
       killed = true;
       const target = holder.local?.child ?? { pid: holder.pid };
-      logger.warn(`[Chorus] swarm worktree ${worktreePath} is still held by attempt ${lock.attemptUuid} (pid ${target.pid}) — interrupting it`);
+      const heldBy = holder.local?.attemptUuid ?? result.lock?.attemptUuid;
+      if (!tookOver) tookOver = { attemptUuid: heldBy, pid: target.pid ?? null };
+      logger.warn(`[Chorus] swarm worktree ${worktreePath} is still held by attempt ${heldBy} (pid ${target.pid}) — interrupting it`);
       const pid = target.pid;
       Promise.resolve(killer(target, {
         sigintTimeoutMs: Math.max(0, Math.floor(killTimeoutMs / 2)), logger,
@@ -443,24 +628,20 @@ async function acquireLockNow(worktreePath, opts) {
     }
     if (Date.now() >= deadline) {
       const why = holder.state === "live" ? "did not exit within the kill timeout" : `cannot be confirmed gone (${holder.reason})`;
-      throw new SwarmWorktreeError("worktree_busy", `Worktree ${worktreePath} is held by attempt ${lock?.attemptUuid} whose process ${why}`);
+      throw new SwarmWorktreeError("worktree_busy", `Worktree ${worktreePath} is held by attempt ${holder.local?.attemptUuid ?? result.lock?.attemptUuid} whose process ${why}`);
     }
     await sleep(pollMs);
-    lock = readLock(worktreePath);
-    holder = classifyHolder(worktreePath, lock, ctx);
   }
 
   const entry = { attemptUuid, pid: null, child: null };
-  const record = {
-    version: 1, attemptUuid, pid: null, daemonPid: selfPid, command: opts.command ?? null,
-    host: hostname(), acquiredAt: new Date().toISOString(),
-  };
-  writeLock(worktreePath, record);
+  // A previous in-process holder whose child is gone is superseded.
   holders.set(file, entry);
   if (tookOver) logger.info(`[Chorus] swarm worktree ${worktreePath}: attempt ${attemptUuid} took over from ${tookOver.attemptUuid}`);
   let released = false;
+  const ours = (lock) => lock?.attemptUuid === attemptUuid && lock?.daemonPid === selfPid;
   return {
     path: worktreePath,
+    file,
     lock: record,
     tookOver,
     /** Record the writer's pid once the process exists (it is the identity a later daemon checks). */
@@ -468,34 +649,58 @@ async function acquireLockNow(worktreePath, opts) {
       if (released || !Number.isSafeInteger(pid)) return;
       entry.pid = pid;
       entry.child = child;
-      const current = readLock(worktreePath);
-      if (current?.attemptUuid !== attemptUuid) return;
       record.pid = pid;
-      try { writeLock(worktreePath, record); } catch (err) { logger.warn(`[Chorus] swarm worktree lock update failed: ${err?.code ?? err}`); }
+      try {
+        withGuard(file, () => {
+          const current = readLockFile(file);
+          if (current && !ours(current)) return; // someone else's claim: never overwritten
+          if (current) replaceLock(file, record);
+          else createExclusive(file, record); // the file was deleted: we still hold it in-process
+        }, { isAlive });
+      } catch (err) {
+        logger.warn(`[Chorus] swarm worktree lock update failed: ${err?.code ?? err}`);
+      }
     },
     /** Release only if still ours (a successor may have taken over after a kill). */
     release() {
       if (released) return;
       released = true;
       if (holders.get(file) === entry) holders.delete(file);
-      if (readLock(worktreePath)?.attemptUuid === attemptUuid) {
-        try { unlinkSync(file); } catch { /* already gone */ }
-      }
+      try {
+        withGuard(file, () => {
+          if (ours(readLockFile(file))) unlinkSync(file);
+        }, { isAlive });
+      } catch { /* already gone */ }
     },
-    isHeld: () => !released && readLock(worktreePath)?.attemptUuid === attemptUuid,
+    isHeld: () => !released && holders.get(file) === entry,
   };
 }
 
 /** True when some process (in this daemon or a verified / unverifiable other one) holds the lock. */
 export function isLockHeld(worktreePath, opts = {}) {
-  const lock = readLock(worktreePath);
-  if (!lock) return false;
-  const holder = classifyHolder(worktreePath, lock, {
-    attemptUuid: null, holders: opts.holders ?? processHolders, isAlive: opts.isAlive ?? isPidAlive,
-    identify: opts.identify ?? ((pid, command) => identifyPid(pid, command, { isAlive: opts.isAlive ?? isPidAlive })),
+  const file = lockPathFor(worktreePath);
+  if (!file) return false;
+  const isAlive = opts.isAlive ?? isPidAlive;
+  const holder = classifyHolder(file, readLockFile(file), {
+    attemptUuid: null, holders: opts.holders ?? processHolders, isAlive,
+    identify: opts.identify ?? ((pid, command) => identifyPid(pid, command, { isAlive })),
     selfPid: process.pid, isRecordedAttempt: opts.isRecordedAttempt ?? null,
   });
   return holder.state !== "free";
+}
+
+/** Drop a lock nobody holds (a dead holder's), atomically with respect to acquirers. */
+function dropStaleLock(worktreePath, opts = {}) {
+  const file = lockPathFor(worktreePath);
+  if (file) {
+    try {
+      withGuard(file, () => {
+        if (!isLockHeld(worktreePath, opts) && existsSync(file)) unlinkSync(file);
+      }, { isAlive: opts.isAlive ?? isPidAlive });
+    } catch { /* best-effort */ }
+  }
+  // A pre-0.26 daemon's in-tree lock file.
+  try { unlinkSync(join(worktreePath, SWARM_LOCK_FILE)); } catch { /* absent */ }
 }
 
 // ===== Removal =====
@@ -514,8 +719,8 @@ export async function removeIfSafe(path, opts) {
   if (isLockHeld(path, opts)) return { removed: false, reason: "in_use" };
   const state = await inspect(path, opts);
   if (!state.clean) return { removed: false, reason: "dirty", dirty: state.dirty.slice(0, 20) };
-  // A stale lock (dead holder) is ignored by git, but drop it so nothing is left behind.
-  try { unlinkSync(lockPathFor(path)); } catch { /* absent */ }
+  // A stale lock (dead holder) is outside the tree, but drop it so nothing is left behind.
+  dropStaleLock(path, opts);
   const cwd = opts.repoRoot && existsSync(opts.repoRoot) ? opts.repoRoot : path;
   const result = await runGit(["worktree", "remove", path], { ...opts, cwd });
   if (result.code !== 0) {
@@ -525,6 +730,37 @@ export async function removeIfSafe(path, opts) {
   // Drop the now-empty run directory (never anything with content).
   try { rmdirSync(dirname(path)); } catch { /* not empty / gone */ }
   return { removed: true };
+}
+
+// ===== Start checks (under the lock) =====
+
+/**
+ * The state an attempt may start from, checked after the lock is held. Returns the HEAD to
+ * record as `startHead`, or throws:
+ *  - `worktree_dirty`: uncommitted or untracked changes (typically an interrupted previous
+ *    attempt's leftovers). The retry is refused and the tree is left exactly as it is — the
+ *    daemon never stashes, resets or cleans a worker's files; the operator decides;
+ *  - `start_head_diverged`: HEAD does not descend from the run's base SHA (a worker moved
+ *    the branch onto unrelated history, or a reused branch belongs to another run), so
+ *    "descends from startHead" would no longer mean "built on the base";
+ *  - `base_sha_unavailable`: the base SHA is missing or not in this repository.
+ */
+export async function checkStartState(path, baseSha, opts = {}) {
+  const state = await inspect(path, opts);
+  if (!state.clean) {
+    throw new SwarmWorktreeError("worktree_dirty",
+      `Worktree ${path} has uncommitted changes from a previous attempt (${state.dirty.slice(0, 5).join(", ")}); it is kept as is`);
+  }
+  const head = state.head;
+  if (!head || !/^[0-9a-f]{40}$/i.test(head)) throw new SwarmWorktreeError("worktree_conflict", `Cannot read the HEAD of ${path}`);
+  if (!SHA_RE.test(String(baseSha ?? ""))) throw new SwarmWorktreeError("base_sha_unavailable", "The run has no valid base SHA");
+  const resolved = await runGit(["rev-parse", "--verify", "--quiet", `${baseSha}^{commit}`], { ...opts, cwd: path });
+  if (resolved.code !== 0) throw new SwarmWorktreeError("base_sha_unavailable", `Base commit ${baseSha} is not in this repository`);
+  const descends = await isAncestor(path, resolved.stdout.trim(), head, opts);
+  if (descends !== true) {
+    throw new SwarmWorktreeError("start_head_diverged", `Worktree HEAD ${head} does not descend from the run's base ${baseSha}`);
+  }
+  return head;
 }
 
 // ===== Manager (Waker + daemon wiring) =====
@@ -556,13 +792,14 @@ export function createSwarmWorktreeManager(deps = {}) {
     });
     let startHead = null;
     try {
-      startHead = (await gitOk(["rev-parse", "HEAD"], { ...gitOpts, cwd: wt.path })).trim();
+      startHead = await checkStartState(wt.path, payload.baseSha, gitOpts);
       deps.store?.recordWorktree?.({
         path: wt.path, repoRoot, runUuid: payload.runUuid, workerUuid: payload.workerUuid, index,
         branch: wt.branch, agentUuid: deps.agentUuid ?? null,
       });
     } catch (error) {
       lock.release();
+      if (error instanceof SwarmWorktreeError) throw error;
       throw new SwarmWorktreeError("worktree_conflict", `Cannot read the worktree HEAD: ${error?.message ?? error}`);
     }
     return {
