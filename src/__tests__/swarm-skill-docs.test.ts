@@ -51,7 +51,14 @@ const flowRules = [
   /git merge --no-ff/,
   /On a conflict, stop/,
   /git merge --abort/,
-  /`mergedWorkerUuids`/,
+  // Writable finalize binds each merged worker to the SHA actually merged (= delivery.verifiedSha).
+  /git merge --no-ff <verifiedSha>/,
+  /merged: \[\{ workerUuid: "<worker-uuid>", sha: "<verifiedSha>" \}\]/,
+  /must equal its accepted delivery's `verifiedSha`/,
+  /`mergedWorkerUuids` list \(no SHA\) is deprecated/,
+  /`plan_expired`/,
+  /Finalize within 24 hours/,
+  /fewer, fuller workers/,
   /Continue the normal Task flow/,
   /submit for verify/,
 ];

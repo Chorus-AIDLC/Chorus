@@ -85,6 +85,7 @@ function getTypeIcon(action: string) {
     case "proposal_rejected":
     case "task_reopened":
     case "swarm_request_cancelled":
+    case "swarm_run_auto_finalized":
       return { Icon: XCircle, color: "text-red-500" };
     case "comment_added":
       return { Icon: MessageSquare, color: "text-orange-500" };

@@ -478,12 +478,16 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       // finalize: the unverified delivery is neither citable nor mergeable.
       await expect(svc.finalizeRun(agent(), run.uuid, { status: "completed", summary: [{ text: "t", deliveryUuid: d1.uuid, attempt: 1, sha: "deadbee1" }] }))
         .rejects.toThrow(/not verified/);
-      await expect(svc.finalizeRun(agent(), run.uuid, { status: "completed", summary: [], mergedWorkerUuids: [w1.uuid] }))
+      await expect(svc.finalizeRun(agent(), run.uuid, { status: "completed", summary: [], merged: [{ workerUuid: w1.uuid, sha: full("deadbee1") }] }))
         .rejects.toThrow(/no daemon-verified commit/);
+      // W2 committed again after delivering: the branch tip is not the verified commit.
+      await expect(svc.finalizeRun(agent(), run.uuid, { status: "completed", summary: [], merged: [{ workerUuid: w2.uuid, sha: full("c") }] }))
+        .rejects.toThrow(/not its verified commit/);
       const done = await svc.finalizeRun(agent(), run.uuid, {
-        status: "partially_failed", summary: [{ text: "w2", deliveryUuid: d2.uuid, attempt: 1, sha: "bbbbbbb" }], mergedWorkerUuids: [w2.uuid],
+        status: "partially_failed", summary: [{ text: "w2", deliveryUuid: d2.uuid, attempt: 1, sha: "bbbbbbb" }], merged: [{ workerUuid: w2.uuid, sha: full("b") }],
       });
       expect(done.status).toBe("partially_failed");
+      expect(done.workers.find((w) => w.uuid === w2.uuid)?.worktreeState).toBe("merged");
     });
 
     it("a mismatched resolved SHA, a non-descendant or an off-branch commit is unverified", async () => {
@@ -545,7 +549,8 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await dsp.receivedAttempt(agent(), a1.uuid, { connectionUuid });
       await dsp.receivedAttempt(agent(), b1.uuid, { connectionUuid });
       await ack(a1.uuid); // maxConcurrency 1: W1 runs, W2 waits received
-      for (const minutes of [5, 11, 30]) {
+      // Within the run's dispatchWaitSec (1800 s) a queued attempt is a healthy queue position.
+      for (const minutes of [5, 11, 29]) {
         const now = new Date(Date.now() + minutes * MIN);
         await touch(now);
         await db.swarmAttempt.update({ where: { uuid: a1.uuid }, data: { lastHeartbeatAt: now, deadlineAt: new Date(now.getTime() + MIN) } });
@@ -746,7 +751,10 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(wake.message).toContain("Known usage 0 tokens across 0 turns, 2 turns not reported.");
       const atCompletion = await svc.getRun({ ...user }, run.uuid);
       expect(atCompletion.status).toBe("aggregating");
-      expect(atCompletion.usage).toEqual({ knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 2 });
+      expect(atCompletion.usage).toEqual({
+        knownInputTokens: 0, knownOutputTokens: 0, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
+        knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 2,
+      });
       expect(atCompletion.workerUsage[a1.workerUuid]).toMatchObject({ reportedTurns: 0, unreportedTurns: 1 });
 
       // ~4 s later the worker turns end and report usage: each advance re-announces the run.
@@ -762,9 +770,13 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       }
       expect(changes.filter((c) => c.entityType === "swarm_run" && c.entityUuid === run.uuid)).toHaveLength(2);
       const later = await svc.getRun({ ...user }, run.uuid);
-      expect(later.usage).toEqual({ knownInputTokens: 39_500, knownOutputTokens: 2_500, knownTotalTokens: 42_000, reportedTurns: 2, unreportedTurns: 0 });
-      expect(later.workerUsage[a1.workerUuid]).toMatchObject({ knownTotalTokens: 21_200, reportedTurns: 1, unreportedTurns: 0 });
-      expect(later.workerUsage[b1.workerUuid]).toMatchObject({ knownTotalTokens: 20_800, reportedTurns: 1, unreportedTurns: 0 });
+      // Known totals include the prompt-cache tokens, which are also reported apart.
+      expect(later.usage).toEqual({
+        knownInputTokens: 39_500, knownOutputTokens: 2_500, knownCacheReadTokens: 1_800, knownCacheCreationTokens: 0,
+        knownTotalTokens: 43_800, reportedTurns: 2, unreportedTurns: 0,
+      });
+      expect(later.workerUsage[a1.workerUuid]).toMatchObject({ knownTotalTokens: 22_100, knownCacheReadTokens: 900, reportedTurns: 1, unreportedTurns: 0 });
+      expect(later.workerUsage[b1.workerUuid]).toMatchObject({ knownTotalTokens: 21_700, knownCacheReadTokens: 900, reportedTurns: 1, unreportedTurns: 0 });
       const drawer = (await svc.listRunsForIdea({ ...user }, ideaUuid)).find((r) => r.uuid === run.uuid)!;
       expect(drawer.usage).toEqual(later.usage);
     });
@@ -785,6 +797,125 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(await first).toMatchObject({ acquired: true });
       expect(lockCalls).toHaveLength(1);
       expect(await dsp.runSwarmSweepTick(async () => ({ acquired: false }))).toEqual({ acquired: false });
+    });
+  });
+
+  // ===== Review fixes (swarm run 4eb5cf33) =====
+
+  describe("review fixes: queue stall, token at rest, sweeper scaling", () => {
+    it("a received attempt that waits longer than dispatchWaitSec on a reachable connection is lost queue_stalled and retried", async () => {
+      const run = await startRun({ ...PLAN, dispatchWaitSec: 600, workerTimeoutSec: 3600 });
+      const [a1, b1] = [await attemptOf(run.uuid, 1), await attemptOf(run.uuid, 2)];
+      await dsp.receivedAttempt(agent(), a1.uuid, { connectionUuid });
+      await dsp.receivedAttempt(agent(), b1.uuid, { connectionUuid });
+      await ack(a1.uuid);
+      // Received 9 minutes ago: still a healthy queue position (dispatchWaitSec 600).
+      await db.swarmAttempt.update({ where: { uuid: b1.uuid }, data: { receivedAt: new Date(Date.now() - 9 * MIN) } });
+      expect(await dsp.sweepSwarm()).toMatchObject({ lost: 0, timedOut: 0 });
+      // Received 11 minutes ago and never acked on a connection that is still alive: stalled.
+      await db.swarmAttempt.update({ where: { uuid: b1.uuid }, data: { receivedAt: new Date(Date.now() - 11 * MIN) } });
+      expect(await dsp.sweepSwarm()).toMatchObject({ lost: 1, timedOut: 0, dispatched: 1 });
+      expect(await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: b1.uuid } })).toMatchObject({ status: "lost", failureReason: "queue_stalled" });
+      expect(await tokenOf(b1)).toBeNull();
+      // The running attempt (healthy) is untouched; the stalled worker is retried.
+      expect(await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: a1.uuid } })).toMatchObject({ status: "running" });
+      expect((await attemptOf(run.uuid, 2)).attempt).toBe(2);
+      const verdict = dsp.classifyAttempt(
+        { status: "received", createdAt: new Date(0), receivedAt: new Date(0), ackAt: null, lastHeartbeatAt: null, deadlineAt: null },
+        { lastSeenAt: new Date(601_000) }, new Date(601_000), { dispatchWaitSec: 600 },
+      );
+      expect(verdict).toMatchObject({ attemptStatus: "lost", reason: "queue_stalled" });
+    });
+
+    it("never shows the chw_ token in a session / turn view; scrubs it on cancel, lost and timeout, keeps it for the daemon", async () => {
+      const { getSessionDetail, getSessionTurns, getPendingTurnsForConnection } = await import("@/services/daemon-session.service");
+      const run = await startRun();
+      const [a1, b1] = [await attemptOf(run.uuid, 1), await attemptOf(run.uuid, 2)];
+      const raw = await tokenOf(a1);
+      expect(raw).toMatch(/^chw_/);
+      // Before ack: owner-facing reads are redacted, the daemon's pending-turns read is not.
+      const detail = await getSessionDetail({ ...user }, a1.daemonSessionUuid!);
+      const turns = await getSessionTurns({ ...user }, a1.daemonSessionUuid!);
+      expect(JSON.stringify(detail)).not.toContain("chw_");
+      expect(JSON.stringify(turns)).not.toContain("chw_");
+      expect(turns![0].operationPayload).toMatchObject({ swarm: { attemptUuid: a1.uuid, token: null } });
+      const response = await json(await (await import("@/app/api/daemon-sessions/[sessionUuid]/route")).GET(
+        req(`/api/daemon-sessions/${a1.daemonSessionUuid}`, { asUser: true }), { params: Promise.resolve({ sessionUuid: a1.daemonSessionUuid! }) },
+      ));
+      expect(response.status).toBe(200);
+      expect(JSON.stringify(response.body)).not.toContain("chw_");
+      const pending = await getPendingTurnsForConnection({ companyUuid, agentUuid, connectionUuid, operationProtocol: true });
+      expect(JSON.stringify(pending)).toContain(raw!);
+      // Cancel (before any ack) scrubs the stored token.
+      await svc.cancelWorker(user, a1.workerUuid);
+      expect(await tokenOf(a1)).toBeNull();
+      // Lost (never received) scrubs it too.
+      const now = new Date(Date.now() + 61_000);
+      await touch(now);
+      expect(await tokenOf(b1)).toMatch(/^chw_/);
+      expect((await dsp.sweepSwarm({ now })).lost).toBe(1);
+      expect(await tokenOf(b1)).toBeNull();
+      // Timeout: the retry's token is scrubbed when its deadline passes (after ack it is gone already).
+      const b2 = await attemptOf(run.uuid, 2);
+      expect(await tokenOf(b2)).toMatch(/^chw_/);
+      await db.swarmAttempt.update({ where: { uuid: b2.uuid }, data: { status: "running", ackAt: now, lastHeartbeatAt: now, deadlineAt: new Date(now.getTime() + 1000) } });
+      const later = new Date(now.getTime() + 2000);
+      await touch(later);
+      expect((await dsp.sweepSwarm({ now: later })).timedOut).toBe(1);
+      expect(await tokenOf(b2)).toBeNull();
+    });
+
+    it("a backlog of healthy rows beyond the per-tick limit never hides an actionable attempt or an elapsed dispatch wait", async () => {
+      const run = await startRun();
+      const old = new Date(Date.now() - 60 * MIN);
+      const now = new Date();
+      // SWEEP_BATCH_LIMIT + 5 healthy running attempts, all OLDER than the actionable one.
+      const filler = dsp.SWEEP_BATCH_LIMIT + 5;
+      await db.swarmAttempt.createMany({
+        data: Array.from({ length: filler }, (_, i) => ({
+          companyUuid, runUuid: run.uuid, workerUuid: `filler-${i}`, attempt: 1, sessionId: `swarm:filler-${i}:1`, connectionUuid,
+          status: "running", ackAt: now, lastHeartbeatAt: now, deadlineAt: new Date(now.getTime() + 60 * MIN), createdAt: old,
+        })),
+      });
+      // …and as many healthy waiting workers of a run with a long dispatch wait.
+      const waiting = await startRun({ ...PLAN, dispatchWaitSec: 86_400 });
+      await db.swarmWorker.createMany({
+        data: Array.from({ length: filler }, (_, i) => ({
+          companyUuid, runUuid: waiting.uuid, index: 100 + i, goal: "g", input: {}, expectedOutput: "o", writeScope: [],
+          status: "pending", dispatchWaitStartedAt: old,
+        })),
+      });
+      // The actionable rows are the newest: W1 of `run` never received, W2 waits past its (short) dispatch wait.
+      const a1 = await attemptOf(run.uuid, 1);
+      const short = await startRun({ ...PLAN, dispatchWaitSec: 90 });
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: [] } });
+      const shortWorker = (await db.swarmWorker.findMany({ where: { runUuid: short.uuid }, orderBy: { index: "asc" } }))[0];
+      await db.swarmAttempt.updateMany({ where: { workerUuid: shortWorker.uuid }, data: { status: "superseded" } });
+      await db.swarmWorker.update({ where: { uuid: shortWorker.uuid }, data: { status: "retrying", dispatchWaitStartedAt: new Date(now.getTime() - 2 * MIN) } });
+      const later = new Date(Date.now() + 61_000);
+      await touch(later);
+      const swept = await dsp.sweepSwarm({ now: later });
+      expect(await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: a1.uuid } })).toMatchObject({ status: "lost", failureReason: "not_received" });
+      expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: shortWorker.uuid } })).toMatchObject({ status: "failed", failureReason: "no_capable_daemon_timeout" });
+      expect(swept.waitTimeouts).toBe(1);
+      // No healthy row was touched.
+      expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid, workerUuid: { startsWith: "filler-" }, status: "running" } })).toBe(filler);
+      expect(await db.swarmWorker.count({ where: { runUuid: waiting.uuid, index: { gte: 100 }, status: "pending" } })).toBe(filler);
+    });
+
+    it("re-drives only completions and requests whose main agent is online, past any backlog of offline ones", async () => {
+      const offlineAgent = (await db.agent.create({ data: { companyUuid, name: "Offline", ownerUuid: userUuid, roles: ["developer_agent"], permissions: [] } })).uuid;
+      const stuck = await startRun();
+      await db.swarmRun.update({ where: { uuid: stuck.uuid }, data: { mainAgentUuid: offlineAgent } });
+      await db.swarmWorker.updateMany({ where: { runUuid: stuck.uuid }, data: { status: "succeeded" } });
+      await db.$transaction((t) => svc.maybeComplete(t, { uuid: stuck.uuid, companyUuid }));
+      const live = await startRun();
+      await db.swarmWorker.updateMany({ where: { runUuid: live.uuid }, data: { status: "succeeded" } });
+      await db.$transaction((t) => svc.maybeComplete(t, { uuid: live.uuid, companyUuid }));
+      // limit 1: the older offline-owner event never occupies the only slot.
+      expect(await svc.redriveCompletions({ olderThanMs: 0, now: new Date(Date.now() + 1000), limit: 1 })).toBe(1);
+      expect((await db.swarmRunEvent.findFirstOrThrow({ where: { runUuid: live.uuid, type: "completed" } })).wakeDeliveredAt).not.toBeNull();
+      expect((await db.swarmRunEvent.findFirstOrThrow({ where: { runUuid: stuck.uuid, type: "completed" } })).wakeDeliveredAt).toBeNull();
     });
   });
 

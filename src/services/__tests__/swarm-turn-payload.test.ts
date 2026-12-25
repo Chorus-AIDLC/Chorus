@@ -1,6 +1,8 @@
 // add-swarm-run-single-agent — the swarm_worker turn payload contract and the worker prompt.
 import { describe, expect, it } from "vitest";
-import { scrubSwarmToken, swarmTurnPayloadSchema, validateSwarmTurnPayload } from "@/services/swarm-turn-payload";
+import {
+  hasSwarmToken, redactSwarmTurnPayload, scrubSwarmToken, swarmTurnPayloadSchema, validateSwarmTurnPayload,
+} from "@/services/swarm-turn-payload";
 import { composeSwarmWorkerPrompt } from "../../../cli/swarm-prompt.mjs";
 
 const swarm = {
@@ -21,6 +23,17 @@ describe("swarm turn payload", () => {
     expect(scrubbed.swarm.token).toBeNull();
     expect(swarmTurnPayloadSchema.parse(scrubbed)).toBeTruthy();
     expect(scrubSwarmToken({ other: 1 })).toEqual({ other: 1 });
+  });
+
+  it("redacts the token from any shown payload, even a malformed one", () => {
+    expect(hasSwarmToken({ swarm })).toBe(true);
+    expect(redactSwarmTurnPayload({ swarm })).toEqual({ swarm: { ...swarm, token: null } });
+    // Not schema-valid (extra key), still redacted.
+    expect(redactSwarmTurnPayload({ swarm: { token: "chw_x", extra: 1 }, other: 2 })).toEqual({ swarm: { token: null, extra: 1 }, other: 2 });
+    for (const value of [null, undefined, "chw_s", [], { swarm: null }, { swarm: [] }, { swarm: { token: null } }, { kind: "research" }]) {
+      expect(hasSwarmToken(value)).toBe(false);
+      expect(redactSwarmTurnPayload(value)).toBe(value);
+    }
   });
 
   it("builds the scoped worker prompt from the payload without the token", () => {

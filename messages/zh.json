@@ -1205,7 +1205,8 @@
       "report_created": "新报告",
       "pending_digest": "每日待处理摘要",
       "swarm_run_completed": "Swarm 运行已结束",
-      "swarm_request_cancelled": "集群请求已取消"
+      "swarm_request_cancelled": "集群请求已取消",
+      "swarm_run_auto_finalized": "集群运行已自动结束"
     },
     "preferences": {
       "title": "通知偏好",
@@ -2746,7 +2747,8 @@
     },
     "section": {
       "title": "Swarm 运行",
-      "usage": "已知 {tokens} 个 token · {unreported, plural, =0 {所有轮次均已上报} other {# 个轮次未上报}}"
+      "usage": "已知 {tokens} 个 token · {unreported, plural, =0 {所有轮次均已上报} other {# 个轮次未上报}}",
+      "usageCache": "含 {tokens} 缓存"
     },
     "plan": {
       "title": "使用 Swarm",
@@ -2833,7 +2835,8 @@
       "workerTokens": "{tokens} 个 token",
       "noBranch": "尚无分支",
       "failureReason": "原因：{reason}",
-      "retainedWorktrees": "保留的工作树（不会自动删除）"
+      "retainedWorktrees": "保留的工作树（不会自动删除）",
+      "usageBreakdown": "输入 {input} · 输出 {output} · 缓存读取 {cacheRead} · 缓存写入 {cacheWrite}"
     },
     "worker": {
       "noAttempts": "尚未派发。",
@@ -2934,7 +2937,10 @@
         "user_cancelled": "被用户取消",
         "agent_cancelled": "被智能体取消",
         "declined_by_agent": "智能体拒绝了该请求",
-        "request_expired": "请求未在 24 小时内启动"
+        "request_expired": "请求未在 24 小时内启动",
+        "plan_expired": "计划在 7 天内未被确认",
+        "queue_stalled": "守护进程已接收但从未启动",
+        "aggregation_timeout": "主 Agent 未在 24 小时内完成汇总"
       },
       "worktree": {
         "active": "使用中",

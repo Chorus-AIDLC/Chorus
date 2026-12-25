@@ -41,7 +41,7 @@ describe("turn-band trigger labels", () => {
 });
 
 describe("swarm notification action labels", () => {
-  it.each(["swarm_run_completed", "swarm_request_cancelled"])("%s is labelled in all four locales", (action) => {
+  it.each(["swarm_run_completed", "swarm_request_cancelled", "swarm_run_auto_finalized"])("%s is labelled in all four locales", (action) => {
     for (const [locale, messages] of Object.entries(LOCALES)) {
       const types = messages.notifications.types as Record<string, string>;
       expect(typeof types[action], `${locale}.notifications.types.${action}`).toBe("string");

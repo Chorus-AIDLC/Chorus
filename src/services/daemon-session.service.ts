@@ -44,7 +44,9 @@ type SessionTransactionClient = Omit<typeof prisma, "$connect" | "$disconnect" |
 const OPERATION_LAUNCH_ABORT = Symbol("operationLaunchAbort");
 import { eventBus } from "@/lib/event-bus";
 import { parseSessionAnchor } from "@/lib/session-anchor";
-import { SWARM_WORKER_TRIGGER, validateSwarmTurnPayload, type SwarmTurnPayload } from "@/services/swarm-turn-payload";
+import {
+  SWARM_WORKER_TRIGGER, redactSwarmTurnPayload, validateSwarmTurnPayload, type SwarmTurnPayload,
+} from "@/services/swarm-turn-payload";
 import { dispatchControl } from "@/services/daemon-control.service";
 import {
   CLI_SESSION_TRIGGER, DAEMON_OWNED_TURN, hasExpiredCliLease, isCliLeased, isDaemonOwnedTurn,
@@ -456,7 +458,10 @@ function toTurnView(row: DaemonSessionTurnRow): TurnView {
     seq: row.seq,
     trigger: row.trigger,
     promptText: row.promptText,
-    operationPayload: row.operationPayload ?? null,
+    // Every turn view is a READ surface (session detail, transcripts, SSE, report replies):
+    // a swarm attempt's raw chw_ token never leaves through it. The daemon receives the
+    // payload only through its own pending-turns read.
+    operationPayload: redactSwarmTurnPayload(row.operationPayload ?? null),
     status: row.status,
     interruptedReason: row.interruptedReason,
     relayError: row.relayError,

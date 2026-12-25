@@ -2083,7 +2083,7 @@ There are two tool groups:
 
 There is deliberately **no agent-side start or confirm** tool. An agent-proposed run waits in `pending_confirmation` until a human confirms it in the web UI (`POST /api/swarm-runs/[uuid]/confirm`); a human can also start a run directly (`POST /api/swarm-runs` with a `plan`). When every worker is terminal the run moves to `aggregating` and the main agent receives exactly one `swarm_run_completed` notification wake in the run's anchor session (`task:<taskUuid>` for a Task target, the Idea session for an Idea or Proposal target).
 
-**Goal requests** (simplify-swarm-goal-entry). A human may instead submit only a goal and a budget tier (`POST /api/swarm-runs` with `{ targetType, targetUuid, request: { goal, budgetTier }, idempotencyKey }`; users only, idempotent on the key). That creates a run in `requested` with no workers and wakes the main agent once with a `swarm_requested` notification in the same anchor session; the message carries the run UUID, the tier and the goal. The request is the authorisation: the main agent plans the shards, chooses the mode and starts the run with `chorus_swarm_launch` (no human confirmation), or declines it with `chorus_swarm_cancel` and a reason (default `declined_by_agent`; the requester is notified). A request not launched within 24 hours is cancelled by the sweeper with `request_expired`. A `requested` run is not a pending human action.
+**Goal requests** (simplify-swarm-goal-entry). A human may instead submit only a goal and a budget tier (`POST /api/swarm-runs` with `{ targetType, targetUuid, request: { goal, budgetTier }, idempotencyKey }`; users only, idempotent on the key). That creates a run in `requested` with no workers and wakes the main agent once with a `swarm_requested` notification in the same anchor session; the message carries the run UUID, the tier and the goal. The request is the authorisation: the main agent plans the shards, chooses the mode and starts the run with `chorus_swarm_launch` (no human confirmation), or declines it with `chorus_swarm_cancel` and a reason (default `declined_by_agent`; the requester is notified). A request not launched within 24 hours is cancelled by the sweeper with `request_expired`. A `requested` run is not a pending human action. An agent-proposed plan not confirmed within 7 days is cancelled `plan_expired`. A `received` attempt that the daemon has not started within the run's `dispatchWaitSec` is lost `queue_stalled` and retried.
 
 | Tier | Run USD | Run tokens |
 |------|---------|------------|
@@ -2161,7 +2161,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Who**: main agent or any reader of the target. **Gate**: `task:read`.
 
-**Description**: Get a swarm run with its workers (status, `failureReason`, `branch`, `worktreePath`, `worktreeState`, `acceptedDeliveryUuid`), attempts, deliveries and known vs unreported token usage.
+**Description**: Get a swarm run with its workers (status, `failureReason`, `branch`, `worktreePath`, `worktreeState`, `acceptedDeliveryUuid`), attempts, deliveries and known vs unreported token usage. Known totals include prompt-cache reads and writes, also reported apart (`knownCacheReadTokens`, `knownCacheCreationTokens`).
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2217,7 +2217,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Who**: main agent, only while the run is `aggregating`. **Gate**: `task:write`.
 
-**Description**: Finalize an aggregating run. Every summary item must link an accepted delivery and its attempt; for a writable run every item also needs `sha` (7-40 lowercase hex), equal to the delivery's `commitSha`, and the delivery must be daemon-`verified` (`shaVerification`); a failed delivery without `commitSha` is cited without `sha`. Every worker in `mergedWorkerUuids` must have an accepted, `verified` delivery. Workers listed in `mergedWorkerUuids` are marked `merged`; every other worker with a worktree is marked `retained`. Repeating a finalize with the same status is a no-op.
+**Description**: Finalize an aggregating run. Every summary item must link an accepted delivery and its attempt; for a writable run every item also needs `sha` (7-40 lowercase hex), equal to the delivery's `commitSha`, and the delivery must be daemon-`verified` (`shaVerification`); a failed delivery without `commitSha` is cited without `sha`. For a writable run, `merged` lists each worker whose commit was merged together with the SHA that was actually merged, and that SHA must equal the worker's accepted delivery `verifiedSha` (otherwise `invalid_summary`): merge exactly that commit (`git merge --no-ff <verifiedSha>`), never the branch tip, because a worker may commit again after it delivers. The deprecated `mergedWorkerUuids` (no SHA) is accepted for readonly runs only and rejected `invalid_summary` for writable runs; `merged` is rejected for readonly runs. Workers in `merged` are marked `merged`; every other worker with a worktree is marked `retained`. Repeating a finalize with the same status is a no-op. A run left `aggregating` for 24 hours is finalized `partially_failed` by the system (summary citing every accepted delivery as unreviewed, nothing merged, worktrees `retained`, a `finalized` event with `auto: true, reason: "aggregation_timeout"`), and its human is notified (`swarm_run_auto_finalized`).
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2225,7 +2225,8 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 | runUuid | string | Yes | Swarm run UUID |
 | status | `"completed"` \| `"partially_failed"` \| `"failed"` | Yes | Final run status |
 | summary | array (max 100) | Yes | `{ text, deliveryUuid, attempt, sha? }` items |
-| mergedWorkerUuids | string[] | No | Workers whose branches were merged (default `[]`) |
+| merged | array (max 8) | No | Writable: `{ workerUuid, sha }` per merged worker; `sha` is the full 40-hex commit you merged and must equal the delivery's `verifiedSha` (default `[]`) |
+| mergedWorkerUuids | string[] | No | **Deprecated.** Readonly runs only; rejected for writable runs (default `[]`) |
 | conflicts | array (max 8) | No | Writable: `{ workerUuid, files?, detail? }` for each worker whose branch could not be merged. Each becomes one `conflict` run event; a worker cannot be both a conflict and merged |
 
 **Output**: Run detail JSON

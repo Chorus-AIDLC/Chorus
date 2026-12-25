@@ -1205,7 +1205,8 @@
       "report_created": "新しいレポート",
       "pending_digest": "毎日の保留中ダイジェスト",
       "swarm_run_completed": "Swarm 実行が終了",
-      "swarm_request_cancelled": "スウォームリクエストがキャンセルされました"
+      "swarm_request_cancelled": "スウォームリクエストがキャンセルされました",
+      "swarm_run_auto_finalized": "スウォーム実行が自動的に完了しました"
     },
     "preferences": {
       "title": "通知設定",
@@ -2746,7 +2747,8 @@
     },
     "section": {
       "title": "Swarm 実行",
-      "usage": "既知 {tokens} トークン · {unreported, plural, =0 {全ターン報告済み} other {# ターン未報告}}"
+      "usage": "既知 {tokens} トークン · {unreported, plural, =0 {全ターン報告済み} other {# ターン未報告}}",
+      "usageCache": "キャッシュ {tokens} を含む"
     },
     "plan": {
       "title": "Swarm を使う",
@@ -2833,7 +2835,8 @@
       "workerTokens": "{tokens} トークン",
       "noBranch": "ブランチはまだありません",
       "failureReason": "理由: {reason}",
-      "retainedWorktrees": "保持されたワークツリー（自動削除されません）"
+      "retainedWorktrees": "保持されたワークツリー（自動削除されません）",
+      "usageBreakdown": "入力 {input} · 出力 {output} · キャッシュ読み取り {cacheRead} · キャッシュ書き込み {cacheWrite}"
     },
     "worker": {
       "noAttempts": "まだディスパッチされていません。",
@@ -2934,7 +2937,10 @@
         "user_cancelled": "ユーザーがキャンセルしました",
         "agent_cancelled": "エージェントがキャンセルしました",
         "declined_by_agent": "エージェントがリクエストを辞退しました",
-        "request_expired": "24 時間以内に起動されませんでした"
+        "request_expired": "24 時間以内に起動されませんでした",
+        "plan_expired": "計画が 7 日以内に確認されませんでした",
+        "queue_stalled": "デーモンが受信しましたが開始されませんでした",
+        "aggregation_timeout": "メインエージェントが 24 時間以内に完了処理をしませんでした"
       },
       "worktree": {
         "active": "使用中",

@@ -490,7 +490,7 @@ Good fits: auditing N modules, comparing N alternatives, or implementing changes
 A human can also click **Use swarm**, type a goal in plain language and pick a budget tier: Small ($1, 200 000 tokens), Medium ($5, 1 000 000 tokens, the default), Large ($20, 4 000 000 tokens) or Unlimited (only the hard limits). That creates a run in `requested` with no workers, and you, the target's main agent, are woken once with `swarm_requested` in the target's session (`task:<taskUuid>` for a Task, the Idea session for an Idea or Proposal). The message names the run UUID, the tier and the goal. **The request is the authorisation**: you plan the run and start it yourself, with no further human confirmation.
 
 1. Read the target first (`chorus_get_task` / `chorus_get_idea` / `chorus_get_proposal` plus `chorus_get_comments`).
-2. Split the goal only if each shard has a clear input, a clear expected output and you can aggregate the results (see "When to use a swarm").
+2. Split the goal only if each shard has a clear input, a clear expected output and you can aggregate the results (see "When to use a swarm"). Size the worker count to the tier: the tier's tokens and dollars are split evenly across workers (and attempts), so on Small use fewer, fuller workers (often 2-3) rather than many thin ones.
 3. Choose the mode: `readonly` for research or review; `writable` for code, with `baseSha` set to your current HEAD (`git rev-parse HEAD`) and disjoint `writeScope`s.
 4. Launch it, with a plan in the format shown in "Step 1: Propose a plan" below:
 
@@ -530,7 +530,7 @@ Plan rules (validated by the server):
 - A **writable** plan needs `baseSha` (7-40 lowercase hex; use `git rev-parse HEAD` on your Task's working branch) and a non-empty `writeScope` on every worker. Keep the write scopes disjoint.
 - You must be the target's main agent: the agent assignee of the Task, the assignee of the Idea, or the assignee of the Proposal's first input Idea. Otherwise the call fails with `not_main_agent` or `no_agent_owner`.
 
-The run starts in `pending_confirmation` and **nothing is dispatched**. There is no agent-side start or confirm tool: a human MUST confirm the plan card in the Chorus web UI. Tell the human the run UUID and what the plan does, and ask them to confirm it. You may edit the plan with `chorus_swarm_update_plan` while it is still pending; switching to writable or raising any limit or budget clears the confirmation. A human can also start a detailed plan card directly (**Use swarm → Advanced** on a Task, Idea or Proposal); then you only receive the completion wake. A plain **Use swarm** goal request instead wakes you with `swarm_requested` (see "Goal requests" above).
+The run starts in `pending_confirmation` and **nothing is dispatched**. There is no agent-side start or confirm tool: a human MUST confirm the plan card in the Chorus web UI. Tell the human the run UUID and what the plan does, and ask them to confirm it. A plan nobody confirms within 7 days is cancelled with `plan_expired`. You may edit the plan with `chorus_swarm_update_plan` while it is still pending; switching to writable or raising any limit or budget clears the confirmation. A human can also start a detailed plan card directly (**Use swarm → Advanced** on a Task, Idea or Proposal); then you only receive the completion wake. A plain **Use swarm** goal request instead wakes you with `swarm_requested` (see "Goal requests" above).
 
 ### Step 2: End your turn after dispatch
 
@@ -551,14 +551,14 @@ Each delivery has `uuid`, `workerUuid`, `attempt`, `accepted`, `outcome` (`succe
 
 ### Step 5: Writable runs: merge the branches and report conflicts
 
-Each writable worker commits on its own branch (`worker.branch`, for example `chorus/swarm/<run8>/w<index>`) in its own git worktree, created from `baseSha`. In your main working directory, on the Task's working branch, merge each succeeded worker one at a time:
+Each writable worker commits on its own branch (`worker.branch`, for example `chorus/swarm/<run8>/w<index>`) in its own git worktree, created from `baseSha`. In your main working directory, on the Task's working branch, merge each succeeded worker's **verified commit** one at a time:
 
 ```
-git merge --no-ff <worker.branch>
+git merge --no-ff <verifiedSha>
 ```
 
-- The worktrees share your repository, so no `git fetch` is needed. Check that the branch head equals the delivery's `commitSha`.
-- **On a conflict, stop.** Run `git merge --abort`, keep the worker's branch, and do not drop or rewrite the worker's changes to make the merge pass. Leave that worker out of `mergedWorkerUuids`, list it in the finalize `conflicts` input (`{ workerUuid, files, detail }`, logged as one `conflict` run event per worker), describe the conflict (branch and files) in the finalize summary and in a comment on the Task (`chorus_add_comment`), and finalize as `partially_failed`. Unmerged branches and worktrees are kept (`retained`), never deleted for you.
+- `<verifiedSha>` is the delivery's `verifiedSha` (from `chorus_swarm_get_deliveries`): the exact commit the daemon checked in the worker's worktree. Merge that SHA, never `worker.branch` or its tip, because a worker can still commit after it delivers and those commits were never verified. Skip a worker whose delivery is not `shaVerification: verified`. The worktrees share your repository, so no `git fetch` is needed.
+- **On a conflict, stop.** Run `git merge --abort`, keep the worker's branch, and do not drop or rewrite the worker's changes to make the merge pass. Leave that worker out of `merged`, list it in the finalize `conflicts` input (`{ workerUuid, files, detail }`, logged as one `conflict` run event per worker), describe the conflict (branch and files) in the finalize summary and in a comment on the Task (`chorus_add_comment`), and finalize as `partially_failed`. Unmerged branches and worktrees are kept (`retained`), never deleted for you.
 - Run the project's tests after the merges, before you finalize.
 
 ### Step 6: Finalize
@@ -570,15 +570,16 @@ chorus_swarm_finalize({
   summary: [
     { text: "pm.ts: 2 unscoped queries, fixed in w0", deliveryUuid: "<delivery-uuid>", attempt: 1, sha: "<commit-sha>" }
   ],
-  mergedWorkerUuids: ["<worker-uuid>"]
+  merged: [{ workerUuid: "<worker-uuid>", sha: "<verifiedSha>" }]   // writable: the SHA you merged
 })
 ```
 
 - Only the run's main agent can finalize, and only while the run is `aggregating`.
-- Every summary item MUST link an accepted delivery and its `attempt`. For a writable run every item also needs `sha`, equal to the delivery's `commitSha`, and that delivery's `shaVerification` must be `verified` (the daemon checked the commit in the worker's worktree). Only workers whose accepted delivery is `verified` can go in `mergedWorkerUuids`. A failed delivery without a `commitSha` is cited without `sha`.
+- Every summary item MUST link an accepted delivery and its `attempt`. For a writable run every item also needs `sha`, equal to the delivery's `commitSha`, and that delivery's `shaVerification` must be `verified` (the daemon checked the commit in the worker's worktree). Each `merged` entry is the worker's uuid plus the full 40-hex SHA you merged, and that SHA must equal its accepted delivery's `verifiedSha`; anything else (for example a later branch tip) fails with `invalid_summary`. The old `mergedWorkerUuids` list (no SHA) is deprecated and rejected for writable runs. A failed delivery without a `commitSha` is cited without `sha`.
 - Use `completed` when every shard's result was used, `partially_failed` when some workers failed, were cancelled or could not be merged, and `failed` when nothing usable came back.
-- Workers in `mergedWorkerUuids` are marked `merged`; any other worker with a worktree is marked `retained`.
+- Workers in `merged` are marked `merged`; any other worker with a worktree is marked `retained`.
 - Repeating the same finalize is a no-op.
+- Finalize within 24 hours of the `swarm_run_completed` wake. After that Chorus finalizes the run as `partially_failed` itself (the summary cites every accepted delivery as unreviewed, nothing is merged, worktrees are `retained`) and tells the human.
 
 ### Step 7: Continue the normal Task flow
 

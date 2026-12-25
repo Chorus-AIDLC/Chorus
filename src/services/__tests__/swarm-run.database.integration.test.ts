@@ -657,20 +657,33 @@ describe("swarm-run.service on a real database", () => {
         .rejects.toThrow(/commit SHA/);
       await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [{ text: "t", deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef13" }] }))
         .rejects.toThrow(/commit SHA/);
-      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], mergedWorkerUuids: ["stranger"] }))
-        .rejects.toThrow(/not part of this run/);
+      // Writable: the deprecated mergedWorkerUuids alias is refused; merged needs the full SHA.
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], mergedWorkerUuids: [w1.worker.uuid] }))
+        .rejects.toMatchObject({ swarmCode: "invalid_summary", message: expect.stringMatching(/deprecated for writable runs/) });
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], merged: [{ workerUuid: w1.worker.uuid, sha: "abcdef12" }] }))
+        .rejects.toMatchObject({ swarmCode: "invalid_summary", message: expect.stringMatching(/full 40-hex/) });
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], merged: [{ workerUuid: "stranger", sha: "a".repeat(40) }] }))
+        .rejects.toThrow(/no daemon-verified commit/);
       // still `pending` (the daemon has not checked it): neither citable nor mergeable
       await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [{ text: "t", deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }] }))
         .rejects.toThrow(/not verified \(pending\)/);
-      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], mergedWorkerUuids: [w1.worker.uuid] }))
+      const verifiedSha = "abcdef12".padEnd(40, "0");
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], merged: [{ workerUuid: w1.worker.uuid, sha: verifiedSha }] }))
         .rejects.toThrow(/no daemon-verified commit/);
-      await db.swarmDelivery.update({ where: { uuid: d1.uuid }, data: { shaVerification: "verified", verifiedSha: "abcdef12".padEnd(40, "0") } });
-      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "partially_failed", summary: [], mergedWorkerUuids: [w1.worker.uuid], conflicts: [{ workerUuid: w1.worker.uuid }] }))
+      await db.swarmDelivery.update({ where: { uuid: d1.uuid }, data: { shaVerification: "verified", verifiedSha } });
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "partially_failed", summary: [], merged: [{ workerUuid: w1.worker.uuid, sha: verifiedSha }], conflicts: [{ workerUuid: w1.worker.uuid }] }))
         .rejects.toThrow(/cannot also be marked merged/);
+      // The worker committed again after delivering: its unverified branch tip is never mergeable.
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "completed", summary: [], merged: [{ workerUuid: w1.worker.uuid, sha: "f".repeat(40) }] }))
+        .rejects.toMatchObject({ swarmCode: "invalid_summary", message: expect.stringMatching(/not its verified commit/) });
+      await expect(svc.finalizeRun(freshAgent(), run.uuid, {
+        status: "completed", summary: [], merged: [{ workerUuid: w1.worker.uuid, sha: verifiedSha }, { workerUuid: w1.worker.uuid, sha: verifiedSha }],
+      })).rejects.toThrow(/listed twice/);
       await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "partially_failed", summary: [], conflicts: [{ workerUuid: "stranger" }] }))
         .rejects.toThrow(/not part of this run/);
       const done = await svc.finalizeRun(freshAgent(), run.uuid, {
-        status: "partially_failed", summary: [{ text: "merged w1", deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }], mergedWorkerUuids: [w1.worker.uuid],
+        // The SHA is matched case-insensitively against verifiedSha.
+        status: "partially_failed", summary: [{ text: "merged w1", deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }], merged: [{ workerUuid: w1.worker.uuid, sha: verifiedSha.toUpperCase() }],
         conflicts: [{ workerUuid: w2.worker.uuid, files: ["src/a.ts"], detail: "merge aborted, branch kept" }],
       });
       expect((await events(run.uuid)).find((e) => e.type === "conflict")).toMatchObject({
@@ -678,7 +691,10 @@ describe("swarm-run.service on a real database", () => {
       });
       expect(done).toMatchObject({ status: "partially_failed", summary: [{ deliveryUuid: d1.uuid, attempt: 1, sha: "abcdef12" }] });
       expect(done.workers.map((w) => w.worktreeState)).toEqual(["merged", "retained"]);
-      expect((await events(run.uuid)).at(-1)).toMatchObject({ type: "finalized", payload: { retainedWorkerUuids: [w2.worker.uuid], conflictWorkerUuids: [w2.worker.uuid] } });
+      expect((await events(run.uuid)).at(-1)).toMatchObject({
+        type: "finalized",
+        payload: { retainedWorkerUuids: [w2.worker.uuid], conflictWorkerUuids: [w2.worker.uuid], merged: [{ workerUuid: w1.worker.uuid, sha: verifiedSha }] },
+      });
       const replay = await svc.finalizeRun(freshAgent(), run.uuid, { status: "partially_failed", summary: [] });
       expect(replay.endedAt).toBe(done.endedAt);
       await expect(svc.finalizeRun(freshAgent(), run.uuid, { status: "failed", summary: [] })).rejects.toMatchObject({ swarmCode: "invalid_transition" });
@@ -767,21 +783,24 @@ describe("swarm-run.service on a real database", () => {
       await turn(s2.uuid, 3, "running", { inputTokens: 1000 });
       await turn(s2.uuid, 4, "merged"); // coalesced away: never runs, never reports
       expect((await svc.getRun(freshUser(), onTask.uuid)).usage).toEqual({
-        knownInputTokens: 105, knownOutputTokens: 17, knownTotalTokens: 122, reportedTurns: 3, unreportedTurns: 3,
+        knownInputTokens: 105, knownOutputTokens: 17, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
+        knownTotalTokens: 122, reportedTurns: 3, unreportedTurns: 3,
       });
       // Per-worker rollup (modal rows) and the drawer list carry the same figures.
       const detail = await svc.getRun(freshUser(), onTask.uuid);
       expect(detail.workerUsage[onTask.workers[0].uuid]).toEqual({
-        knownInputTokens: 105, knownOutputTokens: 10, knownTotalTokens: 115, reportedTurns: 2, unreportedTurns: 1,
+        knownInputTokens: 105, knownOutputTokens: 10, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
+        knownTotalTokens: 115, reportedTurns: 2, unreportedTurns: 1,
       });
       expect(detail.workerUsage[onTask.workers[1].uuid]).toEqual({
-        knownInputTokens: 0, knownOutputTokens: 7, knownTotalTokens: 7, reportedTurns: 1, unreportedTurns: 2,
+        knownInputTokens: 0, knownOutputTokens: 7, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
+        knownTotalTokens: 7, reportedTurns: 1, unreportedTurns: 2,
       });
       const listed = (await svc.listRunsForIdea(freshUser(), ideaUuid)).find((r) => r.uuid === onTask.uuid)!;
       expect(listed.usage).toEqual(detail.usage);
       expect(listed.targetTitle).toEqual(expect.any(String));
       expect((await svc.listRunsForIdea(freshUser(), ideaUuid)).every((r) => typeof r.targetTitle === "string")).toBe(true);
-      expect(svc.buildCompletionMessage({ succeeded: 1 }, { knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 5, reportedTurns: 3, unreportedTurns: 2 }))
+      expect(svc.buildCompletionMessage({ succeeded: 1 }, { knownInputTokens: 0, knownOutputTokens: 0, knownCacheReadTokens: 0, knownCacheCreationTokens: 0, knownTotalTokens: 5, reportedTurns: 3, unreportedTurns: 2 }))
         .toContain("5 tokens across 3 turns, 2 turns not reported");
       const lonely = await svc.proposePlan(freshAgent(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN });
       await db.$transaction(async (t) => {
@@ -1002,8 +1021,10 @@ describe("swarm-run.service on a real database", () => {
       expect(await svc.redriveRequestWakes({ olderThanMs: 0, now: later() })).toBe(0);
       expect((await requestTurns()).map((t) => t.session.sessionId)).toEqual([`task:${taskUuid}`]);
       expect(await db.notification.count({ where: { companyUuid, action: "swarm_requested" } })).toBe(1);
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).requestWakeDeliveredAt).not.toBeNull();
       // A failing re-drive is logged, never thrown.
       await db.daemonSessionTurn.deleteMany({ where: { wakeNotificationUuid: svc.requestWakeNotificationUuid(run.uuid) } });
+      await db.swarmRun.update({ where: { uuid: run.uuid }, data: { requestWakeDeliveredAt: null } });
       vi.spyOn(db.project, "findFirst").mockRejectedValueOnce(new Error("db down"));
       expect(await svc.redriveRequestWakes({ olderThanMs: 0, now: later() })).toBe(0);
     });
@@ -1045,6 +1066,117 @@ describe("swarm-run.service on a real database", () => {
       );
       expect(svc.RUN_TRANSITIONS.requested).toEqual(["running", "cancelled"]);
       expect(() => svc.assertTransition("run", "requested", "aggregating")).toThrow(svc.SwarmError);
+    });
+  });
+
+  // ===== Review fixes (swarm run 4eb5cf33) =====
+
+  describe("stuck-state TTLs, authorisation and idempotency", () => {
+    const HOUR = 60 * 60 * 1000;
+    // The sweeps are global: retire every earlier test's open plans and aggregations.
+    beforeEach(async () => {
+      await db.swarmRun.updateMany({ where: { status: { in: ["pending_confirmation", "aggregating"] } }, data: { status: "cancelled" } });
+    });
+
+    async function aggregatingRun() {
+      const run = await startTaskRun();
+      for (const index of [1, 2]) {
+        const { auth } = await workerAuth(run.uuid, index);
+        await svc.deliver(auth, { outcome: index === 1 ? "succeeded" : "failed", summary: `worker ${index} result`, dedupeKey: `d${index}` });
+      }
+      expect((await svc.getRun(freshUser(), run.uuid)).status).toBe("aggregating");
+      return run;
+    }
+
+    it("auto-finalizes an aggregating run after 24 h as partially_failed with a system summary and notifies the creator", async () => {
+      const stale = await aggregatingRun();
+      const young = await aggregatingRun();
+      // The young run entered aggregating 23 h before `now`; the stale one 25 h before.
+      const now = new Date(Date.now() + 25 * HOUR);
+      await db.swarmRunEvent.updateMany({ where: { runUuid: young.uuid, type: "completed" }, data: { createdAt: new Date(now.getTime() - 23 * HOUR) } });
+      await db.swarmWorker.updateMany({ where: { runUuid: stale.uuid }, data: { worktreePath: "/wt", worktreeState: "active" } });
+      expect(await svc.autoFinalizeStaleRuns({ now })).toBe(1);
+      const done = await svc.getRun(freshUser(), stale.uuid);
+      expect(done).toMatchObject({ status: "partially_failed", endedAt: expect.any(String) });
+      const accepted = done.deliveries.filter((d) => d.accepted);
+      expect(done.summary).toEqual(accepted.map((d) => expect.objectContaining({ deliveryUuid: d.uuid, attempt: d.attempt, text: expect.stringContaining("Auto-finalized") })));
+      expect(done.workers.map((w) => w.worktreeState)).toEqual(["retained", "retained"]);
+      expect((await events(stale.uuid)).at(-1)).toMatchObject({
+        type: "finalized", actorType: "system", payload: { status: "partially_failed", auto: true, reason: "aggregation_timeout", mergedWorkerUuids: [] },
+      });
+      // The completion outbox is closed (no wake for a run that is already final).
+      expect((await db.swarmRunEvent.findFirstOrThrow({ where: { runUuid: stale.uuid, type: "completed" } })).wakeDeliveredAt).not.toBeNull();
+      const notices = await db.notification.findMany({ where: { companyUuid, action: "swarm_run_auto_finalized" } });
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({ recipientType: "user", recipientUuid: userUuid, entityUuid: taskUuid });
+      expect(notices[0].message).toContain(stale.uuid);
+      // Healthy rows are untouched; a repeat sweep changes nothing.
+      expect((await svc.getRun(freshUser(), young.uuid)).status).toBe("aggregating");
+      expect(await svc.autoFinalizeStaleRuns({ now })).toBe(0);
+      expect(await db.notification.count({ where: { companyUuid, action: "swarm_run_auto_finalized" } })).toBe(1);
+      // The main agent can no longer finalize differently; the same status is a no-op.
+      await expect(svc.finalizeRun(freshAgent(), stale.uuid, { status: "completed", summary: [] })).rejects.toMatchObject({ swarmCode: "invalid_transition" });
+    });
+
+    it("cancels a plan left pending_confirmation for 7 days with plan_expired", async () => {
+      const old = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      const fresh = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      const now = new Date(Date.now() + 7 * 24 * HOUR + HOUR);
+      await db.swarmRun.update({ where: { uuid: fresh.uuid }, data: { createdAt: new Date(now.getTime() - 6 * 24 * HOUR) } });
+      expect(await svc.expirePendingPlans({ now })).toBe(1);
+      expect(await svc.getRun(freshUser(), old.uuid)).toMatchObject({ status: "cancelled", cancelReason: "plan_expired" });
+      expect((await svc.getRun(freshUser(), old.uuid)).workers.every((w) => w.status === "cancelled")).toBe(true);
+      expect((await svc.getRun(freshUser(), fresh.uuid)).status).toBe("pending_confirmation");
+      expect(await svc.expirePendingPlans({ now })).toBe(0);
+      expect(dispatchCalls).not.toContain(old.uuid);
+    });
+
+    it("checks target access before resolving the owner, and gates cancel / update on the target editor role", async () => {
+      const admin = (await db.user.create({ data: { companyUuid, oidcSub: `admin-${Math.random()}` } })).uuid;
+      await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: admin, role: "admin" } });
+      const running = await startTaskRun();
+      const pending = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      // Ada becomes a viewer of a private project.
+      await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "private", createdByUuid: admin } });
+      await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid, role: "viewer" } });
+      const orphan = (await db.task.create({ data: { companyUuid, projectUuid, title: "No owner", proposalUuid, createdByUuid: agentUuid, status: "open" } })).uuid;
+      // Access first: a viewer gets 403 — never no_agent_owner, which would reveal the owner state.
+      await expect(svc.startPlan(freshUser(), { targetType: "task", targetUuid: orphan, plan: PLAN, idempotencyKey: key() }))
+        .rejects.toMatchObject({ status: 403 });
+      await expect(svc.requestRun(freshUser(), { targetType: "task", targetUuid: orphan, request: { goal: "g" }, idempotencyKey: key() }))
+        .rejects.toMatchObject({ status: 403 });
+      await expect(svc.cancelRun(freshUser(), running.uuid)).rejects.toMatchObject({ status: 403 });
+      await expect(svc.updatePlan(freshUser(), pending.uuid, PLAN)).rejects.toMatchObject({ status: 403 });
+      // An editor of the target may; a target deleted since start still lets the project editor stop the run.
+      await db.projectMember.updateMany({ where: { projectUuid, userUuid }, data: { role: "editor" } });
+      await db.task.delete({ where: { uuid: taskUuid } });
+      expect((await svc.cancelRun(freshUser(), running.uuid)).status).toBe("cancelled");
+    });
+
+    it("an idempotency replay must describe the same target and kind of run", async () => {
+      const k = key();
+      const first = await svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k });
+      expect((await svc.startPlan(freshUser(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k })).uuid).toBe(first.uuid);
+      await expect(svc.startPlan(freshUser(), { targetType: "idea", targetUuid: ideaUuid, plan: PLAN, idempotencyKey: k }))
+        .rejects.toMatchObject({ swarmCode: "idempotency_conflict" });
+      await expect(svc.requestRun(freshUser(), { targetType: "task", targetUuid: taskUuid, request: { goal: "g" }, idempotencyKey: k }))
+        .rejects.toMatchObject({ swarmCode: "idempotency_conflict" });
+      const kr = key();
+      const request = await svc.requestRun(freshUser(), { targetType: "task", targetUuid: taskUuid, request: { goal: "g" }, idempotencyKey: kr });
+      expect((await svc.requestRun(freshUser(), { targetType: "task", targetUuid: taskUuid, request: { goal: "other" }, idempotencyKey: kr })).uuid).toBe(request.uuid);
+      await expect(svc.requestRun(freshUser(), { targetType: "proposal", targetUuid: proposalUuid, request: { goal: "g" }, idempotencyKey: kr }))
+        .rejects.toMatchObject({ swarmCode: "idempotency_conflict" });
+    });
+
+    it("lists an Idea's runs in a constant number of usage queries, newest first, capped", async () => {
+      const runs = [await startTaskRun(), await startTaskRun(), await startTaskRun()];
+      const spies = [vi.spyOn(db.swarmAttempt, "findMany"), vi.spyOn(db.daemonSession, "findMany"), vi.spyOn(db.daemonSessionTurn, "findMany")];
+      const listed = await svc.listRunsForIdea(freshUser(), ideaUuid);
+      expect(listed.slice(0, 3).map((r) => r.uuid)).toEqual(runs.map((r) => r.uuid).reverse());
+      for (const spy of spies) expect(spy.mock.calls.length).toBeLessThanOrEqual(1);
+      spies.forEach((spy) => spy.mockRestore());
+      expect(listed.length).toBeLessThanOrEqual(svc.MAX_RUNS_PER_IDEA);
+      expect(listed[0].usage).toMatchObject({ knownCacheReadTokens: 0, knownCacheCreationTokens: 0 });
     });
   });
 });

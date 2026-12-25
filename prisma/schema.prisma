@@ -1152,6 +1152,8 @@ model SwarmRun {
   // budget tier; the main agent plans and launches it. Null for plan-card runs.
   requestGoal          String?
   budgetTier           String? // small | medium | large | unlimited
+  // Stamped once the `swarm_requested` wake turn exists: the sweeper re-drives only unstamped requests.
+  requestWakeDeliveredAt DateTime?
   planVersion          Int       @default(1)
   confirmedVersion     Int?
   confirmedByUuid      String?
@@ -1188,6 +1190,8 @@ model SwarmRun {
   @@index([companyUuid, targetType, targetUuid])
   @@index([projectUuid])
   @@index([status])
+  // Sweeper passes: requested / pending_confirmation expiry by age.
+  @@index([status, createdAt])
 }
 
 model SwarmWorker {
@@ -1217,6 +1221,8 @@ model SwarmWorker {
   @@unique([runUuid, index])
   @@index([companyUuid])
   @@index([status])
+  // Sweeper dispatch-wait pass (waiting workers, longest wait first).
+  @@index([status, dispatchWaitStartedAt])
 }
 
 model SwarmAttempt {

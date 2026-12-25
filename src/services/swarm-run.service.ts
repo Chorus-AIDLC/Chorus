@@ -23,6 +23,7 @@ import logger from "@/lib/logger";
 import type { AuthContext } from "@/types/auth";
 import {
   ProjectAccessDeniedError,
+  ProjectNotFoundError,
   canActorAccessProject,
   requireEntityAccess,
   requireProjectAccess,
@@ -31,7 +32,7 @@ import { STALE_THRESHOLD_MS } from "@/services/daemon-connection.service";
 import * as notificationService from "@/services/notification.service";
 import { createTurnAndResolveTarget } from "@/services/notification-turn";
 import { createWakeContext } from "@/services/daemon-wake-context";
-import { revokeForRun, swarmWorkerAudit, swarmWorkerLabel } from "@/services/swarm-credential.service";
+import { revokeForRun, scrubAttemptTokens, swarmWorkerAudit, swarmWorkerLabel } from "@/services/swarm-credential.service";
 import { createActivity } from "@/services/activity.service";
 import type { SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
 import {
@@ -44,8 +45,10 @@ import {
   ACTIVE_ATTEMPT_STATUSES,
   BASE_SHA_RE,
   DEFAULT_BUDGET_TIER,
+  SWARM_AGGREGATION_TTL_MS,
   SWARM_BUDGET_TIERS,
   SWARM_LIMITS,
+  SWARM_PLAN_EXPIRY_MS,
   SWARM_REQUEST_EXPIRY_MS,
   SWARM_TARGET_TYPES,
   SwarmError,
@@ -62,6 +65,7 @@ import {
   type SwarmDeliveryDTO,
   type SwarmDeliveryInput,
   type SwarmFinalizeInput,
+  type SwarmFinalizeParsed,
   type SwarmPlan,
   type SwarmRunDTO,
   type SwarmRunListItemDTO,
@@ -534,11 +538,30 @@ function assertActionable(owner: SwarmOwner): void {
   }
 }
 
-async function findRunByKey(auth: AuthContext, key: string): Promise<RunRow | null> {
+interface KeyedCreate {
+  targetType: string;
+  targetUuid: string;
+  /** `request` = a goal request (requestRun), `plan` = a plan card (startPlan). */
+  kind: "request" | "plan";
+}
+
+/**
+ * The run an idempotency key already created, or null. A key reused by another actor, for
+ * another target, or for the other kind of create (goal request vs plan card) is an
+ * `idempotency_conflict` — a replay never returns a run the new call did not describe.
+ */
+async function findRunByKey(auth: AuthContext, key: string, expected?: KeyedCreate): Promise<RunRow | null> {
   const run = await prisma.swarmRun.findUnique({ where: { startIdempotencyKey: key } });
   if (!run) return null;
   if (run.companyUuid !== auth.companyUuid || (run.createdByUuid !== auth.actorUuid && run.confirmedByUuid !== auth.actorUuid)) {
     throw new SwarmError("idempotency_conflict", "Idempotency key already used");
+  }
+  if (expected && (
+    run.targetType !== expected.targetType ||
+    run.targetUuid !== expected.targetUuid ||
+    (run.requestGoal !== null) !== (expected.kind === "request")
+  )) {
+    throw new SwarmError("idempotency_conflict", "Idempotency key already used for a different swarm run");
   }
   return run;
 }
@@ -554,8 +577,9 @@ export async function proposePlan(
   requireUserOrAgent(auth);
   const targetType = parseTargetType(input.targetType);
   const plan = parsePlan(input.plan);
-  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid, { actor: auth });
+  // Access first: an outsider learns nothing about the target's owner or lineage.
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
+  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid, { actor: auth });
   assertActionable(owner);
   const actor = actorFromAuth(auth);
   const run = await runTx(async (tx) => {
@@ -598,12 +622,13 @@ export async function startPlan(
 ): Promise<SwarmRunDetailDTO> {
   requireUser(auth);
   const key = parseIdempotencyKey(input.idempotencyKey);
-  const replay = await findRunByKey(auth, key);
+  const keyed: KeyedCreate = { targetType: input.targetType, targetUuid: input.targetUuid, kind: "plan" };
+  const replay = await findRunByKey(auth, key, keyed);
   if (replay) return getRunDetail(auth.companyUuid, replay.uuid);
   const targetType = parseTargetType(input.targetType);
   const plan = parsePlan(input.plan);
-  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid);
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
+  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid);
   assertActionable(owner);
   const actor = actorFromAuth(auth);
   const now = new Date();
@@ -646,7 +671,7 @@ export async function startPlan(
     });
   } catch (error) {
     if (isUniqueViolation(error)) {
-      const winner = await findRunByKey(auth, key);
+      const winner = await findRunByKey(auth, key, keyed);
       if (winner) return getRunDetail(auth.companyUuid, winner.uuid);
     }
     throw error;
@@ -830,12 +855,13 @@ export async function requestRun(
 ): Promise<SwarmRunDetailDTO> {
   requireUser(auth);
   const key = parseIdempotencyKey(input.idempotencyKey);
-  const replay = await findRunByKey(auth, key);
+  const keyed: KeyedCreate = { targetType: input.targetType, targetUuid: input.targetUuid, kind: "request" };
+  const replay = await findRunByKey(auth, key, keyed);
   if (replay) return getRunDetail(auth.companyUuid, replay.uuid);
   const targetType = parseTargetType(input.targetType);
   const request = parseRequest(input.request);
-  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid);
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
+  const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid);
   assertActionable(owner);
   const actor = actorFromAuth(auth);
   let run: RunRow;
@@ -877,7 +903,7 @@ export async function requestRun(
     });
   } catch (error) {
     if (isUniqueViolation(error)) {
-      const winner = await findRunByKey(auth, key);
+      const winner = await findRunByKey(auth, key, keyed);
       if (winner) return getRunDetail(auth.companyUuid, winner.uuid);
     }
     throw error;
@@ -933,29 +959,61 @@ export async function deliverRequestWake(
     if (!tolerated(error)) throw error;
     swarmLogger.warn({ err: error, runUuid }, "Swarm request wake already delivered or recipient lost access");
   }
-  return { delivered: await hasTurn(), wakeNotificationUuid };
+  const delivered = await hasTurn();
+  if (delivered) await stampRequestWake(companyUuid, runUuid);
+  return { delivered, wakeNotificationUuid };
+}
+
+/** The wake turn exists: the request leaves the re-drive pass for good. */
+async function stampRequestWake(companyUuid: string, runUuid: string): Promise<void> {
+  await prisma.swarmRun.updateMany({
+    where: { uuid: runUuid, companyUuid, requestWakeDeliveredAt: null },
+    data: { requestWakeDeliveredAt: new Date() },
+  });
 }
 
 /**
- * Sweeper: re-drive `swarm_requested` wakes of requests whose turn does not exist yet.
- * A request whose wake notification exists but whose main agent has no online daemon is
- * skipped cheaply.
+ * Agents with at least one online daemon connection right now. The wake re-drive passes
+ * select only runs whose main agent is in this set: while an agent is offline nothing can
+ * change (online-only wakes), so its runs never occupy a batch slot.
+ */
+async function onlineAgentUuids(now: Date): Promise<string[]> {
+  const rows = await prisma.daemonConnection.findMany({
+    where: { status: "online", lastSeenAt: { gte: new Date(now.getTime() - STALE_THRESHOLD_MS) } },
+    select: { agentUuid: true },
+    distinct: ["agentUuid"],
+  });
+  return rows.map((row) => row.agentUuid);
+}
+
+/**
+ * Sweeper: re-drive `swarm_requested` wakes of requests whose turn does not exist yet. Only
+ * unstamped requests (`requestWakeDeliveredAt` null) of a main agent with an online daemon
+ * are selected, oldest first, so requests that are merely waiting never fill the batch.
  */
 export async function redriveRequestWakes(options: { olderThanMs?: number; limit?: number; now?: Date } = {}): Promise<number> {
   const now = options.now ?? new Date();
+  const online = await onlineAgentUuids(now);
+  if (online.length === 0) return 0;
   const runs = await prisma.swarmRun.findMany({
-    where: { status: "requested", createdAt: { lt: new Date(now.getTime() - (options.olderThanMs ?? 5_000)) } },
-    select: { companyUuid: true, uuid: true, mainAgentUuid: true },
-    orderBy: { createdAt: "asc" },
+    where: {
+      status: "requested",
+      requestWakeDeliveredAt: null,
+      mainAgentUuid: { in: online },
+      createdAt: { lt: new Date(now.getTime() - (options.olderThanMs ?? 5_000)) },
+    },
+    select: { companyUuid: true, uuid: true },
+    orderBy: [{ createdAt: "asc" }, { uuid: "asc" }],
     take: options.limit ?? 200,
   });
   let delivered = 0;
   for (const run of runs) {
     try {
       const wakeUuid = requestWakeNotificationUuid(run.uuid);
-      if (await prisma.daemonSessionTurn.findUnique({ where: { wakeNotificationUuid: wakeUuid }, select: { uuid: true } })) continue;
-      const notified = await prisma.notification.findFirst({ where: { uuid: wakeUuid, companyUuid: run.companyUuid }, select: { uuid: true } });
-      if (notified && !(await hasOnlineConnection(run.companyUuid, run.mainAgentUuid, now))) continue;
+      if (await prisma.daemonSessionTurn.findUnique({ where: { wakeNotificationUuid: wakeUuid }, select: { uuid: true } })) {
+        await stampRequestWake(run.companyUuid, run.uuid);
+        continue;
+      }
       if ((await deliverRequestWake(run.companyUuid, run.uuid)).delivered) delivered++;
     } catch (error) {
       swarmLogger.error({ err: error, runUuid: run.uuid }, "Swarm request wake re-drive failed");
@@ -1102,7 +1160,7 @@ export async function expireRequestedRuns(options: { now?: Date; limit?: number 
   const runs = await prisma.swarmRun.findMany({
     where: { status: "requested", createdAt: { lt: new Date(now.getTime() - SWARM_REQUEST_EXPIRY_MS) } },
     select: { companyUuid: true, uuid: true },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ createdAt: "asc" }, { uuid: "asc" }],
     take: options.limit ?? 200,
   });
   let expired = 0;
@@ -1125,8 +1183,42 @@ export async function expireRequestedRuns(options: { now?: Date; limit?: number 
   return expired;
 }
 
+/** Sweeper: cancel plans left `pending_confirmation` for 7 days (`plan_expired`); nothing ever dispatched. */
+export async function expirePendingPlans(options: { now?: Date; limit?: number } = {}): Promise<number> {
+  const now = options.now ?? new Date();
+  const runs = await prisma.swarmRun.findMany({
+    where: { status: "pending_confirmation", createdAt: { lt: new Date(now.getTime() - SWARM_PLAN_EXPIRY_MS) } },
+    select: { companyUuid: true, uuid: true },
+    orderBy: [{ createdAt: "asc" }, { uuid: "asc" }],
+    take: options.limit ?? 200,
+  });
+  let expired = 0;
+  for (const snapshot of runs) {
+    try {
+      const run = await runTx(async (tx) => {
+        const locked = await lockRun(tx, snapshot.companyUuid, snapshot.uuid);
+        if (locked.status !== "pending_confirmation") return null;
+        await cancelInTx(tx, locked, SYSTEM_ACTOR, "plan_expired");
+        return locked;
+      });
+      if (!run) continue;
+      expired++;
+      await afterCommit(run);
+    } catch (error) {
+      swarmLogger.error({ err: error, runUuid: snapshot.uuid }, "Swarm plan expiry failed");
+    }
+  }
+  return expired;
+}
+
 // ===== Cancellation =====
 
+/**
+ * Who may edit or cancel a run: its main agent, or a user with editor access on the run's
+ * project AND its target entity (the same gate as start / confirm). A target deleted since
+ * the run started cannot be resolved; the project editor check alone then decides, so the
+ * run can still be stopped.
+ */
 async function assertRunOperator(auth: AuthContext, run: RunRow): Promise<void> {
   if (auth.type === "agent") {
     if (auth.actorUuid !== run.mainAgentUuid) throw new SwarmError("not_main_agent", "Only the run's main agent can do this");
@@ -1134,6 +1226,13 @@ async function assertRunOperator(auth: AuthContext, run: RunRow): Promise<void> 
     throw new SwarmError("forbidden", "Unsupported actor");
   }
   await requireProjectAccess(auth, run.projectUuid, "editor");
+  if (auth.type === "user") {
+    try {
+      await requireEntityAccess(auth, run.targetType as SwarmTargetType, run.targetUuid, "editor");
+    } catch (error) {
+      if (!(error instanceof ProjectNotFoundError)) throw error;
+    }
+  }
 }
 
 /** Cancel a run inside a transaction: every live worker and attempt ends `cancelled`. */
@@ -1269,17 +1368,22 @@ export async function failUndispatchedWorkers(
 
 /**
  * Accept a worker's result only from the CURRENT attempt of a live (dispatched/running)
- * worker of a running run. Anything else — the worker is already terminal (e.g.
- * cancelled while finishing), superseded, or the run was cancelled — is stored
- * `accepted=false` with a `delivery_late` event and changes no state. A repeated
- * `dedupeKey` returns the stored delivery.
+ * worker of a running run. A repeated `dedupeKey` returns the stored delivery.
  *
- * `retrying` (the spec's "current attempt and not terminal" edge case): every path INTO
- * `retrying` (sweeper lost / timed out, daemon exit report) ends the current attempt and
- * revokes its credential in the SAME transaction (swarm-dispatch.service
- * `retryOrFailInTx`), and the next attempt bumps `currentAttempt`. So a delivery can never
- * come from the current attempt with a valid token while the worker is `retrying`: it is
- * rejected as `credential_revoked` (401 + `delivery_rejected_stale` at the auth layer).
+ * Cancel / supersede races are decided BEFORE this function, at the auth layer: every path
+ * that ends a worker or attempt (run or worker cancel, `failWorker`, lost / timed out /
+ * exited attempts via swarm-dispatch `retryOrFailInTx`, a superseding attempt) revokes the
+ * attempt's credential in the same transaction, and `validateWorkerToken` also refuses a
+ * terminal worker, a superseded attempt or a run that is no longer running. So a worker that
+ * finishes just after it was cancelled gets 401 and its delivery is NOT stored: the attempt
+ * leaves one metadata-only `delivery_rejected_stale` event (swarm-credential
+ * `recordStaleRejection`) and the result is lost. The revocation is re-checked here under
+ * the run lock (`credential_revoked`) for a cancel that commits between authentication and
+ * this transaction.
+ *
+ * `accepted=false` + `delivery_late` (stored, no state change) is therefore reachable only
+ * for a delivery whose credential is still valid while its worker / attempt / run is no
+ * longer live — i.e. a context without a credential binding. It never changes state.
  */
 export async function deliver(
   auth: SwarmAttemptAuth,
@@ -1382,6 +1486,9 @@ export async function deliver(
       where: { uuid: attempt.uuid, companyUuid: auth.companyUuid },
       data: { status: input.outcome, endedAt: new Date() },
     });
+    // A delivery that raced the daemon's ack leaves the token in the turn payload: the
+    // attempt is over, so it is never needed again.
+    await scrubAttemptTokens(tx, { uuid: attempt.uuid, companyUuid: auth.companyUuid });
     return { run, delivery, accepted, duplicate: false, completed: await maybeComplete(tx, run) };
   });
   if (!result.duplicate) await afterCommit(result.run, { completed: result.completed });
@@ -1526,36 +1633,29 @@ export async function deliverCompletion(
   return { delivered: count > 0, wakeNotificationUuid };
 }
 
-async function hasOnlineConnection(companyUuid: string, agentUuid: string, now: Date): Promise<boolean> {
-  const count = await prisma.daemonConnection.count({
-    where: { companyUuid, agentUuid, status: "online", lastSeenAt: { gte: new Date(now.getTime() - STALE_THRESHOLD_MS) } },
-  });
-  return count > 0;
-}
-
 /**
- * Sweeper entry point: re-drive completion events still lacking `wakeDeliveredAt`. An
- * event whose wake notification already exists but whose main agent has no online
- * daemon is skipped cheaply (nothing can change until a daemon reconnects).
+ * Sweeper entry point: re-drive completion events still lacking `wakeDeliveredAt`. Only
+ * events whose main agent has an online daemon are selected (oldest first): an offline
+ * agent's wake cannot be delivered until it reconnects, so it never fills the batch.
  */
 export async function redriveCompletions(options: { olderThanMs?: number; limit?: number; now?: Date } = {}): Promise<number> {
   const now = options.now ?? new Date();
+  const online = await onlineAgentUuids(now);
+  if (online.length === 0) return 0;
   const events = await prisma.swarmRunEvent.findMany({
     where: {
       type: "completed",
       wakeDeliveredAt: null,
       createdAt: { lt: new Date(now.getTime() - (options.olderThanMs ?? 5_000)) },
+      run: { mainAgentUuid: { in: online } },
     },
-    select: { companyUuid: true, runUuid: true, run: { select: { mainAgentUuid: true } } },
-    orderBy: { createdAt: "asc" },
+    select: { companyUuid: true, runUuid: true },
+    orderBy: [{ createdAt: "asc" }, { uuid: "asc" }],
     take: options.limit ?? 200,
   });
   let delivered = 0;
   for (const event of events) {
     try {
-      const wakeUuid = deterministicUuid(`${completionDedupeKey(event.runUuid)}:wake`);
-      const notified = await prisma.notification.findFirst({ where: { uuid: wakeUuid, companyUuid: event.companyUuid }, select: { uuid: true } });
-      if (notified && !(await hasOnlineConnection(event.companyUuid, event.run.mainAgentUuid, now))) continue;
       if ((await deliverCompletion(event.companyUuid, event.runUuid)).delivered) delivered++;
     } catch (error) {
       swarmLogger.error({ err: error, runUuid: event.runUuid }, "Swarm completion re-drive failed");
@@ -1565,6 +1665,54 @@ export async function redriveCompletions(options: { olderThanMs?: number; limit?
 }
 
 // ===== Finalize (main agent, aggregating only) =====
+
+/**
+ * The merged workers of a finalize, keyed by worker uuid with the merged SHA (null for a
+ * readonly run). Writable runs must name, per worker, the SHA that was actually merged
+ * (`merged: [{ workerUuid, sha }]`), and it must equal the worker's accepted delivery
+ * `verifiedSha`: the daemon verified exactly that commit, never a later branch tip. The
+ * deprecated `mergedWorkerUuids` (no SHA) is accepted for readonly runs only.
+ */
+async function resolveMerged(tx: Tx, run: RunRow, input: SwarmFinalizeParsed): Promise<Map<string, string | null>> {
+  const result = new Map<string, string | null>();
+  if (run.mode !== "writable") {
+    if (input.merged.length) throw new SwarmError("invalid_summary", "A readonly run has no commits to merge");
+    for (const uuid of input.mergedWorkerUuids) result.set(uuid, null);
+    return result;
+  }
+  if (input.mergedWorkerUuids.length) {
+    throw new SwarmError("invalid_summary",
+      "mergedWorkerUuids is deprecated for writable runs: pass merged: [{ workerUuid, sha }] with the verifiedSha you merged");
+  }
+  if (!input.merged.length) return result;
+  const deliveries = await tx.swarmDelivery.findMany({
+    where: {
+      runUuid: run.uuid, companyUuid: run.companyUuid, accepted: true, shaVerification: "verified",
+      workerUuid: { in: input.merged.map((item) => item.workerUuid) },
+    },
+    select: { workerUuid: true, verifiedSha: true },
+  });
+  const verifiedOf = new Map<string, Set<string>>();
+  for (const delivery of deliveries) {
+    if (!delivery.verifiedSha) continue;
+    const set = verifiedOf.get(delivery.workerUuid) ?? new Set<string>();
+    set.add(delivery.verifiedSha.toLowerCase());
+    verifiedOf.set(delivery.workerUuid, set);
+  }
+  for (const item of input.merged) {
+    if (result.has(item.workerUuid)) throw new SwarmError("invalid_summary", `Worker ${item.workerUuid} is listed twice in merged`);
+    const verified = verifiedOf.get(item.workerUuid);
+    if (!verified) {
+      throw new SwarmError("invalid_summary", `Worker ${item.workerUuid} has no daemon-verified commit and cannot be marked merged`);
+    }
+    if (!verified.has(item.sha)) {
+      throw new SwarmError("invalid_summary",
+        `Worker ${item.workerUuid}: merged sha ${item.sha} is not its verified commit; merge the delivery's verifiedSha, not the branch tip`);
+    }
+    result.set(item.workerUuid, item.sha);
+  }
+  return result;
+}
 
 export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: SwarmFinalizeInput): Promise<SwarmRunDetailDTO> {
   const parsed = finalizeSchema.safeParse(rawInput);
@@ -1604,25 +1752,15 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     });
     const workers = await tx.swarmWorker.findMany({ where: { runUuid, companyUuid: auth.companyUuid } });
     const workerUuids = new Set(workers.map((worker) => worker.uuid));
-    const unknown = input.mergedWorkerUuids.find((uuid) => !workerUuids.has(uuid));
+    const mergedShas = await resolveMerged(tx, run, input);
+    const unknown = [...mergedShas.keys()].find((uuid) => !workerUuids.has(uuid));
     if (unknown) throw new SwarmError("invalid_summary", `Worker ${unknown} is not part of this run`);
-    const merged = new Set(input.mergedWorkerUuids);
+    const merged = new Set(mergedShas.keys());
     const conflictUnknown = input.conflicts.find((c) => !workerUuids.has(c.workerUuid));
     if (conflictUnknown) throw new SwarmError("invalid_summary", `Worker ${conflictUnknown.workerUuid} is not part of this run`);
     const conflictMerged = input.conflicts.find((c) => merged.has(c.workerUuid));
     if (conflictMerged) {
       throw new SwarmError("invalid_summary", `Worker ${conflictMerged.workerUuid} is reported as a conflict and cannot also be marked merged`);
-    }
-    if (run.mode === "writable" && merged.size) {
-      // Mergeable = the worker's accepted delivery carries a daemon-verified commit.
-      const verified = new Set((await tx.swarmDelivery.findMany({
-        where: { runUuid, companyUuid: auth.companyUuid, accepted: true, shaVerification: "verified", workerUuid: { in: [...merged] } },
-        select: { workerUuid: true },
-      })).map((d) => d.workerUuid));
-      const unverified = [...merged].find((uuid) => !verified.has(uuid));
-      if (unverified) {
-        throw new SwarmError("invalid_summary", `Worker ${unverified} has no daemon-verified commit and cannot be marked merged`);
-      }
     }
     const retained = workers
       .filter((worker) => !merged.has(worker.uuid) && worker.worktreePath && worker.worktreeState !== "removed")
@@ -1655,6 +1793,7 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
       actor,
       payload: {
         status: input.status, conclusions: input.summary.length, mergedWorkerUuids: [...merged], retainedWorkerUuids: retained,
+        ...(run.mode === "writable" ? { merged: [...mergedShas].map(([workerUuid, sha]) => ({ workerUuid, sha })) } : {}),
         conflictWorkerUuids: input.conflicts.map((c) => c.workerUuid),
       },
     });
@@ -1664,15 +1803,139 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
   return getRunDetail(auth.companyUuid, runUuid);
 }
 
+// ===== Aggregation TTL (sweeper) =====
+
+const AUTO_FINALIZE_REASON = "aggregation_timeout";
+const AUTO_SUMMARY_CHARS = 2000;
+
+/** The system summary of an auto-finalized run: one item per accepted delivery, labelled as unreviewed. */
+function autoSummary(
+  deliveries: DeliveryRow[],
+  indexOf: Map<string, number>,
+): Array<{ text: string; deliveryUuid: string; attempt: number; sha?: string }> {
+  return deliveries.map((delivery) => ({
+    text: `[Auto-finalized, not reviewed by the main agent] Worker ${indexOf.get(delivery.workerUuid) ?? "?"} ` +
+      `(${delivery.outcome}): ${delivery.summary.slice(0, AUTO_SUMMARY_CHARS)}`,
+    deliveryUuid: delivery.uuid,
+    attempt: delivery.attempt,
+    ...(delivery.commitSha ? { sha: delivery.commitSha } : {}),
+  }));
+}
+
+/** Tell the run's human (creator, else the confirming user) that the system finalized it. */
+async function notifyAutoFinalized(run: RunRow, cited: number): Promise<void> {
+  const recipientUuid = run.createdByType === "user" ? run.createdByUuid : run.confirmedByUuid;
+  if (!recipientUuid) return;
+  const uuid = deterministicUuid(`swarm-autofinalize:${run.uuid}:creator`);
+  try {
+    if (await prisma.notification.findFirst({ where: { uuid, companyUuid: run.companyUuid }, select: { uuid: true } })) return;
+    const [project, title] = await Promise.all([
+      prisma.project.findFirst({ where: { uuid: run.projectUuid, companyUuid: run.companyUuid }, select: { name: true } }),
+      targetTitle(run.companyUuid, run.targetType, run.targetUuid),
+    ]);
+    await notificationService.create({
+      uuid,
+      companyUuid: run.companyUuid,
+      projectUuid: run.projectUuid,
+      entityType: run.targetType,
+      entityUuid: run.targetUuid,
+      entityTitle: title,
+      projectName: project?.name ?? "",
+      action: "swarm_run_auto_finalized",
+      message:
+        `Swarm run ${run.uuid} was finalized automatically as partially_failed: its main agent did not finalize it ` +
+        `within 24 hours. The summary cites ${cited} accepted ${cited === 1 ? "delivery" : "deliveries"}; nothing was merged ` +
+        `and every worktree was kept.`,
+      actorType: SYSTEM_ACTOR.actorType,
+      actorUuid: SYSTEM_ACTOR.actorUuid,
+      actorName: SYSTEM_ACTOR.actorLabel,
+      recipientType: "user",
+      recipientUuid,
+    });
+  } catch (error) {
+    // The finalize is committed; a lost notice is logged, never undone.
+    swarmLogger.warn({ err: error, runUuid: run.uuid }, "Swarm auto-finalize notice failed");
+  }
+}
+
+/**
+ * Sweeper: a run whose main agent has not finalized within 24 h of entering `aggregating`
+ * (the `completed` event) is finalized `partially_failed` by the system. Its summary cites
+ * every accepted delivery as unreviewed, nothing is marked merged (worktrees are
+ * `retained`), the completion outbox is closed, and the run's human is notified.
+ */
+export async function autoFinalizeStaleRuns(options: { now?: Date; limit?: number } = {}): Promise<number> {
+  const now = options.now ?? new Date();
+  const stale = await prisma.swarmRunEvent.findMany({
+    where: { type: "completed", createdAt: { lt: new Date(now.getTime() - SWARM_AGGREGATION_TTL_MS) }, run: { status: "aggregating" } },
+    select: { companyUuid: true, runUuid: true },
+    orderBy: [{ createdAt: "asc" }, { uuid: "asc" }],
+    take: options.limit ?? 200,
+  });
+  let finalized = 0;
+  for (const snapshot of stale) {
+    try {
+      const result = await runTx(async (tx) => {
+        const run = await lockRun(tx, snapshot.companyUuid, snapshot.runUuid);
+        if (run.status !== "aggregating") return null;
+        assertTransition("run", run.status, "partially_failed");
+        const [workers, deliveries] = await Promise.all([
+          tx.swarmWorker.findMany({ where: { runUuid: run.uuid, companyUuid: run.companyUuid } }),
+          tx.swarmDelivery.findMany({
+            where: { runUuid: run.uuid, companyUuid: run.companyUuid, accepted: true },
+            orderBy: [{ createdAt: "asc" }, { uuid: "asc" }],
+          }),
+        ]);
+        const summary = autoSummary(deliveries, new Map(workers.map((worker) => [worker.uuid, worker.index])));
+        const retained = workers.filter((worker) => worker.worktreePath && worker.worktreeState !== "removed").map((worker) => worker.uuid);
+        if (retained.length) {
+          await tx.swarmWorker.updateMany({ where: { runUuid: run.uuid, companyUuid: run.companyUuid, uuid: { in: retained } }, data: { worktreeState: "retained" } });
+        }
+        await hooks.revokeCredentials(tx, { companyUuid: run.companyUuid, runUuid: run.uuid });
+        await tx.swarmRun.updateMany({
+          where: { uuid: run.uuid, companyUuid: run.companyUuid, status: "aggregating" },
+          data: { status: "partially_failed", summary: json(summary), endedAt: now },
+        });
+        // Nothing is left to wake the main agent for: close the completion outbox.
+        await tx.swarmRunEvent.updateMany({
+          where: { runUuid: run.uuid, companyUuid: run.companyUuid, type: "completed", wakeDeliveredAt: null },
+          data: { wakeDeliveredAt: now },
+        });
+        await appendEvent(tx, run, {
+          type: "finalized",
+          dedupeKey: `finalize:${run.uuid}`,
+          actor: SYSTEM_ACTOR,
+          payload: {
+            status: "partially_failed", auto: true, reason: AUTO_FINALIZE_REASON, conclusions: summary.length,
+            mergedWorkerUuids: [], retainedWorkerUuids: retained, conflictWorkerUuids: [],
+          },
+        });
+        return { run, cited: summary.length };
+      });
+      if (!result) continue;
+      finalized++;
+      await afterCommit(result.run);
+      await notifyAutoFinalized(result.run, result.cited);
+    } catch (error) {
+      swarmLogger.error({ err: error, runUuid: snapshot.runUuid }, "Swarm auto-finalize failed");
+    }
+  }
+  return finalized;
+}
+
 // ===== Readers =====
 
-const emptyUsage = (): SwarmUsageDTO => ({ knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0 });
+const emptyUsage = (): SwarmUsageDTO => ({
+  knownInputTokens: 0, knownOutputTokens: 0, knownCacheReadTokens: 0, knownCacheCreationTokens: 0,
+  knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0,
+});
 
 /**
  * Known vs unreported token usage over every attempt session of the run (deduped per turn).
  * A turn that has not ended yet counts as unreported: the run usually completes (last
  * delivery accepted) while the worker turns are still running, and their usage arrives with
  * the terminal turn-advance a few seconds later. Unreported usage is never shown as zero.
+ * Known totals include prompt-cache reads and writes (they are billed), also shown apart.
  */
 export async function computeUsage(companyUuid: string, run: Pick<RunRow, "uuid" | "mainAgentUuid">): Promise<SwarmUsageDTO> {
   return (await computeUsageBreakdown(companyUuid, run)).total;
@@ -1682,64 +1945,99 @@ export async function computeUsage(companyUuid: string, run: Pick<RunRow, "uuid"
 const OPEN_TURN_STATUSES = ["pending", "running"];
 const SETTLED_TURN_STATUSES = ["ended", "interrupted"];
 
+export interface SwarmUsageBreakdown {
+  total: SwarmUsageDTO;
+  byWorker: Record<string, SwarmUsageDTO>;
+}
+
 /** The run total plus one rollup per worker (keyed by worker uuid), from the same three reads. */
 export async function computeUsageBreakdown(
   companyUuid: string,
   run: Pick<RunRow, "uuid" | "mainAgentUuid">,
-): Promise<{ total: SwarmUsageDTO; byWorker: Record<string, SwarmUsageDTO> }> {
-  const total = emptyUsage();
-  const byWorker: Record<string, SwarmUsageDTO> = {};
+): Promise<SwarmUsageBreakdown> {
+  return (await computeUsageForRuns(companyUuid, [run])).get(run.uuid) ?? { total: emptyUsage(), byWorker: {} };
+}
+
+const usageNumber = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
+
+/**
+ * `computeUsageBreakdown` for many runs at once in a CONSTANT number of queries (attempts,
+ * sessions, turns), whatever the number of runs — the drawer lists every run of an Idea.
+ */
+export async function computeUsageForRuns(
+  companyUuid: string,
+  runs: ReadonlyArray<Pick<RunRow, "uuid" | "mainAgentUuid">>,
+): Promise<Map<string, SwarmUsageBreakdown>> {
+  const out = new Map<string, SwarmUsageBreakdown>(runs.map((run) => [run.uuid, { total: emptyUsage(), byWorker: {} }]));
+  if (runs.length === 0) return out;
   const attempts = await prisma.swarmAttempt.findMany({
-    where: { runUuid: run.uuid, companyUuid },
-    select: { sessionId: true, daemonSessionUuid: true, workerUuid: true },
+    where: { runUuid: { in: runs.map((run) => run.uuid) }, companyUuid },
+    select: { runUuid: true, sessionId: true, daemonSessionUuid: true, workerUuid: true },
   });
-  if (attempts.length === 0) return { total, byWorker };
-  const workerOfSessionId = new Map(attempts.map((attempt) => [attempt.sessionId, attempt.workerUuid]));
-  const workerOfLinkedSession = new Map(
-    attempts.flatMap((attempt) => (attempt.daemonSessionUuid ? [[attempt.daemonSessionUuid, attempt.workerUuid] as const] : [])),
+  if (attempts.length === 0) return out;
+  type Owner = { runUuid: string; workerUuid: string };
+  const mainAgentOf = new Map(runs.map((run) => [run.uuid, run.mainAgentUuid]));
+  // Session ids embed the worker uuid (`swarm:<worker>:<attempt>`), so they are unique per run.
+  const ownerOfSessionId = new Map<string, Owner>(attempts.map((a) => [a.sessionId, { runUuid: a.runUuid, workerUuid: a.workerUuid }]));
+  const ownerOfLinkedSession = new Map<string, Owner>(
+    attempts.flatMap((a) => (a.daemonSessionUuid ? [[a.daemonSessionUuid, { runUuid: a.runUuid, workerUuid: a.workerUuid }] as const] : [])),
   );
   // The attempt's own session link first, the (main agent, anchor) business key as fallback.
   const sessions = await prisma.daemonSession.findMany({
     where: {
       companyUuid,
       OR: [
-        ...(workerOfLinkedSession.size > 0 ? [{ uuid: { in: [...workerOfLinkedSession.keys()] } }] : []),
-        { agentUuid: run.mainAgentUuid, sessionId: { in: [...workerOfSessionId.keys()] } },
+        ...(ownerOfLinkedSession.size > 0 ? [{ uuid: { in: [...ownerOfLinkedSession.keys()] } }] : []),
+        { agentUuid: { in: [...new Set(mainAgentOf.values())] }, sessionId: { in: [...ownerOfSessionId.keys()] } },
       ],
     },
-    select: { uuid: true, sessionId: true },
+    select: { uuid: true, sessionId: true, agentUuid: true },
   });
-  if (sessions.length === 0) return { total, byWorker };
-  const workerOfSessionUuid = new Map(
-    sessions.map((session) => [session.uuid, workerOfLinkedSession.get(session.uuid) ?? workerOfSessionId.get(session.sessionId)]),
-  );
+  const ownerOfSession = new Map<string, Owner>();
+  for (const session of sessions) {
+    const linked = ownerOfLinkedSession.get(session.uuid);
+    const byAnchor = ownerOfSessionId.get(session.sessionId);
+    const owner = linked ?? (byAnchor && mainAgentOf.get(byAnchor.runUuid) === session.agentUuid ? byAnchor : undefined);
+    if (owner) ownerOfSession.set(session.uuid, owner);
+  }
+  if (ownerOfSession.size === 0) return out;
   const turns = await prisma.daemonSessionTurn.findMany({
-    where: { sessionUuid: { in: [...workerOfSessionUuid.keys()] }, status: { in: [...OPEN_TURN_STATUSES, ...SETTLED_TURN_STATUSES] } },
+    where: { sessionUuid: { in: [...ownerOfSession.keys()] }, status: { in: [...OPEN_TURN_STATUSES, ...SETTLED_TURN_STATUSES] } },
     select: { uuid: true, sessionUuid: true, status: true, usage: true },
   });
   const seen = new Set<string>();
   for (const turn of turns) {
     if (seen.has(turn.uuid)) continue;
     seen.add(turn.uuid);
-    const workerUuid = workerOfSessionUuid.get(turn.sessionUuid);
-    const targets = [total];
-    if (workerUuid) targets.push((byWorker[workerUuid] ??= emptyUsage()));
-    const reported = turn.usage as { inputTokens?: unknown; outputTokens?: unknown } | null;
+    const owner = ownerOfSession.get(turn.sessionUuid)!;
+    const breakdown = out.get(owner.runUuid)!;
+    const targets = [breakdown.total, (breakdown.byWorker[owner.workerUuid] ??= emptyUsage())];
+    const reported = (turn.usage ?? null) as Record<string, unknown> | null;
     const settled = SETTLED_TURN_STATUSES.includes(turn.status);
-    const input = settled && typeof reported?.inputTokens === "number" ? reported.inputTokens : null;
-    const output = settled && typeof reported?.outputTokens === "number" ? reported.outputTokens : null;
+    const values = settled && reported
+      ? {
+          input: usageNumber(reported.inputTokens),
+          output: usageNumber(reported.outputTokens),
+          cacheRead: usageNumber(reported.cacheReadTokens),
+          cacheCreation: usageNumber(reported.cacheCreationTokens),
+        }
+      : null;
+    const known = values !== null && (values.input !== null || values.output !== null);
     for (const usage of targets) {
-      if (input === null && output === null) {
+      if (!known) {
         usage.unreportedTurns++;
         continue;
       }
       usage.reportedTurns++;
-      usage.knownInputTokens += input ?? 0;
-      usage.knownOutputTokens += output ?? 0;
-      usage.knownTotalTokens = usage.knownInputTokens + usage.knownOutputTokens;
+      usage.knownInputTokens += values!.input ?? 0;
+      usage.knownOutputTokens += values!.output ?? 0;
+      usage.knownCacheReadTokens += values!.cacheRead ?? 0;
+      usage.knownCacheCreationTokens += values!.cacheCreation ?? 0;
+      usage.knownTotalTokens =
+        usage.knownInputTokens + usage.knownOutputTokens + usage.knownCacheReadTokens + usage.knownCacheCreationTokens;
     }
   }
-  return { total, byWorker };
+  return out;
 }
 
 /**
@@ -1912,13 +2210,20 @@ export async function getRun(auth: AuthContext, runUuid: string): Promise<SwarmR
   return getRunDetail(auth.companyUuid, runUuid);
 }
 
-/** Every run rooted at the Idea — including runs on its Proposals and Tasks. */
+/** The drawer lists at most this many runs of one Idea (newest first). */
+export const MAX_RUNS_PER_IDEA = 100;
+
+/**
+ * The newest runs rooted at the Idea — including runs on its Proposals and Tasks — in a
+ * constant number of queries (runs + titles + one batched usage rollup).
+ */
 export async function listRunsForIdea(auth: AuthContext, ideaUuid: string): Promise<SwarmRunListItemDTO[]> {
   await requireEntityAccess(auth, "idea", ideaUuid, "viewer");
   const runs = await prisma.swarmRun.findMany({
     where: { companyUuid: auth.companyUuid, rootIdeaUuid: ideaUuid },
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ createdAt: "desc" }, { uuid: "desc" }],
     include: { workers: { select: { status: true } } },
+    take: MAX_RUNS_PER_IDEA,
   });
   if (runs.length === 0) return [];
   const idsOf = (type: string) => [...new Set(runs.filter((run) => run.targetType === type).map((run) => run.targetUuid))];
@@ -1932,17 +2237,17 @@ export async function listRunsForIdea(auth: AuthContext, ideaUuid: string): Prom
     idsOf("idea").length > 0
       ? prisma.idea.findMany({ where: { companyUuid: auth.companyUuid, uuid: { in: idsOf("idea") } }, select: { uuid: true, title: true } })
       : Promise.resolve([]),
-    Promise.all(runs.map((run) => computeUsage(auth.companyUuid, run as RunRow))),
+    computeUsageForRuns(auth.companyUuid, runs),
   ]);
   const titles = new Map<string, string>([
     ...tasks.map((row) => [`task:${row.uuid}`, row.title] as [string, string]),
     ...proposals.map((row) => [`proposal:${row.uuid}`, row.title] as [string, string]),
     ...ideas.map((row) => [`idea:${row.uuid}`, row.title] as [string, string]),
   ]);
-  return runs.map(({ workers, ...run }, i) => ({
+  return runs.map(({ workers, ...run }) => ({
     ...toRunDTO(run as RunRow, workers),
     targetTitle: titles.get(`${run.targetType}:${run.targetUuid}`) ?? null,
-    usage: usages[i],
+    usage: usages.get(run.uuid)?.total ?? emptyUsage(),
   }));
 }
 

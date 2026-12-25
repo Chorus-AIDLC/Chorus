@@ -116,7 +116,9 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
   registerPermissionedTool(server, auth, "task:write", "chorus_swarm_finalize", {
     description:
       "Finalize an aggregating swarm run: status completed | partially_failed | failed, a summary whose every " +
-      "item links an accepted delivery + attempt (+ commit sha for writable runs), and the merged worker UUIDs.",
+      "item links an accepted delivery + attempt (+ commit sha for writable runs), and, for a writable run, the " +
+      "merged workers with the SHA you merged: merged [{ workerUuid, sha }], where sha is the delivery's verifiedSha " +
+      "(merge that SHA with git merge --no-ff <verifiedSha>, never the branch tip).",
     inputSchema: z.object({
       runUuid: z.string().describe("Swarm run UUID"),
       status: z.enum(["completed", "partially_failed", "failed"]),
@@ -126,15 +128,22 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
         attempt: z.number().int().min(1),
         sha: z.string().optional(),
       })),
-      mergedWorkerUuids: z.array(z.string()).optional(),
+      merged: z.array(z.object({
+        workerUuid: z.string(),
+        sha: z.string().describe("The full 40-hex SHA you merged; must equal the accepted delivery's verifiedSha"),
+      })).optional().describe("Writable: the workers whose verified commit you merged, each with that SHA"),
+      mergedWorkerUuids: z.array(z.string()).optional()
+        .describe("Deprecated, readonly runs only (a writable run must use merged). Rejected for writable runs."),
       conflicts: z.array(z.object({
         workerUuid: z.string(),
         files: z.array(z.string()).optional().describe("Conflicting file paths"),
         detail: z.string().optional().describe("What conflicted and what you did (e.g. merge aborted, branch kept)"),
-      })).optional().describe("Writable: workers whose branch could not be merged. Each is logged as a `conflict` run event; do not also list them in mergedWorkerUuids."),
+      })).optional().describe("Writable: workers whose branch could not be merged. Each is logged as a `conflict` run event; do not also list them in merged."),
     }),
-  }, async ({ runUuid, status, summary, mergedWorkerUuids, conflicts }) =>
-    call(() => swarm.finalizeRun(auth, runUuid, { status, summary, mergedWorkerUuids: mergedWorkerUuids ?? [], conflicts: conflicts ?? [] })));
+  }, async ({ runUuid, status, summary, merged, mergedWorkerUuids, conflicts }) =>
+    call(() => swarm.finalizeRun(auth, runUuid, {
+      status, summary, merged: merged ?? [], mergedWorkerUuids: mergedWorkerUuids ?? [], conflicts: conflicts ?? [],
+    })));
 
   // ===== Worker (chw_ credential only) =====
 

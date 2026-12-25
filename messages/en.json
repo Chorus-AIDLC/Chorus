@@ -1205,7 +1205,8 @@
       "report_created": "New report",
       "pending_digest": "Daily pending digest",
       "swarm_run_completed": "Swarm run finished",
-      "swarm_request_cancelled": "Swarm request cancelled"
+      "swarm_request_cancelled": "Swarm request cancelled",
+      "swarm_run_auto_finalized": "Swarm run finalized automatically"
     },
     "preferences": {
       "title": "Notification Preferences",
@@ -2746,7 +2747,8 @@
     },
     "section": {
       "title": "Swarm runs",
-      "usage": "{tokens} tokens known · {unreported, plural, =0 {all turns reported} one {# turn unreported} other {# turns unreported}}"
+      "usage": "{tokens} tokens known · {unreported, plural, =0 {all turns reported} one {# turn unreported} other {# turns unreported}}",
+      "usageCache": "incl. {tokens} cache"
     },
     "plan": {
       "title": "Use swarm",
@@ -2833,7 +2835,8 @@
       "workerTokens": "{tokens} tokens",
       "noBranch": "No branch yet",
       "failureReason": "Reason: {reason}",
-      "retainedWorktrees": "Retained worktrees (not removed automatically)"
+      "retainedWorktrees": "Retained worktrees (not removed automatically)",
+      "usageBreakdown": "Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}"
     },
     "worker": {
       "noAttempts": "Not dispatched yet.",
@@ -2934,7 +2937,10 @@
         "user_cancelled": "cancelled by a user",
         "agent_cancelled": "cancelled by the agent",
         "declined_by_agent": "the agent declined the request",
-        "request_expired": "the request was not launched within 24 hours"
+        "request_expired": "the request was not launched within 24 hours",
+        "plan_expired": "the plan was not confirmed within 7 days",
+        "queue_stalled": "the daemon received it but never started it",
+        "aggregation_timeout": "the main agent did not finalize within 24 hours"
       },
       "worktree": {
         "active": "active",

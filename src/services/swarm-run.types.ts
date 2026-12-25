@@ -215,6 +215,15 @@ export const DEFAULT_BUDGET_TIER: SwarmBudgetTier = "medium";
 /** A request that has not launched within this window is cancelled `request_expired`. */
 export const SWARM_REQUEST_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
+/** A plan still `pending_confirmation` after this window is cancelled `plan_expired`. */
+export const SWARM_PLAN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * An `aggregating` run whose main agent has not finalized within this window is finalized
+ * `partially_failed` by the system (a summary citing every accepted delivery; nothing merged).
+ */
+export const SWARM_AGGREGATION_TTL_MS = 24 * 60 * 60 * 1000;
+
 /** Minimum per-attempt USD budget a tier derives. */
 export const MIN_WORKER_BUDGET_USD = 0.05;
 
@@ -286,9 +295,24 @@ export const swarmSummaryItemSchema = z.object({
   sha: z.string().trim().optional(),
 });
 
+/** A full 40-hex commit SHA (what the daemon records as `delivery.verifiedSha`). */
+export const FULL_SHA_RE = /^[0-9a-f]{40}$/;
+
 export const finalizeSchema = z.object({
   status: z.enum(["completed", "partially_failed", "failed"]),
   summary: z.array(swarmSummaryItemSchema).max(100),
+  /**
+   * Writable: the workers whose commit was merged, each with the SHA that was actually
+   * merged. Every `sha` must equal the worker's accepted delivery `verifiedSha`.
+   */
+  merged: z.array(z.object({
+    workerUuid: z.string().min(1),
+    sha: z.string().trim().toLowerCase().regex(FULL_SHA_RE, "merged[].sha must be the full 40-hex verifiedSha"),
+  })).max(SWARM_LIMITS.maxWorkers).default([]),
+  /**
+   * @deprecated Readonly runs only. A writable run must use `merged` (worker + merged SHA);
+   * `mergedWorkerUuids` there is rejected `invalid_summary`.
+   */
   mergedWorkerUuids: z.array(z.string().min(1)).max(SWARM_LIMITS.maxWorkers).default([]),
   /** Writable: workers whose branch could not be merged; each becomes a `conflict` run event. */
   conflicts: z.array(z.object({
@@ -298,6 +322,7 @@ export const finalizeSchema = z.object({
   })).max(SWARM_LIMITS.maxWorkers).default([]),
 });
 export type SwarmFinalizeInput = z.input<typeof finalizeSchema>;
+export type SwarmFinalizeParsed = z.output<typeof finalizeSchema>;
 
 export const deliverySchema = z.object({
   outcome: z.enum(["succeeded", "failed"]),
@@ -332,6 +357,11 @@ export interface SwarmAttemptAuth {
 export interface SwarmUsageDTO {
   knownInputTokens: number;
   knownOutputTokens: number;
+  /** Prompt-cache reads (billed, usually at a discount). */
+  knownCacheReadTokens: number;
+  /** Prompt-cache writes. */
+  knownCacheCreationTokens: number;
+  /** input + output + cache read + cache creation. */
   knownTotalTokens: number;
   reportedTurns: number;
   unreportedTurns: number;

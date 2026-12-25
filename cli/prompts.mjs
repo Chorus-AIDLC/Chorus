@@ -496,10 +496,12 @@ function buildPromptBody(n) {
       return (
         `[Chorus] A swarm run you own on ${n.entityType} '${n.entityTitle}' finished ` +
         `(entityUuid: ${n.entityUuid}, projectUuid: ${n.projectUuid}): ${n.message}\n` +
-        `Read the results with chorus_swarm_get_deliveries (and chorus_swarm_get_run), merge writable ` +
-        `worker branches into your working branch with git merge --no-ff (stop and report any conflict), ` +
-        `then call chorus_swarm_finalize with a summary whose every item links its delivery + attempt ` +
-        `(+ sha), and continue the normal flow (report work, submit for verify).`
+        `Read the results with chorus_swarm_get_deliveries (and chorus_swarm_get_run), merge each writable ` +
+        `worker's verified commit into your working branch with git merge --no-ff <verifiedSha> (the delivery's ` +
+        `verifiedSha, never the branch tip; stop and report any conflict), then call chorus_swarm_finalize with a ` +
+        `summary whose every item links its delivery + attempt (+ sha) and merged: [{ workerUuid, sha }] naming ` +
+        `the SHAs you merged, and continue the normal flow (report work, submit for verify). Finalize within 24 ` +
+        `hours, or Chorus finalizes the run as partially_failed for you.`
       );
     case "swarm_requested":
       // simplify-swarm-goal-entry: a user asked for a swarm run on a target you own; the
@@ -509,7 +511,9 @@ function buildPromptBody(n) {
         `(entityUuid: ${n.entityUuid}, projectUuid: ${n.projectUuid}): ${n.message}\n` +
         `Read the ${n.entityType} first (chorus_get_${n.entityType} plus chorus_get_comments). Split the goal ` +
         `into parallel workers only when every shard has a clear input, a clear expected output and you can ` +
-        `aggregate the results. Choose mode readonly for research or review; for code choose writable with ` +
+        `aggregate the results. Size the worker count to the tier budget: its tokens and dollars are split evenly ` +
+        `across the workers, so on a small budget use fewer, fuller workers (often 2-3) rather than many thin ` +
+        `ones. Choose mode readonly for research or review; for code choose writable with ` +
         `baseSha set to your current HEAD (git rev-parse HEAD) and non-overlapping writeScopes. Then call ` +
         `chorus_swarm_launch with the runUuid and your plan (the budget comes from the requested tier; any ` +
         `budget you set is ignored) and end your turn: you are woken again with swarm_run_completed when the ` +

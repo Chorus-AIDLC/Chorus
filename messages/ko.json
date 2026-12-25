@@ -1205,7 +1205,8 @@
       "report_created": "새 리포트",
       "pending_digest": "일일 대기 항목 요약",
       "swarm_run_completed": "Swarm 실행 종료",
-      "swarm_request_cancelled": "스웜 요청이 취소됨"
+      "swarm_request_cancelled": "스웜 요청이 취소됨",
+      "swarm_run_auto_finalized": "스웜 실행이 자동으로 종료됨"
     },
     "preferences": {
       "title": "알림 설정",
@@ -2746,7 +2747,8 @@
     },
     "section": {
       "title": "Swarm 실행",
-      "usage": "알려진 토큰 {tokens}개 · {unreported, plural, =0 {모든 턴 보고됨} other {#개 턴 미보고}}"
+      "usage": "알려진 토큰 {tokens}개 · {unreported, plural, =0 {모든 턴 보고됨} other {#개 턴 미보고}}",
+      "usageCache": "캐시 {tokens} 포함"
     },
     "plan": {
       "title": "Swarm 사용",
@@ -2833,7 +2835,8 @@
       "workerTokens": "{tokens} 토큰",
       "noBranch": "아직 브랜치 없음",
       "failureReason": "사유: {reason}",
-      "retainedWorktrees": "보존된 워크트리(자동으로 삭제되지 않음)"
+      "retainedWorktrees": "보존된 워크트리(자동으로 삭제되지 않음)",
+      "usageBreakdown": "입력 {input} · 출력 {output} · 캐시 읽기 {cacheRead} · 캐시 쓰기 {cacheWrite}"
     },
     "worker": {
       "noAttempts": "아직 배정되지 않았습니다.",
@@ -2934,7 +2937,10 @@
         "user_cancelled": "사용자가 취소함",
         "agent_cancelled": "에이전트가 취소함",
         "declined_by_agent": "에이전트가 요청을 거절함",
-        "request_expired": "24시간 안에 시작되지 않음"
+        "request_expired": "24시간 안에 시작되지 않음",
+        "plan_expired": "계획이 7일 이내에 확인되지 않음",
+        "queue_stalled": "데몬이 받았지만 시작하지 않음",
+        "aggregation_timeout": "메인 에이전트가 24시간 이내에 마무리하지 않음"
       },
       "worktree": {
         "active": "사용 중",

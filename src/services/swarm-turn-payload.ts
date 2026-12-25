@@ -5,7 +5,9 @@
 //
 // The raw `chw_` token lives ONLY here, is delivered only to the owning connection
 // (pending-turns is origin/target scoped and returns `operationPayload` only with
-// `operationProtocol=1`), and is nulled by `ackAttempt`. Dependency-free on purpose:
+// `operationProtocol=1`), is nulled at ack and with every credential revocation
+// (swarm-credential `scrubAttemptTokens`), and is redacted from every turn view
+// (`redactSwarmTurnPayload`). Dependency-free on purpose:
 // daemon-session.service imports it on every turn write.
 
 import { z } from "zod";
@@ -63,4 +65,23 @@ export function scrubSwarmToken(raw: unknown): unknown {
   const parsed = swarmTurnPayloadSchema.safeParse(raw);
   if (!parsed.success) return raw;
   return { swarm: { ...parsed.data.swarm, token: null } };
+}
+
+/** True when the value is a swarm turn payload still carrying a (non-null) token. */
+export function hasSwarmToken(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const swarm = (raw as { swarm?: unknown }).swarm;
+  return !!swarm && typeof swarm === "object" && !Array.isArray(swarm) &&
+    (swarm as { token?: unknown }).token !== null && (swarm as { token?: unknown }).token !== undefined;
+}
+
+/**
+ * Any turn payload as it may be SHOWN (turn / session DTOs, transcripts, SSE): a swarm
+ * payload's `token` is nulled without schema validation, so even a malformed payload never
+ * leaks it. Only the daemon's own pending-turns read hands out the raw payload.
+ */
+export function redactSwarmTurnPayload<T>(raw: T): T {
+  if (!hasSwarmToken(raw)) return raw;
+  const payload = raw as unknown as { swarm: Record<string, unknown> };
+  return { ...payload, swarm: { ...payload.swarm, token: null } } as unknown as T;
 }

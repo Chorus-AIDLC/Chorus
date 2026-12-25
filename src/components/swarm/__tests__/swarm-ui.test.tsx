@@ -93,8 +93,8 @@ function runDetail(over: Record<string, unknown> = {}) {
       acceptedDeliveryUuid: null, attempts: [attempt()],
     }],
     deliveries: [],
-    usage: { knownInputTokens: 10, knownOutputTokens: 5, knownTotalTokens: 15, reportedTurns: 1, unreportedTurns: 2 },
-    workerUsage: { w1: { knownInputTokens: 10, knownOutputTokens: 5, knownTotalTokens: 15, reportedTurns: 1, unreportedTurns: 2 } },
+    usage: { knownInputTokens: 10, knownOutputTokens: 5, knownCacheReadTokens: 0, knownCacheCreationTokens: 0, knownTotalTokens: 15, reportedTurns: 1, unreportedTurns: 2 },
+    workerUsage: { w1: { knownInputTokens: 10, knownOutputTokens: 5, knownCacheReadTokens: 0, knownCacheCreationTokens: 0, knownTotalTokens: 15, reportedTurns: 1, unreportedTurns: 2 } },
     ...over,
   };
 }
@@ -103,7 +103,7 @@ function requestedRun(over: Record<string, unknown> = {}) {
   return runDetail({
     status: "requested", goal: "Audit the API", requestGoal: "Audit the API", budgetTier: "large", planVersion: 0,
     confirmedVersion: null, confirmedByUuid: null, confirmedAt: null, maxWorkers: 8, budgetTokens: null, workerBudgetTokens: null,
-    startedAt: null, workerCounts: {}, workers: [], usage: { knownInputTokens: 0, knownOutputTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0 },
+    startedAt: null, workerCounts: {}, workers: [], usage: { knownInputTokens: 0, knownOutputTokens: 0, knownCacheReadTokens: 0, knownCacheCreationTokens: 0, knownTotalTokens: 0, reportedTurns: 0, unreportedTurns: 0 },
     workerUsage: {}, ...over,
   });
 }
@@ -410,6 +410,14 @@ describe("plan helpers", () => {
 });
 
 describe("SwarmRunsSection", () => {
+  it("shows the prompt-cache share of the known total in the drawer row", async () => {
+    const usage = { knownInputTokens: 10, knownOutputTokens: 5, knownCacheReadTokens: 1200, knownCacheCreationTokens: 300, knownTotalTokens: 1515, reportedTurns: 1, unreportedTurns: 0 };
+    handler = (url) => (url.startsWith("/api/swarm-runs?ideaUuid=i1") ? ok([{ ...runDetail({ usage }), targetTitle: "Task T" }]) : undefined);
+    renderShell(<SwarmRunsSection ideaUuid="i1" />);
+    const row = await screen.findByTestId("swarm-run-row");
+    expect(within(row).getByTestId("swarm-run-usage").textContent).toBe("1,515 tokens known · all turns reported · incl. 1,500 cache");
+  });
+
   it("lists runs with target title, mode, state, worker counts and usage; a row opens the modal", async () => {
     handler = (url) => {
       if (url.startsWith("/api/swarm-runs?ideaUuid=i1")) {
@@ -427,6 +435,8 @@ describe("SwarmRunsSection", () => {
     expect(row.textContent).toContain(`2 ${en.swarm.workerStatus.succeeded}`);
     expect(within(row).getByTestId("swarm-run-usage").textContent).toBe("15 tokens known · 2 turns unreported");
     fireEvent.click(row);
+    // The modal breaks the known total down, cache tokens included.
+    expect((await screen.findByTestId("swarm-usage-breakdown")).textContent).toBe("Input 10 · Output 5 · Cache read 0 · Cache write 0");
     expect(await screen.findByTestId("swarm-run-modal")).toBeTruthy();
   });
 

@@ -31,8 +31,8 @@ import {
 } from "@/services/daemon-session.service";
 import { deliverTurnPing } from "@/services/daemon-instruction.service";
 import { resolveSwarmCapableConnection } from "@/services/notification-turn";
-import { alignExpiryToDeadline, issue, revokeForAttempt } from "@/services/swarm-credential.service";
-import { SWARM_WORKER_TRIGGER, scrubSwarmToken, type SwarmTurnPayload } from "@/services/swarm-turn-payload";
+import { alignExpiryToDeadline, issue, revokeForAttempt, scrubAttemptTokens } from "@/services/swarm-credential.service";
+import { SWARM_WORKER_TRIGGER, type SwarmTurnPayload } from "@/services/swarm-turn-payload";
 import {
   ACTIVE_ATTEMPT_STATUSES,
   SYSTEM_ACTOR,
@@ -47,6 +47,8 @@ import {
   lockRun,
   maybeComplete,
   deliverCompletion,
+  autoFinalizeStaleRuns,
+  expirePendingPlans,
   expireRequestedRuns,
   redriveCompletions,
   redriveRequestWakes,
@@ -623,7 +625,7 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
       });
     }
     await alignExpiryToDeadline(tx, { companyUuid: run.companyUuid, workerUuid: worker.uuid, attempt: attempt.attempt, deadlineAt });
-    await scrubTokenInTx(tx, attempt);
+    await scrubAttemptTokens(tx, { uuid: attempt.uuid, companyUuid: run.companyUuid });
     return { run, attempt: updated, worker, changed: true };
   });
   if (result.changed) emitRunChanged(result.run, "updated");
@@ -632,21 +634,6 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
     current: result.run.status === "running" && result.worker.currentAttempt === result.attempt.attempt &&
       !isTerminalWorker(result.worker.status) && isActive(result.attempt.status),
   };
-}
-
-/** Null the raw token in the attempt's swarm turn payload (after ack it is never needed again). */
-async function scrubTokenInTx(tx: Tx, attempt: AttemptRow): Promise<void> {
-  if (!attempt.daemonSessionUuid) return;
-  const turns = await tx.daemonSessionTurn.findMany({
-    where: { sessionUuid: attempt.daemonSessionUuid, trigger: SWARM_WORKER_TRIGGER },
-    select: { uuid: true, operationPayload: true },
-  });
-  for (const turn of turns) {
-    await tx.daemonSessionTurn.update({
-      where: { uuid: turn.uuid },
-      data: { operationPayload: scrubSwarmToken(turn.operationPayload) as object },
-    });
-  }
 }
 
 export interface ExitInput {
@@ -909,15 +896,28 @@ export interface SweepResult {
   expiredRequests: number;
   /** `swarm_requested` wakes re-driven for requests still lacking their turn. */
   requestWakes: number;
+  /** Plans cancelled `plan_expired` after 7 days in `pending_confirmation`. */
+  expiredPlans: number;
+  /** `aggregating` runs the system finalized `partially_failed` after 24 h. */
+  autoFinalized: number;
 }
+
+/** Rows one sweeper pass handles per tick. Each pass selects ONLY actionable rows. */
+export const SWEEP_BATCH_LIMIT = 500;
 
 type Verdict = { attemptStatus: "lost" | "timed_out"; reason: string; eventType: string };
 
-/** Design §3.2 rules 1–2. Reachability is used only for undelivered / queued attempts. */
+/**
+ * Design §3.2 rules 1–2. Reachability is used only for undelivered / queued attempts. A
+ * `received` attempt on a reachable connection is a queue position, but only for
+ * `dispatchWaitSec` (the run's patience for a daemon): past that without an ack the daemon's
+ * queue is wedged and the attempt is lost `queue_stalled` (and retried).
+ */
 export function classifyAttempt(
   attempt: Pick<AttemptRow, "status" | "createdAt" | "receivedAt" | "ackAt" | "lastHeartbeatAt" | "deadlineAt">,
   connection: { lastSeenAt: Date } | null,
   now: Date,
+  run?: { dispatchWaitSec: number },
 ): Verdict | null {
   const t = now.getTime();
   if (attempt.status === "dispatched" || attempt.status === "received") {
@@ -927,7 +927,9 @@ export function classifyAttempt(
     if (attempt.status === "dispatched" && !attempt.receivedAt && t - attempt.createdAt.getTime() > RECEIPT_GRACE_MS) {
       return { attemptStatus: "lost", reason: "not_received", eventType: "attempt_lost" };
     }
-    // A received attempt on a reachable connection is never timed out (queue position).
+    if (attempt.status === "received" && run && attempt.receivedAt && t - attempt.receivedAt.getTime() > run.dispatchWaitSec * 1000) {
+      return { attemptStatus: "lost", reason: "queue_stalled", eventType: "attempt_lost" };
+    }
     return null;
   }
   if (attempt.status === "running") {
@@ -942,31 +944,53 @@ export function classifyAttempt(
   return null;
 }
 
+/** A Date as a `timestamp(3)` SQL literal operand (Prisma stores UTC wall time without zone). */
+const sqlTime = (date: Date): string => date.toISOString();
+
+/**
+ * Attempts that `classifyAttempt` would end NOW, selected in SQL (oldest first, stable) so a
+ * backlog of healthy long-running or queued attempts never hides an actionable one.
+ */
+async function actionableAttempts(now: Date, limit: number): Promise<AttemptRow[]> {
+  const at = sqlTime(now);
+  const connectionCutoff = sqlTime(new Date(now.getTime() - CONNECTION_GRACE_MS));
+  const receiptCutoff = sqlTime(new Date(now.getTime() - RECEIPT_GRACE_MS));
+  const heartbeatCutoff = sqlTime(new Date(now.getTime() - HEARTBEAT_GRACE_MS));
+  const rows = await prisma.$queryRaw<Array<{ uuid: string }>>`
+    SELECT a."uuid" FROM "SwarmAttempt" a
+    JOIN "SwarmRun" r ON r."uuid" = a."runUuid" AND r."companyUuid" = a."companyUuid"
+    LEFT JOIN "DaemonConnection" c ON c."uuid" = a."connectionUuid"
+    WHERE r."status" = 'running' AND a."status" IN ('dispatched', 'received', 'running') AND (
+      (a."status" IN ('dispatched', 'received') AND (c."uuid" IS NULL OR c."lastSeenAt" < ${connectionCutoff}::timestamp))
+      OR (a."status" = 'dispatched' AND a."receivedAt" IS NULL AND a."createdAt" < ${receiptCutoff}::timestamp)
+      OR (a."status" = 'received' AND a."receivedAt" + make_interval(secs => r."dispatchWaitSec") < ${at}::timestamp)
+      OR (a."status" = 'running' AND a."deadlineAt" < ${at}::timestamp)
+      OR (a."status" = 'running' AND COALESCE(a."lastHeartbeatAt", a."ackAt") < ${heartbeatCutoff}::timestamp)
+    )
+    ORDER BY a."createdAt" ASC, a."uuid" ASC
+    LIMIT ${limit}`;
+  if (rows.length === 0) return [];
+  const attempts = await prisma.swarmAttempt.findMany({ where: { uuid: { in: rows.map((row) => row.uuid) } } });
+  return attempts.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.uuid.localeCompare(b.uuid));
+}
+
 async function sweepAttempts(now: Date, result: SweepResult): Promise<void> {
-  const attempts = await prisma.swarmAttempt.findMany({
-    where: { status: { in: [...ACTIVE_ATTEMPT_STATUSES] }, run: { status: "running" } },
-    orderBy: { createdAt: "asc" },
-    take: 500,
-  });
-  const connectionUuids = [...new Set(attempts.map((a) => a.connectionUuid).filter((uuid): uuid is string => !!uuid))];
-  const connections = new Map(
-    (await prisma.daemonConnection.findMany({ where: { uuid: { in: connectionUuids } }, select: { uuid: true, lastSeenAt: true } }))
-      .map((row) => [row.uuid, row]),
-  );
-  for (const snapshot of attempts) {
-    const verdict = classifyAttempt(snapshot, snapshot.connectionUuid ? connections.get(snapshot.connectionUuid) ?? null : null, now);
-    if (!verdict) continue;
+  for (const snapshot of await actionableAttempts(now, SWEEP_BATCH_LIMIT)) {
     try {
       const ended = await runTx(async (tx) => {
         const run = await lockRun(tx, snapshot.companyUuid, snapshot.runUuid);
         const attempt = await tx.swarmAttempt.findFirstOrThrow({ where: { uuid: snapshot.uuid, companyUuid: snapshot.companyUuid } });
-        // Re-check under the lock: an ack / heartbeat / delivery may have landed.
-        const fresh = classifyAttempt(attempt, snapshot.connectionUuid ? connections.get(snapshot.connectionUuid) ?? null : null, now);
-        if (!fresh || attempt.status !== snapshot.status) return { run, outcome: "noop" as const, completed: false };
-        return { run, ...await retryOrFailInTx(tx, run, attempt, { ...fresh, actor: SYSTEM_ACTOR }) };
+        // Re-check under the lock against FRESH rows: an ack / heartbeat / delivery may have
+        // landed, or the daemon reconnected (lastSeenAt) since the selection.
+        const connection = attempt.connectionUuid
+          ? await tx.daemonConnection.findFirst({ where: { uuid: attempt.connectionUuid }, select: { lastSeenAt: true } })
+          : null;
+        const fresh = classifyAttempt(attempt, connection, now, run);
+        if (!fresh || attempt.status !== snapshot.status) return { run, outcome: "noop" as const, completed: false, verdict: null };
+        return { run, verdict: fresh, ...await retryOrFailInTx(tx, run, attempt, { ...fresh, actor: SYSTEM_ACTOR }) };
       });
-      if (ended.outcome === "noop") continue;
-      if (verdict.attemptStatus === "lost") result.lost++;
+      if (ended.outcome === "noop" || !ended.verdict) continue;
+      if (ended.verdict.attemptStatus === "lost") result.lost++;
       else result.timedOut++;
       await afterAttemptEnded(ended.run, snapshot, ended);
     } catch (error) {
@@ -975,18 +999,17 @@ async function sweepAttempts(now: Date, result: SweepResult): Promise<void> {
   }
 }
 
+/** Waiting workers whose dispatch wait has ELAPSED, selected in SQL (longest wait first). */
 async function sweepDispatchWaits(now: Date, result: SweepResult): Promise<void> {
-  const workers = await prisma.swarmWorker.findMany({
-    where: {
-      status: { in: ["pending", "retrying"] },
-      dispatchWaitStartedAt: { not: null },
-      run: { status: "running" },
-    },
-    select: { uuid: true, companyUuid: true, dispatchWaitStartedAt: true, run: { select: { dispatchWaitSec: true } } },
-    take: 500,
-  });
+  const workers = await prisma.$queryRaw<Array<{ uuid: string; companyUuid: string }>>`
+    SELECT w."uuid", w."companyUuid" FROM "SwarmWorker" w
+    JOIN "SwarmRun" r ON r."uuid" = w."runUuid" AND r."companyUuid" = w."companyUuid"
+    WHERE w."status" IN ('pending', 'retrying') AND r."status" = 'running'
+      AND w."dispatchWaitStartedAt" IS NOT NULL
+      AND w."dispatchWaitStartedAt" + make_interval(secs => r."dispatchWaitSec") < ${sqlTime(now)}::timestamp
+    ORDER BY w."dispatchWaitStartedAt" ASC, w."uuid" ASC
+    LIMIT ${SWEEP_BATCH_LIMIT}`;
   for (const worker of workers) {
-    if (now.getTime() - worker.dispatchWaitStartedAt!.getTime() <= worker.run.dispatchWaitSec * 1000) continue;
     try {
       if ((await failWorker(worker.companyUuid, worker.uuid, "no_capable_daemon_timeout")).changed) result.waitTimeouts++;
     } catch (error) {
@@ -995,17 +1018,18 @@ async function sweepDispatchWaits(now: Date, result: SweepResult): Promise<void>
   }
 }
 
+/**
+ * Running runs with undispatched (`pending` / `retrying`) workers, least recently touched
+ * first: every dispatch attempt takes the run lock (bumping `updatedAt`), so runs that are
+ * still waiting for a daemon rotate to the back and never starve newer ones. The advisory
+ * budget stop runs inside `dispatchPending`; a run with nothing left to dispatch has nothing
+ * to stop.
+ */
 async function sweepDispatch(now: Date, result: SweepResult): Promise<void> {
   const runs = await prisma.swarmRun.findMany({
-    where: {
-      status: "running",
-      OR: [
-        { workers: { some: { status: { in: ["pending", "retrying"] } } } },
-        { budgetTokens: { not: null } },
-      ],
-    },
+    where: { status: "running", workers: { some: { status: { in: ["pending", "retrying"] } } } },
     select: { uuid: true, companyUuid: true },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ updatedAt: "asc" }, { uuid: "asc" }],
     take: 200,
   });
   for (const run of runs) {
@@ -1020,14 +1044,17 @@ async function sweepDispatch(now: Date, result: SweepResult): Promise<void> {
 /**
  * One sweeper tick (design §3.2): lost and timed-out attempts are ended, interrupted,
  * token-revoked and retried (or failed `attempts_exhausted`); workers past their
- * dispatch wait fail `no_capable_daemon_timeout`; the budget stop and dispatch run for
- * every live run; undelivered completions and request wakes are re-driven; goal requests
- * older than 24 h expire. No client needs to be open.
+ * dispatch wait fail `no_capable_daemon_timeout`; dispatch (and the budget stop) runs for
+ * every run with undispatched workers; undelivered completions and request wakes are
+ * re-driven; goal requests older than 24 h, plans unconfirmed for 7 days and runs left
+ * `aggregating` for 24 h are ended. Every pass selects only actionable rows. No client
+ * needs to be open.
  */
 export async function sweepSwarm(options: { now?: Date } = {}): Promise<SweepResult> {
   const now = options.now ?? new Date();
   const result: SweepResult = {
     lost: 0, timedOut: 0, waitTimeouts: 0, dispatched: 0, completions: 0, expiredRequests: 0, requestWakes: 0,
+    expiredPlans: 0, autoFinalized: 0,
   };
   await sweepAttempts(now, result);
   await sweepDispatchWaits(now, result);
@@ -1036,6 +1063,8 @@ export async function sweepSwarm(options: { now?: Date } = {}): Promise<SweepRes
   // A `requested` run has no workers or attempts: it is only expired, or its wake re-driven.
   result.expiredRequests = await expireRequestedRuns({ now });
   result.requestWakes = await redriveRequestWakes({ now, olderThanMs: COMPLETION_REDRIVE_AFTER_MS });
+  result.expiredPlans = await expirePendingPlans({ now });
+  result.autoFinalized = await autoFinalizeStaleRuns({ now });
   return result;
 }
 

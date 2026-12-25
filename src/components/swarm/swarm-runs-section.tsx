@@ -32,6 +32,10 @@ import { RUN_STATUS_KEYS, WORKER_STATUS_KEYS, budgetTierLabel, runStatusClass, w
 
 const TARGET_TYPES = ["task", "proposal", "idea"];
 
+/** Prompt-cache tokens included in the known total (shown apart in the drawer). */
+const cacheTokens = (usage: SwarmRunListItemDTO["usage"]): number =>
+  (usage.knownCacheReadTokens ?? 0) + (usage.knownCacheCreationTokens ?? 0);
+
 export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   const t = useTranslations("swarm");
   const modal = useSwarmModalOptional();
@@ -112,6 +116,7 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
                   ))}
                   <span className="ml-auto tabular-nums" data-testid="swarm-run-usage">
                     {t("section.usage", { tokens: run.usage.knownTotalTokens.toLocaleString(), unreported: run.usage.unreportedTurns })}
+                    {cacheTokens(run.usage) > 0 && ` · ${t("section.usageCache", { tokens: cacheTokens(run.usage).toLocaleString() })}`}
                   </span>
                 </span>
                 )}

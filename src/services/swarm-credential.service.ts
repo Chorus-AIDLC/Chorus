@@ -19,6 +19,8 @@ import logger from "@/lib/logger";
 import { isAgentOwnerEligible } from "@/lib/api-key";
 import { computeEffectivePermissions } from "@/lib/authz/permissions";
 import { SWARM_WORKER_READ_PERMISSIONS, type SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
+import { SWARM_WORKER_TRIGGER, hasSwarmToken, redactSwarmTurnPayload } from "@/services/swarm-turn-payload";
+import type { Prisma } from "@/generated/prisma/client";
 import type { AgentAuthContext } from "@/types/auth";
 
 const credentialLogger = logger.child({ module: "swarm-credential.service" });
@@ -120,7 +122,36 @@ export async function alignExpiryToDeadline(
   return count;
 }
 
-/** Revoke the credential(s) of one attempt (retry / timeout / lost). Idempotent. */
+/**
+ * Null the raw token in the swarm turn payload of every attempt matching `where` (the
+ * plaintext copy the daemon picks up). Called with every revocation, so a token never
+ * stays at rest once its attempt can no longer use it — whether the attempt was acked,
+ * superseded, lost, timed out, cancelled or its run expired. Idempotent.
+ */
+export async function scrubAttemptTokens(tx: Tx, where: Prisma.SwarmAttemptWhereInput): Promise<number> {
+  const attempts = await tx.swarmAttempt.findMany({
+    where: { ...where, daemonSessionUuid: { not: null } },
+    select: { daemonSessionUuid: true },
+  });
+  const sessionUuids = [...new Set(attempts.map((a) => a.daemonSessionUuid as string))];
+  if (sessionUuids.length === 0) return 0;
+  const turns = await tx.daemonSessionTurn.findMany({
+    where: { sessionUuid: { in: sessionUuids }, trigger: SWARM_WORKER_TRIGGER },
+    select: { uuid: true, operationPayload: true },
+  });
+  let scrubbed = 0;
+  for (const turn of turns) {
+    if (!hasSwarmToken(turn.operationPayload)) continue;
+    await tx.daemonSessionTurn.update({
+      where: { uuid: turn.uuid },
+      data: { operationPayload: redactSwarmTurnPayload(turn.operationPayload) as Prisma.InputJsonValue },
+    });
+    scrubbed++;
+  }
+  return scrubbed;
+}
+
+/** Revoke the credential(s) of one attempt (retry / timeout / lost) and scrub its token. Idempotent. */
 export async function revokeForAttempt(
   tx: Tx,
   scope: { companyUuid: string; workerUuid: string; attempt: number },
@@ -130,10 +161,11 @@ export async function revokeForAttempt(
     where: { companyUuid: scope.companyUuid, workerUuid: scope.workerUuid, attempt: scope.attempt, revokedAt: null },
     data: { revokedAt: now },
   });
+  await scrubAttemptTokens(tx, { companyUuid: scope.companyUuid, workerUuid: scope.workerUuid, attempt: scope.attempt });
   return count;
 }
 
-/** Revoke every live credential of a run, or of one of its workers. Idempotent. */
+/** Revoke every live credential of a run, or of one of its workers, and scrub their tokens. Idempotent. */
 export async function revokeForRun(
   tx: Tx,
   scope: { companyUuid: string; runUuid: string; workerUuid?: string },
@@ -147,6 +179,11 @@ export async function revokeForRun(
       revokedAt: null,
     },
     data: { revokedAt: now },
+  });
+  await scrubAttemptTokens(tx, {
+    companyUuid: scope.companyUuid,
+    runUuid: scope.runUuid,
+    ...(scope.workerUuid ? { workerUuid: scope.workerUuid } : {}),
   });
   return count;
 }

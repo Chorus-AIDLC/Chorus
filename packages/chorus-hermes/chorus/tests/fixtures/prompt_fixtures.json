@@ -563,6 +563,21 @@
     "actorName": "Felix",
     "action": "swarm_requested"
    }
+  },
+  {
+   "name": "swarm_requested_small_tier",
+   "notification": {
+    "uuid": "n-1",
+    "projectUuid": "p-1111",
+    "entityType": "task",
+    "entityUuid": "t-3333",
+    "entityTitle": "Swarm task",
+    "message": "Swarm request r-2, budget tier small ($1, 200000 tokens). Goal: audit the three MCP tool modules",
+    "actorType": "user",
+    "actorUuid": "u-9",
+    "actorName": "Felix",
+    "action": "swarm_requested"
+   }
   }
  ],
  "batch": [

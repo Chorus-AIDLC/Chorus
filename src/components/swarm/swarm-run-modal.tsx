@@ -446,6 +446,14 @@ function OverviewTab({ run, now, terminal, onCancelRun, onCancelWorker, onOpenWo
           })}
           {run.usage.unreportedTurns > 0 && ` · ${t("modal.unreportedNote", { count: run.usage.unreportedTurns })}`}
         </p>
+        <p className="text-[11px] text-muted-foreground tabular-nums" data-testid="swarm-usage-breakdown">
+          {t("modal.usageBreakdown", {
+            input: run.usage.knownInputTokens.toLocaleString(),
+            output: run.usage.knownOutputTokens.toLocaleString(),
+            cacheRead: run.usage.knownCacheReadTokens.toLocaleString(),
+            cacheWrite: run.usage.knownCacheCreationTokens.toLocaleString(),
+          })}
+        </p>
       </section>
 
       <section className="flex flex-col gap-2">
