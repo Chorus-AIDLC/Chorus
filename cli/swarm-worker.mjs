@@ -63,7 +63,16 @@ const MCP_TOOL_GLOB = "mcp__chorus__*";
  */
 export function swarmCapabilities(agentType, permissionMode = "chorus") {
   if (!SWARM_AGENT_TYPES.has(agentType)) return [];
-  return permissionMode === "yolo" ? [SWARM_WORKER_CAPABILITY] : [SWARM_WORKER_CAPABILITY, SWARM_READONLY_ONLY_CAPABILITY];
+  return isSwarmReadonlyOnlyMode(permissionMode) ? [SWARM_WORKER_CAPABILITY, SWARM_READONLY_ONLY_CAPABILITY] : [SWARM_WORKER_CAPABILITY];
+}
+
+/**
+ * The ONE predicate behind both `swarmReadonlyOnly` and the writable refusal: every mode
+ * but `yolo` (chorus, unset, unknown) runs readonly swarm attempts only.
+ * @param {string|null|undefined} permissionMode
+ */
+export function isSwarmReadonlyOnlyMode(permissionMode) {
+  return permissionMode !== "yolo";
 }
 
 export function isSwarmBackend(agentType) {
@@ -215,7 +224,7 @@ export class SwarmPrepareError extends Error {
  *   creds: { url: string, apiKey: string },
  *   cwd: string,                      the connection's working directory
  *   backend: "claude-code"|"codex",
- *   permissionMode?: "chorus"|"yolo",
+ *   permissionMode?: "chorus"|"yolo",  anything but yolo (also unset) refuses writable attempts
  *   resolveReadonlyLevel?: () => Promise<string>,  Claude self-check ladder (default harness_sandbox is NEVER assumed: tool_denylist)
  *   prepareWorktree?: (o: { payload: object, cwd: string, command: string|null }) => Promise<{ cwd: string, branch?: string|null,
  *     path?: string|null, baseSha?: string|null, startHead?: string|null, setPid?: Function, verifyDelivery?: Function, cleanup?: () => void }>,
@@ -241,7 +250,7 @@ export async function prepareSwarmAttempt(opts) {
   try {
     let cwd = opts.cwd;
     let worktree = null;
-    if (!readonly && opts.permissionMode === "chorus") {
+    if (!readonly && isSwarmReadonlyOnlyMode(opts.permissionMode)) {
       // A chorus-mode daemon advertises swarmReadonlyOnly; its workers cannot edit or commit.
       throw new SwarmPrepareError("writable_requires_yolo", "A chorus-mode daemon runs readonly swarm attempts only");
     }
@@ -594,7 +603,8 @@ export function createSwarmAttemptStore({ path = defaultSwarmAttemptsPath(), log
 // recorded worker pid carries `{ startTime, bootId }`, captured right after spawn:
 //   - Linux:   startTime = `/proc/<pid>/stat` field 22 (clock ticks since boot),
 //              bootId    = `/proc/sys/kernel/random/boot_id`;
-//   - macOS / other POSIX: startTime = `ps -o lstart= -p <pid>` (1 s resolution),
+//   - macOS / other POSIX: startTime = `ps -o lstart= -p <pid>` run with TZ=UTC + LC_ALL=C and
+//              parsed into epoch seconds (1 s resolution; never the raw, locale-dependent text),
 //              bootId    = `sysctl -n kern.boottime` (`sec.usec`);
 //   - Windows (best-effort): startTime = Win32_Process.CreationDate, bootId =
 //              Win32_OperatingSystem.LastBootUpTime, both via `powershell -NoProfile` (CIM).
@@ -622,18 +632,38 @@ export function readBootId({ platform = process.platform, exec = execFileSync, r
     }
     const out = String(exec("sysctl", ["-n", "kern.boottime"], { encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS })).trim();
     const m = /sec\s*=\s*(\d+)\s*,\s*usec\s*=\s*(\d+)/.exec(out);
-    return m ? `${m[1]}.${m[2]}` : out || null;
+    // Only the numeric `sec.usec` is used; the trailing date text is locale-dependent.
+    return m ? `${m[1]}.${m[2]}` : null;
   } catch {
     return null;
   }
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** `ps -o lstart=` under LC_ALL=C + TZ=UTC (`Wed Dec 25 09:00:01 2026`) → epoch seconds, or null. */
+export function parseCLstart(text) {
+  const m = /^(?:[A-Z][a-z]{2}\s+)?([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})$/.exec(String(text ?? "").trim());
+  if (!m) return null;
+  const month = MONTHS.indexOf(m[1]);
+  if (month < 0) return null;
+  const ms = Date.UTC(Number(m[6]), month, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]));
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+}
+
+/** Only these forms are comparable; anything else (legacy / garbled) can never prove "different". */
+const CANONICAL_START_TIME_RE = /^(linux:\d+|ps:\d+|win32:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z)$/;
+export function isCanonicalStartTime(v) {
+  return typeof v === "string" && CANONICAL_START_TIME_RE.test(v);
+}
+
 /**
- * The start time of `pid` as an opaque, platform-tagged string, or null. Never throws.
+ * The start time of `pid` as a canonical, platform-tagged string (`linux:<ticks>`,
+ * `ps:<epoch seconds UTC>`, `win32:<ISO-8601 UTC>`), or null. Never throws.
  * @param {number} pid
  * @param {{ platform?: string, exec?: typeof execFileSync, readFile?: (p: string) => string }} [o]
  */
-export function readProcessStartTime(pid, { platform = process.platform, exec = execFileSync, readFile = (p) => readFileSync(p, "utf8") } = {}) {
+export function readProcessStartTime(pid, { platform = process.platform, exec = execFileSync, readFile = (p) => readFileSync(p, "utf8"), env = process.env } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   try {
     if (platform === "linux") {
@@ -647,8 +677,13 @@ export function readProcessStartTime(pid, { platform = process.platform, exec = 
       const out = powershell(exec, `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CreationDate.ToUniversalTime().ToString('o') }`);
       return out ? `win32:${out}` : null;
     }
-    const out = String(exec("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS })).trim();
-    return out ? `ps:${out.replace(/\s+/g, " ")}` : null;
+    // `lstart` text depends on TZ / locale (and DST): pin both, then parse it into epoch
+    // seconds. Anything that does not parse is unreadable (null → "unknown", never "gone").
+    const out = String(exec("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS, env: { ...env, TZ: "UTC", LC_ALL: "C", LANG: "C" },
+    })).trim();
+    const epoch = parseCLstart(out);
+    return epoch === null ? null : `ps:${epoch}`;
   } catch {
     return null;
   }
@@ -674,9 +709,13 @@ export function readProcessIdentity(pid, o = {}) {
 export function compareProcessIdentity(recorded, live) {
   const r = recorded ?? {};
   const l = live ?? {};
+  // A start time is only comparable in its canonical form: a non-canonical (legacy, garbled,
+  // locale-dependent) value on either side is unknown — alive / busy, never "gone".
+  const rStart = isCanonicalStartTime(r.startTime) ? r.startTime : null;
+  const lStart = isCanonicalStartTime(l.startTime) ? l.startTime : null;
   if (r.bootId && l.bootId && r.bootId !== l.bootId) return "different";
-  if (r.startTime && l.startTime && r.startTime !== l.startTime) return "different";
-  if (r.bootId && l.bootId && r.startTime && l.startTime) return "same";
+  if (rStart && lStart && rStart !== lStart) return "different";
+  if (r.bootId && l.bootId && rStart && lStart) return "same";
   return "unknown";
 }
 

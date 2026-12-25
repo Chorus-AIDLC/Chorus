@@ -171,11 +171,20 @@ describe("Waker swarm branch — lifecycle", () => {
   });
 
   it("writable without a worktree provider is not started (worktree_unavailable)", async () => {
-    const h = harness({ payload: { mode: "writable" } });
+    const h = harness({ payload: { mode: "writable" }, swarm: { permissionMode: "yolo" } });
     await h.waker.wakeBatch([h.notification], h.key, {});
     expect(h.spawner.wake).not.toHaveBeenCalled();
     expect(h.advanceTurn).not.toHaveBeenCalled();
     expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "worktree_unavailable", pidGone: true });
+  });
+
+  it("a writable attempt on a chorus-mode (or mode-less) Waker is refused writable_requires_yolo, never spawned", async () => {
+    for (const permissionMode of ["chorus", undefined]) {
+      const h = harness({ payload: { mode: "writable" }, swarm: { permissionMode, prepareWorktree: vi.fn() } });
+      await h.waker.wakeBatch([h.notification], h.key, {});
+      expect(h.spawner.wake).not.toHaveBeenCalled();
+      expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "writable_requires_yolo", pidGone: true });
+    }
   });
 });
 

@@ -436,6 +436,9 @@ function verifyRetryable(result) {
  * Resolves `true` once the verify settled (accepted, or refused with a final 4xx), `false`
  * when it is still pending after every retry — the caller then keeps the attempt record so
  * the restart reconcile re-sends the exit (whose response names the pending `verify` again).
+ * By design that is the ONLY later retry (not the cleanup pass): the in-process retries
+ * already cover a transient blip, the next daemon start covers an outage, and meanwhile the
+ * delivery simply stays `pending` (finalize refuses to cite it), which is fail-closed.
  * Resolves `true` when there is nothing to verify. Never throws.
  * @param {{ startHead?: string|null, branch?: string|null }|null} [local]
  */

@@ -874,7 +874,7 @@ describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
       advanceTurn: vi.fn(async (r) => ({ ok: true, data: { turnUuid: r.turnUuid } })),
       killer: vi.fn(async (child) => { try { child.kill("SIGKILL"); } catch { /* gone */ } }),
       getConnectionUuid: () => "conn-1", isNewSessionFn: () => true,
-      swarm: { rest, store: store ?? { record: vi.fn(), remove: vi.fn() }, backend: "claude-code", command: process.execPath,
+      swarm: { rest, store: store ?? { record: vi.fn(), remove: vi.fn() }, backend: "claude-code", permissionMode: "yolo", command: process.execPath,
         heartbeatIntervalMs: 60_000, sleep: async () => {}, prepareWorktree: manager.prepareWorktree },
     });
     const notify = (i, attempt = 1, extra = {}) => {

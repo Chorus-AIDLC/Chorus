@@ -13,7 +13,7 @@ import {
   claudeReadonlyArgs, createBudgetProbe, createSwarmAttemptStore, createSwarmRestClient,
   createSwarmWorkerDispatcher, prepareSwarmAttempt, reconcileSwarmAttemptsOnStart, reportSwarmExit,
   readClaudeSettingsEnv, swarmCapabilities, SwarmPrepareError, SWARM_READONLY_ONLY_CAPABILITY,
-  compareProcessIdentity, identifyPid, readBootId, readProcessStartTime,
+  compareProcessIdentity, identifyPid, readBootId, readProcessStartTime, parseCLstart, isSwarmReadonlyOnlyMode,
 } from "../swarm-worker.mjs";
 import { classifySelfCheck, createClaudeReadonlyLadder, startSelfCheckMcpServer } from "../swarm-selfcheck.mjs";
 import { parseScopedAnchor } from "../session-anchor.mjs";
@@ -113,14 +113,19 @@ describe("prepareSwarmAttempt — credential isolation and ladders", () => {
   it("refuses without a chw_ token, on an unsupported backend, and for writable without a worktree provider", async () => {
     await expect(prepareSwarmAttempt({ payload: swarmPayload({ token: null }), creds: CREDS, cwd: "/r", backend: "claude-code" })).rejects.toMatchObject({ exitReason: "token_unavailable" });
     await expect(prepareSwarmAttempt({ payload: swarmPayload(), creds: CREDS, cwd: "/r", backend: "agy" })).rejects.toBeInstanceOf(SwarmPrepareError);
-    await expect(prepareSwarmAttempt({ payload: swarmPayload({ mode: "writable" }), creds: CREDS, cwd: "/r", backend: "claude-code" })).rejects.toMatchObject({ exitReason: "worktree_unavailable" });
+    await expect(prepareSwarmAttempt({ payload: swarmPayload({ mode: "writable" }), creds: CREDS, cwd: "/r", backend: "claude-code", permissionMode: "yolo" })).rejects.toMatchObject({ exitReason: "worktree_unavailable" });
   });
 
   it("a chorus-mode daemon refuses a writable attempt (writable_requires_yolo) before touching git; readonly still runs", async () => {
     const prepareWorktree = vi.fn();
+    // the same predicate as the capability: every mode but yolo (also unset / unknown)
+    for (const mode of ["chorus", undefined, "bogus"]) expect(isSwarmReadonlyOnlyMode(mode)).toBe(true);
+    expect(isSwarmReadonlyOnlyMode("yolo")).toBe(false);
     for (const backend of ["claude-code", "codex"]) {
-      await expect(prepareSwarmAttempt({ payload: swarmPayload({ mode: "writable" }), creds: CREDS, cwd: "/r", backend,
-        permissionMode: "chorus", prepareWorktree })).rejects.toMatchObject({ exitReason: "writable_requires_yolo" });
+      for (const permissionMode of ["chorus", undefined, "bogus"]) {
+        await expect(prepareSwarmAttempt({ payload: swarmPayload({ mode: "writable" }), creds: CREDS, cwd: "/r", backend,
+          permissionMode, prepareWorktree })).rejects.toMatchObject({ exitReason: "writable_requires_yolo" });
+      }
     }
     expect(prepareWorktree).not.toHaveBeenCalled();
     const readonly = await prepareSwarmAttempt({ payload: swarmPayload(), creds: CREDS, cwd: "/r", backend: "codex", permissionMode: "chorus" });
@@ -348,11 +353,11 @@ describe("restart reconciliation", () => {
     const dir = mkdtempSync(join(tmpdir(), "swarm-store-"));
     try {
       const store = createSwarmAttemptStore({ path: join(dir, "s.json") });
-      store.record({ attemptUuid: "a1", agentUuid: "agent-1", connectionUuid: "c", pid: 99, command: "claude", startTime: "s", bootId: "b" });
+      store.record({ attemptUuid: "a1", agentUuid: "agent-1", connectionUuid: "c", pid: 99, command: "claude", startTime: "linux:9", bootId: "b" });
       const killPid = vi.fn();
       await reconcileSwarmAttemptsOnStart({ store, agentUuid: "agent-1", rest: { exit: async () => ({ ok: false, status: null }) },
         isAlive: () => true, inspectPid: () => false, killPid, sleep: async () => {}, reportOptions: { attempts: 1 },
-        bootId: () => "b", readIdentity: () => ({ startTime: "s", bootId: "b" }) });
+        bootId: () => "b", readIdentity: () => ({ startTime: "linux:9", bootId: "b" }) });
       expect(killPid).not.toHaveBeenCalled();
       expect(store.list("agent-1")).toHaveLength(1);
     } finally {
@@ -443,11 +448,11 @@ describe("restart reconciliation: process identity (start time + boot id)", () =
   });
 
   it("compareProcessIdentity: same / different / unknown", () => {
-    expect(compareProcessIdentity({ startTime: "a", bootId: "b" }, { startTime: "a", bootId: "b" })).toBe("same");
-    expect(compareProcessIdentity({ startTime: "a", bootId: "b" }, { startTime: "x", bootId: "b" })).toBe("different");
-    expect(compareProcessIdentity({ startTime: "a", bootId: "b" }, { startTime: null, bootId: "c" })).toBe("different");
-    expect(compareProcessIdentity({ startTime: "a", bootId: "b" }, { startTime: null, bootId: "b" })).toBe("unknown");
-    expect(compareProcessIdentity({}, { startTime: "a", bootId: "b" })).toBe("unknown");
+    expect(compareProcessIdentity({ startTime: "linux:1", bootId: "b" }, { startTime: "linux:1", bootId: "b" })).toBe("same");
+    expect(compareProcessIdentity({ startTime: "linux:1", bootId: "b" }, { startTime: "linux:2", bootId: "b" })).toBe("different");
+    expect(compareProcessIdentity({ startTime: "linux:1", bootId: "b" }, { startTime: null, bootId: "c" })).toBe("different");
+    expect(compareProcessIdentity({ startTime: "linux:1", bootId: "b" }, { startTime: null, bootId: "b" })).toBe("unknown");
+    expect(compareProcessIdentity({}, { startTime: "linux:1", bootId: "b" })).toBe("unknown");
     expect(compareProcessIdentity(null, null)).toBe("unknown");
   });
 
@@ -475,7 +480,7 @@ describe("restart reconciliation: process identity (start time + boot id)", () =
       if (cmd === "sysctl") return "{ sec = 1766650000, usec = 123456 } Wed Dec 25 08:00:00 2026\n";
       throw new Error(cmd);
     };
-    expect(readProcessStartTime(1234, { platform: "darwin", exec: macExec })).toBe("ps:Wed Dec 25 09:00:01 2026");
+    expect(readProcessStartTime(1234, { platform: "darwin", exec: macExec })).toBe(`ps:${Date.UTC(2026, 11, 25, 9, 0, 1) / 1000}`);
     expect(readBootId({ platform: "darwin", exec: macExec })).toBe("1766650000.123456");
 
     const winCalls = [];
@@ -493,6 +498,45 @@ describe("restart reconciliation: process identity (start time + boot id)", () =
     expect(readBootId({ platform: "win32", exec: broken })).toBeNull();
     expect(readProcessStartTime(1234, { platform: "win32", exec: () => "" })).toBeNull();
     expect(readProcessStartTime(-1)).toBeNull();
+  });
+
+  it("macOS ps: the same process has the same identity under any inherited TZ / locale (ps runs pinned to UTC + C)", () => {
+    // A fake `ps` that renders one fixed instant the way the real one does: in opts.env's TZ
+    // and locale. Without the pin, these environments would print three different strings.
+    const instant = new Date(Date.UTC(2026, 2, 29, 1, 30, 5)); // a DST-switch night in Europe
+    const seen = [];
+    const ps = (cmd, args, opts) => {
+      seen.push(opts.env);
+      const locale = (opts.env.LC_ALL || opts.env.LANG || "en_US").startsWith("de") ? "de-DE" : "en-US";
+      const parts = Object.fromEntries(new Intl.DateTimeFormat(locale, {
+        timeZone: opts.env.TZ || "America/Los_Angeles", weekday: "short", month: "short", day: "numeric",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", year: "numeric", hourCycle: "h23",
+      }).formatToParts(instant).map((p) => [p.type, p.value]));
+      return `${parts.weekday} ${parts.month} ${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.year}\n`;
+    };
+    const ids = [
+      { TZ: "America/New_York", LANG: "en_US.UTF-8" },
+      { TZ: "Europe/Berlin", LC_ALL: "de_DE.UTF-8" },
+      { TZ: "Asia/Tokyo", LANG: "ja_JP.UTF-8" },
+      {},
+    ].map((env) => readProcessStartTime(4321, { platform: "darwin", exec: ps, env }));
+    expect(new Set(ids)).toEqual(new Set([`ps:${instant.getTime() / 1000}`]));
+    for (const env of seen) expect(env).toMatchObject({ TZ: "UTC", LC_ALL: "C", LANG: "C" });
+    // the same fake, unpinned, really does differ (the test is not vacuous)
+    expect(ps("ps", [], { env: { TZ: "Asia/Tokyo" } })).not.toBe(ps("ps", [], { env: { TZ: "America/New_York" } }));
+  });
+
+  it("an unparseable start time is unreadable, and a non-canonical one is never 'different' (never gone)", () => {
+    expect(readProcessStartTime(1, { platform: "darwin", exec: () => "Mi 25 Dez 09:00:01 2026\n" })).toBeNull();
+    expect(readProcessStartTime(1, { platform: "darwin", exec: () => "\n" })).toBeNull();
+    expect(parseCLstart("Thu Dec 25 09:00:01 2026")).toBe(Date.UTC(2026, 11, 25, 9, 0, 1) / 1000);
+    expect(parseCLstart("Dec 25 09:00:01 2026")).toBe(Date.UTC(2026, 11, 25, 9, 0, 1) / 1000);
+    expect(parseCLstart("garbage")).toBeNull();
+    // a legacy raw-text record vs a live canonical value: unknown, not different
+    expect(compareProcessIdentity({ startTime: "ps:Wed Dec 25 09:00:01 2026", bootId: "b" }, { startTime: "ps:1766653201", bootId: "b" })).toBe("unknown");
+    expect(compareProcessIdentity({ startTime: "ps:1766653201", bootId: "b" }, { startTime: "garbled", bootId: "b" })).toBe("unknown");
+    expect(compareProcessIdentity({ startTime: "ps:1766653201", bootId: "b" }, { startTime: "ps:1766653202", bootId: "b" })).toBe("different");
+    expect(readBootId({ platform: "darwin", exec: () => "unexpected output" })).toBeNull();
   });
 
   it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("reads this process's own identity on the host", () => {
