@@ -82,9 +82,9 @@ ENV PATH="/opt/prisma/node_modules/.bin:$PATH"
 RUN PRISMA_MIGRATION_VERSION="$(cat /tmp/prisma-migration-version)" \
  && test -n "$PRISMA_MIGRATION_VERSION" \
  && mkdir -p /opt/prisma && cd /opt/prisma \
- && printf '%s\n' '{"private":true,"overrides":{"mysql2":"3.24.5","deepmerge-ts":"8.0.2"}}' > package.json \
+ && printf '%s\n' '{"private":true,"overrides":{"mysql2":"3.27.0","deepmerge-ts":"8.0.2"}}' > package.json \
  && npm install --omit=dev --no-audit --no-fund --no-package-lock "prisma@$PRISMA_MIGRATION_VERSION" \
- && for spec in mysql2@3.24.5 deepmerge-ts@8.0.2; do \
+ && for spec in mysql2@3.27.0 deepmerge-ts@8.0.2; do \
       name="${spec%@*}"; want="${spec##*@}"; \
       manifests="$(find /opt/prisma/node_modules -type f -path "*/node_modules/$name/package.json")"; \
       test -n "$manifests" || { echo "missing $name in Prisma CLI tree" >&2; exit 1; }; \

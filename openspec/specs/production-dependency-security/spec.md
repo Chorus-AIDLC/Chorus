@@ -47,7 +47,7 @@ The production image SHALL install its Prisma migration CLI so that the CLI's tr
 #### Scenario: Pinned vulnerable CLI dependencies are overridden
 
 - **WHEN** the production image is built with a Prisma CLI that pins `mysql2` 3.15.3 and `deepmerge-ts` 7.1.5
-- **THEN** the installed CLI tree contains only `mysql2` 3.24.5 and `deepmerge-ts` 8.0.2, including any nested copies
+- **THEN** the installed CLI tree contains only `mysql2` 3.27.0 and `deepmerge-ts` 8.0.2, including any nested copies
 - **AND** the build fails if either resolved version differs from the override
 
 #### Scenario: Migrations still run with the overridden CLI
