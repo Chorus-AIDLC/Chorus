@@ -2772,7 +2772,7 @@
     "section": {
       "title": "Swarm",
       "done": "{done}/{total}",
-      "tokens": "{tokens} tokens",
+      "tokens": "{tokens} 个 Token",
       "more": "Swarm 操作",
       "showAll": "显示全部（{count}）",
       "showFewer": "收起"
@@ -2848,9 +2848,9 @@
       "workerCount": "{count} 个工作者",
       "expects": "交回：{output}",
       "scope": "可修改：{scope}",
-      "estimateBoth": "最多 {usd} · {tokens} tokens",
+      "estimateBoth": "最多 {usd} · {tokens} 个 Token",
       "estimateUsd": "最多 {usd}",
-      "estimateTokens": "最多 {tokens} tokens",
+      "estimateTokens": "最多 {tokens} 个 Token",
       "estimateUnbounded": "没有预算上限——只适用时间和尝试次数限制",
       "usdEnforced": "强制执行",
       "usdEstimate": "估算",
@@ -2872,7 +2872,7 @@
       "progress": "已完成 {done}/{total}",
       "waitingFor": "已等待 {duration}",
       "budgetPct": "已用预算 {pct}%",
-      "tokens": "{tokens} tokens",
+      "tokens": "{tokens} 个 Token",
       "openTarget": "打开目标"
     },
     "callout": {
@@ -2935,12 +2935,12 @@
     },
     "details": {
       "title": "详情",
-      "tokens": "Tokens",
-      "budgetCounted": "计入预算的 tokens：{tokens}",
+      "tokens": "Token 用量",
+      "budgetCounted": "计入预算的 Token：{tokens}",
       "usageBreakdown": "输入 {input} · 输出 {output} · 缓存读取 {cacheRead} · 缓存写入 {cacheWrite}",
       "unreportedNote": "{count} 个轮次尚无用量报告",
       "noUsage": "尚无用量报告。",
-      "caps": "每次尝试上限：{tokens} tokens · {usd}",
+      "caps": "每次尝试上限：{tokens} 个 Token · {usd}",
       "git": "分支与提交",
       "branch": "分支",
       "commit": "提交",

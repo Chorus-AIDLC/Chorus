@@ -16,24 +16,23 @@ import { useAgentPresenceOptional } from "@/contexts/agent-presence-context";
 import { fetchIdeaSwarmRuns, fetchSwarmRun } from "./swarm-client";
 import { useSwarmModalOptional } from "./swarm-modal-context";
 
-const MAX_RUNS_SCANNED = 10;
-const cache = new Map<string, { runUuid: string; goal: string } | null>();
+/** At most this many of the Idea's newest runs are read, all in parallel (one round trip). */
+const MAX_RUNS_SCANNED = 8;
+const cache = new Map<string, { runUuid: string; goal: string }>();
 
 export async function resolveWorkerRun(ideaUuid: string, workerUuid: string): Promise<{ runUuid: string; goal: string } | null> {
-  if (cache.has(workerUuid)) return cache.get(workerUuid) ?? null;
+  const cached = cache.get(workerUuid);
+  if (cached) return cached;
   const list = await fetchIdeaSwarmRuns(ideaUuid);
   if (!list.ok || !Array.isArray(list.data)) return null;
+  // A requested run has no workers yet; the list item carries no worker uuids, so the
+  // candidates' details are read together rather than one after another.
   const candidates = list.data.filter((r) => r.status !== "requested").slice(0, MAX_RUNS_SCANNED);
-  for (const candidate of candidates) {
-    const detail = await fetchSwarmRun(candidate.uuid);
-    if (detail.ok && detail.data.workers.some((w) => w.uuid === workerUuid)) {
-      const found = { runUuid: detail.data.uuid, goal: detail.data.requestGoal ?? detail.data.goal };
-      cache.set(workerUuid, found);
-      return found;
-    }
-  }
-  cache.set(workerUuid, null);
-  return null;
+  const details = await Promise.all(candidates.map((candidate) => fetchSwarmRun(candidate.uuid)));
+  const match = details.find((d) => d.ok && d.data.workers.some((w) => w.uuid === workerUuid));
+  const found = match && match.ok ? { runUuid: match.data.uuid, goal: match.data.requestGoal ?? match.data.goal } : null;
+  if (found) cache.set(workerUuid, found);
+  return found;
 }
 
 export function SwarmSessionBackLink({ sessionId, directIdeaUuid }: { sessionId: string; directIdeaUuid: string | null }) {

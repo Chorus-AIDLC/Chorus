@@ -27,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { authFetch } from "@/lib/auth-client";
 import { useNotification } from "@/contexts/notification-context";
 import { useSwarmModalOptional } from "@/components/swarm/swarm-modal-context";
+import { fetchSwarmRun } from "@/components/swarm/swarm-client";
 
 // ===== Types =====
 
@@ -161,14 +162,20 @@ function getEntityPath(notification: Notification): string {
   }
 }
 
-// Swarm notifications name their run in the message ("Swarm run <uuid> …"): the entity is
-// the run's TARGET, which can carry several runs. Their click opens that run's view.
+// Swarm notifications carry their run's uuid in the message (the entity is the run's
+// TARGET, which can carry several runs). The uuid is found without relying on the
+// wording: the first uuid after the literal token "Swarm run", else any uuid in the
+// message. The click validates it by reading the run before opening the run view.
 const SWARM_RUN_ACTIONS = new Set(["swarm_run_completed", "swarm_run_auto_finalized", "swarm_request_cancelled"]);
-const SWARM_RUN_UUID_RE = /\bSwarm (?:run|request) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const AFTER_SWARM_RUN_RE = new RegExp(`Swarm run\\b[\\s\\S]*?(${UUID})`, "i");
+const ANY_UUID_RE = new RegExp(`(${UUID})`, "i");
 
 export function swarmRunUuidOf(notification: Pick<Notification, "action" | "message">): string | null {
   if (!SWARM_RUN_ACTIONS.has(notification.action)) return null;
-  return SWARM_RUN_UUID_RE.exec(notification.message ?? "")?.[1]?.toLowerCase() ?? null;
+  const message = notification.message ?? "";
+  const match = AFTER_SWARM_RUN_RE.exec(message) ?? ANY_UUID_RE.exec(message);
+  return match?.[1]?.toLowerCase() ?? null;
 }
 
 // Internal notification actions that should not be displayed in the popup
@@ -263,7 +270,12 @@ export function NotificationPopup({ onClose }: NotificationPopupProps) {
     onClose();
     router.push(getEntityPath(notification));
     const swarmRunUuid = swarmRunUuidOf(notification);
-    if (swarmRunUuid && swarmModal) swarmModal.openSwarmRun(swarmRunUuid);
+    // Open the run view only for a uuid that really is a readable run.
+    if (swarmRunUuid && swarmModal) {
+      void fetchSwarmRun(swarmRunUuid).then((run) => {
+        if (run.ok) swarmModal.openSwarmRun(swarmRunUuid);
+      });
+    }
   };
 
   const loadMore = async (unreadOnly: boolean) => {

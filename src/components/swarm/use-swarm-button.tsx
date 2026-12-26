@@ -20,8 +20,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { authFetch } from "@/lib/auth-client";
 import { useRealtimeEntityTypeEvent } from "@/contexts/realtime-context";
-import type { SwarmRunListItemDTO, SwarmTargetType } from "@/services/swarm-run.types";
-import { fetchIdeaSwarmRuns, fetchSwarmEligibility, type SwarmEligibility } from "./swarm-client";
+import type { SwarmRunDetailDTO, SwarmRunListItemDTO, SwarmTargetType } from "@/services/swarm-run.types";
+import { fetchIdeaSwarmRuns, fetchSwarmEligibility, fetchSwarmRun, type SwarmEligibility } from "./swarm-client";
+import { useLiveRefresh } from "./use-swarm-refresh";
+import { useAgentPresenceOptional } from "@/contexts/agent-presence-context";
 import { useSwarmModalOptional } from "./swarm-modal-context";
 import { HEALTH_DOT, deriveSwarmHealth, isTerminalRunStatus, type SwarmHealthState } from "./swarm-health";
 
@@ -69,12 +71,19 @@ export function useSwarmAction(
 ): SwarmAction {
   const t = useTranslations("swarm");
   const modal = useSwarmModalOptional();
+  const presence = useAgentPresenceOptional();
   const [eligibility, setEligibility] = useState<SwarmEligibility | null>(null);
   const [failed, setFailed] = useState(false);
   // Which target the state above belongs to: a new target is "checking" until ITS answer
   // arrives (never the previous target's eligibility, which could open the wrong dialog).
   const [checkedFor, setCheckedFor] = useState<string | null>(null);
-  const [active, setActive] = useState<{ key: string; run: SwarmRunListItemDTO | null } | null>(null);
+  const [active, setActive] = useState<{
+    key: string;
+    run: SwarmRunListItemDTO | null;
+    // The run's full detail (one request) so the button derives the same health as the run view.
+    detail: SwarmRunDetailDTO | null;
+    fetchedAt: number;
+  } | null>(null);
   const [runsTick, setRunsTick] = useState(0);
   const enabled = !!modal && !!targetUuid;
   const targetKey = targetUuid ? `${targetType}:${targetUuid}` : null;
@@ -101,9 +110,12 @@ export function useSwarmAction(
   useEffect(() => {
     if (!enabled || !targetUuid) return;
     let cancelled = false;
-    void findActiveRun(targetType, targetUuid).then((run) => {
-      if (!cancelled) setActive({ key: `${targetType}:${targetUuid}`, run });
-    });
+    void (async () => {
+      const run = await findActiveRun(targetType, targetUuid);
+      const detail = run ? await fetchSwarmRun(run.uuid) : null;
+      if (cancelled) return;
+      setActive({ key: `${targetType}:${targetUuid}`, run, detail: detail?.ok ? detail.data : null, fetchedAt: Date.now() });
+    })();
     return () => {
       cancelled = true;
     };
@@ -111,6 +123,8 @@ export function useSwarmAction(
 
   const bump = useCallback(() => setRunsTick((n) => n + 1), []);
   useRealtimeEntityTypeEvent("swarm_run", bump);
+  // Heartbeats emit no SSE: while the target has an unfinished run, re-read it on a cadence.
+  useLiveRefresh(!!active?.run, bump);
 
   const current = checkedFor === targetKey;
   let disabledReason: string | undefined;
@@ -124,10 +138,11 @@ export function useSwarmAction(
   };
 
   const activeRun = active && active.key === targetKey ? active.run : null;
-  if (activeRun) {
-    const health = deriveSwarmHealth(activeRun).state;
-    const total = Object.values(activeRun.workerCounts ?? {}).reduce((n, c) => n + c, 0);
-    const done = activeRun.workerCounts?.succeeded ?? 0;
+  if (activeRun && active) {
+    const health = deriveSwarmHealth(active.detail ?? activeRun, presence?.connections ?? null, active.fetchedAt).state;
+    const counts = active.detail?.workerCounts ?? activeRun.workerCounts ?? {};
+    const total = Object.values(counts).reduce((n, c) => n + c, 0);
+    const done = counts.succeeded ?? 0;
     return {
       available: enabled,
       label: total > 0

@@ -39,10 +39,12 @@ import {
   WORKER_STATES,
   deriveSwarmHealth,
   deriveWorkerState,
+  isTerminalRunStatus,
   workerStateCounts,
   type WorkerState,
 } from "./swarm-health";
 import { budgetTierLabel } from "./swarm-status";
+import { useLiveRefresh } from "./use-swarm-refresh";
 
 export const DRAWER_ROW_LIMIT = 3;
 /** Bar order: finished work first, then live, then waiting, then what did not finish. */
@@ -61,7 +63,9 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   const modal = useSwarmModalOptional();
   const presence = useAgentPresenceOptional();
   const [runs, setRuns] = useState<SwarmRunListItemDTO[]>([]);
-  const [details, setDetails] = useState<Record<string, SwarmRunDetailDTO>>({});
+  // Running rows' details, each with the time it was fetched (liveness is judged then).
+  const [details, setDetails] = useState<Record<string, { detail: SwarmRunDetailDTO; fetchedAt: number }>>({});
+  const [loads, setLoads] = useState(0);
   const [showAll, setShowAll] = useState(false);
   const [cancelRun, setCancelRun] = useState<SwarmRunListItemDTO | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -72,6 +76,7 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   const load = useCallback(async () => {
     const result = await fetchIdeaSwarmRuns(ideaUuid);
     setNow(Date.now());
+    setLoads((n) => n + 1);
     if (result.ok && Array.isArray(result.data)) setRuns(result.data);
   }, [ideaUuid]);
 
@@ -86,19 +91,22 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
     return () => clearInterval(id);
   }, []);
 
+  // Heartbeats emit no SSE: re-read while any run is unfinished (cadence + focus / visibility).
+  useLiveRefresh(runs.some((r) => !isTerminalRunStatus(r.status)), () => void load());
+
   const visible = showAll ? runs : runs.slice(0, DRAWER_ROW_LIMIT);
   // Only a running run can need attention from its workers: load those details.
-  const runningKey = visible.filter((r) => r.status === "running").map((r) => `${r.uuid}:${r.updatedAt}`).join(",");
+  const runningKey = visible.filter((r) => r.status === "running").map((r) => r.uuid).join(",");
   useEffect(() => {
     if (!runningKey) return;
     let cancelled = false;
-    const uuids = runningKey.split(",").map((k) => k.split(":")[0]);
-    void Promise.all(uuids.map((uuid) => fetchSwarmRun(uuid))).then((results) => {
+    void Promise.all(runningKey.split(",").map((uuid) => fetchSwarmRun(uuid))).then((results) => {
       if (cancelled) return;
+      const fetchedAt = Date.now();
       setDetails((current) => {
         const next = { ...current };
         results.forEach((r) => {
-          if (r.ok) next[r.data.uuid] = r.data;
+          if (r.ok) next[r.data.uuid] = { detail: r.data, fetchedAt };
         });
         return next;
       });
@@ -106,7 +114,8 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
     return () => {
       cancelled = true;
     };
-  }, [runningKey]);
+    // `loads`: every list re-read (event, cadence, focus) re-reads the running details too.
+  }, [runningKey, loads]);
 
   const doCancel = async () => {
     if (!cancelRun || cancelInFlight.current) return;
@@ -140,9 +149,9 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
       </div>
       <div className="flex flex-col divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
         {visible.map((run) => {
-          const detail = details[run.uuid];
-          const health = deriveSwarmHealth(detail && run.status === "running" ? detail : run, connections, now);
-          const counts = stateCounts(run, run.status === "running" ? detail : undefined, connections, now);
+          const loaded = run.status === "running" ? details[run.uuid] : undefined;
+          const health = deriveSwarmHealth(loaded ? loaded.detail : run, connections, loaded?.fetchedAt ?? now);
+          const counts = stateCounts(run, loaded?.detail, connections, loaded?.fetchedAt ?? now);
           const total = WORKER_STATES.reduce((n, s) => n + counts[s], 0);
           const requested = run.status === "requested";
           const cancellable = requested || run.status === "running" || run.status === "pending_confirmation";

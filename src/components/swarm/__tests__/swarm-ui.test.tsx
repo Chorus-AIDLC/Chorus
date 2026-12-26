@@ -269,7 +269,7 @@ describe("UseSwarmButton", () => {
       if (url.includes("/eligibility")) return ok(eligibility());
       if (url === "/api/entities/task/t1/root-idea") return ok({ rootIdeaUuid: "i0", directIdeaUuid: "i1" });
       if (url === "/api/swarm-runs?ideaUuid=i1") return ok([active, { ...active, uuid: "r-other", targetUuid: "t9" }]);
-      if (url === "/api/swarm-runs/r1") return ok(runDetail());
+      if (url === "/api/swarm-runs/r1") return ok(runDetail({ workerCounts: { running: 1, succeeded: 1 } }));
       if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [], lastSeq: 0 });
       return undefined;
     };
@@ -281,6 +281,21 @@ describe("UseSwarmButton", () => {
     expect(await screen.findByTestId("swarm-run-modal")).toBeTruthy();
     expect(screen.queryByTestId("swarm-plan-dialog")).toBeNull();
     expect(posts()).toHaveLength(0);
+  });
+
+  it("the entry button reads the active run's detail, so a stalled worker shows Needs attention there too", async () => {
+    presence.connections = [{ uuid: "c1", effectiveStatus: "online", lastSeenAt: NOW }];
+    const stalled = runDetail({ workerCounts: { running: 1 }, workers: [worker({ attempts: [attempt({ lastHeartbeatAt: ago(5 * 60_000) })] })] });
+    handler = (url) => {
+      if (url.includes("/eligibility")) return ok(eligibility());
+      if (url === "/api/entities/task/t1/root-idea") return ok({ rootIdeaUuid: "i1", directIdeaUuid: "i1" });
+      if (url === "/api/swarm-runs?ideaUuid=i1") return ok([{ ...stalled, targetTitle: "Task T" }]);
+      if (url === "/api/swarm-runs/r1") return ok(stalled);
+      return undefined;
+    };
+    renderShell(<UseSwarmButton targetType="task" targetUuid="t1" title="Task T" />);
+    await waitFor(() => expect(screen.getByTestId("use-swarm-button").getAttribute("data-health")).toBe("attention"));
+    expect(screen.getByTestId("use-swarm-button").textContent).toBe(`Swarm · ${en.swarm.health.attention} 0/1`);
   });
 
   it("'Start another' from the overflow opens the start dialog", async () => {
@@ -553,6 +568,35 @@ describe("SwarmRunsSection", () => {
     expect(screen.getByTestId("swarm-run-health").textContent).toBe(en.swarm.health.attention);
   });
 
+  it("the drawer re-reads running runs on a cadence and does not stale a healthy worker", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      presence.connections = [{ uuid: "c1", effectiveStatus: "online", lastSeenAt: NOW }];
+      const fresh = runDetail({ workers: [worker({ attempts: [attempt({ lastHeartbeatAt: new Date().toISOString() })] })] });
+      handler = (url) => {
+        if (url.startsWith("/api/swarm-runs?ideaUuid=i1")) return ok([listItem()]);
+        if (url === "/api/swarm-runs/r1") return ok(fresh);
+        return undefined;
+      };
+      renderShell(<SwarmRunsSection ideaUuid="i1" />);
+      await waitFor(() => expect(screen.getByTestId("swarm-run-row").getAttribute("data-health")).toBe("running"));
+      const lists = () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith("/api/swarm-runs?ideaUuid=i1")).length;
+      const details = () => fetchMock.mock.calls.filter(([url]) => url === "/api/swarm-runs/r1").length;
+      const [l0, d0] = [lists(), details()];
+      // 95 s with no SSE: re-reads at 25 / 50 / 75 s; the newest snapshot is 75 s old.
+      for (const step of [25_000, 25_000, 25_000, 20_000]) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(step);
+        });
+      }
+      expect(lists()).toBeGreaterThanOrEqual(l0 + 3);
+      expect(details()).toBeGreaterThanOrEqual(d0 + 3);
+      expect(screen.getByTestId("swarm-run-row").getAttribute("data-health")).toBe("running");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a requested run reads as waiting with its goal and tier, and cancels from the overflow", async () => {
     const cancels: string[] = [];
     handler = (url, init) => {
@@ -664,6 +708,51 @@ describe("SwarmRunModal", () => {
     expect(presence.openChatForActiveSession).toHaveBeenCalledWith(expect.objectContaining({ sessionUuid: "ds1", agentUuid: "a1", canOpen: true }));
     expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/api/daemon-sessions/"))).toBe(false);
     expect(screen.queryByTestId("swarm-run-modal")).toBeNull();
+  });
+
+  it("a healthy worker stays Running past the 90 s grace with no SSE: liveness is judged at fetch time, and the view re-reads", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const t0 = Date.now();
+      presence.connections = [{ uuid: "c1", agentUuid: "a1", effectiveStatus: "online", lastSeenAt: new Date(t0).toISOString() }];
+      // The server's snapshot never changes: the heartbeat was fresh when it was taken.
+      const snapshot = runDetail({ workers: [worker({ attempts: [attempt({ lastHeartbeatAt: new Date(t0).toISOString() })] })] });
+      await openRun(snapshot);
+      const runReads = () => fetchMock.mock.calls.filter(([url]) => url === "/api/swarm-runs/r1").length;
+      const before = runReads();
+      expect(screen.getByTestId("swarm-run-status").getAttribute("data-health")).toBe("running");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(95_000);
+      });
+      // Re-read on the cadence (no SSE was pushed)…
+      expect(runReads()).toBeGreaterThanOrEqual(before + 3);
+      // …and a heartbeat that was fresh at each fetch never reads as stalled on the open page.
+      expect(screen.getByTestId("swarm-run-status").getAttribute("data-health")).toBe("running");
+      expect(within(screen.getAllByTestId("swarm-worker-row")[0]).getByTestId("swarm-worker-state").getAttribute("data-state")).toBe("running");
+      // A focus re-reads immediately.
+      const atFocus = runReads();
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(runReads()).toBe(atFocus + 1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a finished run is not polled", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openRun(finishedRun());
+      const reads = () => fetchMock.mock.calls.filter(([url]) => url === "/api/swarm-runs/r1").length;
+      const before = reads();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(80_000);
+      });
+      expect(reads()).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Details hold attempts, the three signals, timestamps, enforcement, tokens and branch/SHA", async () => {
@@ -792,6 +881,14 @@ describe("deep links", () => {
     expect(swarmRunUuidOf({ action: "swarm_run_completed", message: `Swarm run ${uuid} finished: 2 succeeded` })).toBe(uuid);
     expect(swarmRunUuidOf({ action: "swarm_run_auto_finalized", message: `Swarm run ${uuid} was finalized automatically` })).toBe(uuid);
     expect(swarmRunUuidOf({ action: "task_assigned", message: `Swarm run ${uuid}` })).toBeNull();
+  });
+
+  it("finds the run uuid whatever the wording around it", () => {
+    const uuid = "97dc2a13-e300-4faa-9662-0fe613a92f76";
+    const other = "11111111-2222-4333-8444-555555555555";
+    expect(swarmRunUuidOf({ action: "swarm_run_completed", message: `Task ${other}: Swarm run (id ${uuid.toUpperCase()}) is done.` })).toBe(uuid);
+    expect(swarmRunUuidOf({ action: "swarm_run_completed", message: `Ergebnis für ${uuid} ist fertig` })).toBe(uuid);
+    expect(swarmRunUuidOf({ action: "swarm_run_completed", message: "no id here" })).toBeNull();
   });
 
   it("a worker session links back to its run and opens it on that worker", async () => {

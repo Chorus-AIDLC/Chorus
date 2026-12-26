@@ -76,6 +76,7 @@ import {
   type WorkerHealth,
 } from "./swarm-health";
 import { PlanSummary, planSummaryFromRun } from "./plan-summary";
+import { LiveAtContext, useLiveAt, useLiveRefresh } from "./use-swarm-refresh";
 import { SWARM_CALLOUT, SWARM_PILL, attemptStatusClass, budgetTierLabel, eventDotClass, eventToneClass } from "./swarm-status";
 
 export { attemptLiveness } from "./swarm-health";
@@ -183,6 +184,7 @@ export function useSwarmRunData(runUuid: string | null) {
   const [run, setRun] = useState<SwarmRunDetailDTO | null>(null);
   const [events, setEvents] = useState<SwarmRunEventDTO[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const lastSeqRef = useRef(0);
   const inFlightRef = useRef(false);
   const queuedRef = useRef(false);
@@ -206,6 +208,7 @@ export function useSwarmRunData(runUuid: string | null) {
       if (runRef.current !== uuid) return;
       if (runResult.ok) {
         setRun(runResult.data);
+        setFetchedAt(Date.now());
         setError(null);
       } else {
         // The error CODE: the view translates it (never the server's English message).
@@ -243,7 +246,10 @@ export function useSwarmRunData(runUuid: string | null) {
     });
   }, [runUuid, dashboard, refresh]);
 
-  return { run, events, error, refresh };
+  // Heartbeats emit no SSE: keep an unfinished run fresh on a cadence + focus / visibility.
+  useLiveRefresh(!!runUuid && !!run && !isTerminalRunStatus(run.status), () => void refresh());
+
+  return { run, events, error, refresh, fetchedAt };
 }
 
 /** The target's title: the run detail has none, the Idea's run list does (client-side join). */
@@ -326,7 +332,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
   const f = useSwarmFormat();
   const modal = useSwarmModalOptional();
   const presence = useAgentPresenceOptional();
-  const { run, events, error, refresh } = useSwarmRunData(runUuid);
+  const { run, events, error, refresh, fetchedAt } = useSwarmRunData(runUuid);
   const targetTitle = useTargetTitle(run);
   const [selection, setSelection] = useState<Selection>(initialWorkerUuid ?? "overview");
   // Below md the list drills down into the selected item (Agent Session modal parity).
@@ -376,7 +382,9 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
     );
   }
 
-  const health = deriveSwarmHealth(run, connections, now);
+  // Liveness is judged at fetch time (see use-swarm-refresh): an open page never stales a healthy worker.
+  const liveAt = fetchedAt ?? now;
+  const health = deriveSwarmHealth(run, connections, liveAt);
   const terminal = isTerminalRunStatus(run.status);
   const agent = agentName ?? t("theAgent");
   // The same name at the start of a sentence ("The agent proposed …").
@@ -390,6 +398,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
   const selectedWorker = selection === "overview" ? null : run.workers.find((w) => w.uuid === selection) ?? null;
 
   return (
+    <LiveAtContext.Provider value={liveAt}>
     <TooltipProvider delayDuration={200}>
       <div className="flex min-h-0 flex-1 flex-col" data-testid="swarm-run-view">
         <RunHeader
@@ -437,7 +446,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
               <WorkerNavRow
                 key={worker.uuid}
                 worker={worker}
-                health={deriveWorkerState(worker, connections, now)}
+                health={deriveWorkerState(worker, connections, liveAt)}
                 selected={selection === worker.uuid}
                 onClick={() => select(worker.uuid)}
                 now={now}
@@ -491,6 +500,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
         </AlertDialog>
       </div>
     </TooltipProvider>
+    </LiveAtContext.Provider>
   );
 }
 
@@ -687,6 +697,7 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
   onSelectWorker: (workerUuid: string) => void;
 }) {
   const t = useTranslations("swarm");
+  const liveAt = useLiveAt(now);
   const items = parseRunSummary(run.summary);
   const workerByDelivery = new Map(run.deliveries.map((d) => [d.uuid, run.workers.find((w) => w.uuid === d.workerUuid) ?? null]));
   const writable = run.mode === "writable";
@@ -793,7 +804,7 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
         <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-card">
           {run.workers.map((worker) => {
             const delivery = acceptedDelivery(run, worker);
-            const health = deriveWorkerState(worker, null, now);
+            const health = deriveWorkerState(worker, null, liveAt);
             return (
               <div key={worker.uuid} className="flex flex-col gap-1.5 p-3 text-xs" data-testid="swarm-output-row">
                 <div className="flex items-center gap-2">
@@ -835,6 +846,7 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
   const t = useTranslations("swarm");
   const presence = useAgentPresenceOptional();
   const [planOpen, setPlanOpen] = useState(run.status === "pending_confirmation");
+  const liveAt = useLiveAt(now);
   const clientType = presence?.connections.find((c) => c.agentUuid === run.mainAgentUuid)?.clientType ?? null;
 
   if (run.status === "requested") {
@@ -888,7 +900,7 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
           <h3 className="text-sm font-semibold text-foreground">{t("progress.latest")}</h3>
           <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-card">
             {run.workers.map((worker) => {
-              const health = deriveWorkerState(worker, presence?.connections ?? null, now);
+              const health = deriveWorkerState(worker, presence?.connections ?? null, liveAt);
               const progress = latestProgress(events, worker.uuid);
               const delivery = acceptedDelivery(run, worker);
               let line: string;
@@ -938,7 +950,8 @@ function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
   const t = useTranslations("swarm");
   const presence = useAgentPresenceOptional();
   const modal = useSwarmModalOptional();
-  const health = deriveWorkerState(worker, presence?.connections ?? null, now);
+  const liveAt = useLiveAt(now);
+  const health = deriveWorkerState(worker, presence?.connections ?? null, liveAt);
   const delivery = acceptedDelivery(run, worker);
   const current = currentAttemptOf(worker);
   const progress = latestProgress(events, worker.uuid);
@@ -1108,7 +1121,7 @@ function AttemptCard({ attempt, current, deliveries, events, now, f }: {
   const presence = useAgentPresenceOptional();
   const [open, setOpen] = useState(current);
   const connection = attempt.connectionUuid ? presence?.connections.find((c) => c.uuid === attempt.connectionUuid) ?? null : null;
-  const liveness = attemptLiveness(attempt, now);
+  const liveness = attemptLiveness(attempt, useLiveAt(now));
   const accepted = deliveries.find((d) => d.accepted) ?? null;
   const late = deliveries.filter((d) => !d.accepted);
 
