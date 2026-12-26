@@ -187,7 +187,15 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
             { label: start.label, icon: <Play />, reason: mutationReason || start.disabledReason, onSelect: start.onSelect, tone: "develop" as const },
             { label: yolo.label, icon: <Rocket />, reason: mutationReason || yolo.disabledReason, onSelect: yolo.onSelect, tone: "yolo" as const },
             ...(swarm.available
-              ? [{ label: swarm.label, icon: <Network />, reason: mutationReason || swarm.disabledReason, onSelect: swarm.onSelect, tone: "default" as const }]
+              ? [{
+                label: swarm.label, icon: <Network />,
+                // Opening an existing run is never blocked by a busy idea or a start-eligibility reason.
+                reason: swarm.activeRun ? undefined : mutationReason || swarm.disabledReason,
+                onSelect: swarm.onSelect, tone: "default" as const,
+              }]
+              : []),
+            ...(swarm.available && swarm.startAnother
+              ? [{ label: swarm.startAnother.label, icon: <Network />, reason: mutationReason || swarm.startAnother.disabledReason, onSelect: swarm.startAnother.onSelect, tone: "default" as const }]
               : []),
           ],
           [

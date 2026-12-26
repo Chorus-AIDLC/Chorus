@@ -175,7 +175,25 @@ export function ProposalActions({ proposalUuid, projectUuid, status, materialize
               {t("proposals.revokeProposal")}
             </DropdownMenuItem>
           )}
-          {swarm.available && status !== "closed" && (
+          {swarm.available && swarm.activeRun && (
+            <>
+              <DropdownMenuItem onSelect={swarm.onSelect} data-testid="proposal-use-swarm">
+                <Network className="h-4 w-4" />
+                {swarm.label}
+              </DropdownMenuItem>
+              {swarm.startAnother && status !== "closed" && (
+                <DropdownMenuItem
+                  disabled={!!swarm.startAnother.disabledReason}
+                  onSelect={swarm.startAnother.onSelect}
+                  data-testid="proposal-swarm-start-another"
+                >
+                  <Network className="h-4 w-4" />
+                  {swarm.startAnother.label}
+                </DropdownMenuItem>
+              )}
+            </>
+          )}
+          {swarm.available && !swarm.activeRun && status !== "closed" && (
             <TooltipProvider delayDuration={200}>
               <Tooltip>
                 <TooltipTrigger asChild>

@@ -81,6 +81,17 @@ const EVENT_TONE: Record<string, string> = {
 
 export const eventToneClass = (type: string) => EVENT_TONE[type] ?? GREY;
 
+/** A solid dot in the same hue as the event's pill (Activity rows). */
+const DOT: Record<string, string> = {
+  [GREY]: "bg-[#90A4AE] dark:bg-[#6B7A82]",
+  [BLUE]: "bg-[#42A5F5] dark:bg-[#4A90D9]",
+  [AMBER]: "bg-[#FFA726] dark:bg-[#D9962E]",
+  [GREEN]: "bg-[#4CAF50] dark:bg-[#4CB874]",
+  [RED]: "bg-[#EF5350] dark:bg-[#D9605A]",
+  [PURPLE]: "bg-[#AB47BC] dark:bg-[#B37CC4]",
+};
+export const eventDotClass = (type: string) => DOT[eventToneClass(type)] ?? DOT[GREY];
+
 /** Known values: rendered through i18n; anything else falls back to the raw value. */
 export const RUN_STATUS_KEYS = Object.keys(RUN);
 export const WORKER_STATUS_KEYS = Object.keys(WORKER);
@@ -92,8 +103,19 @@ export const EVENT_TYPE_KEYS = [
   "worktree_retained", "cancelled", "worker_succeeded", "attempt_exited", "attempt_lost", "attempt_timed_out",
 ];
 
-/** Heartbeat grace before a started attempt reads as stalled (server HEARTBEAT_GRACE). */
-export const HEARTBEAT_STALL_MS = 90_000;
+/**
+ * Shared surfaces with no semantic token: the amber "act now" callout / warning banner,
+ * the red failure callout, and the green Confirm button (pending view + plan dialog).
+ * Light + hue-matched dark pairs, including the hover and border variants.
+ */
+export const SWARM_CALLOUT = {
+  AMBER: "rounded-md border border-[#F3D9AE] bg-[#FFF8EC] text-[#8A5300] dark:border-[#4A3618] dark:bg-[#2A1F0E] dark:text-[#F0B860]",
+  RED: "rounded-md border border-[#F5C6C6] bg-[#FFF4F4] text-[#B42318] dark:border-[#4A2226] dark:bg-[#2A1416] dark:text-[#F08078]",
+  NEUTRAL: "rounded-md border border-border bg-secondary text-muted-foreground",
+} as const;
+
+export const SWARM_CONFIRM_BUTTON =
+  "bg-[#5A9E6F] text-white hover:bg-[#4A8E5F] focus-visible:ring-[#5A9E6F]/40 dark:bg-[#3F7A52] dark:text-white dark:hover:bg-[#4A8E5F]";
 
 /**
  * Goal-request budget tiers (simplify-swarm-goal-entry). Mirrors SWARM_BUDGET_TIERS in
@@ -113,7 +135,30 @@ export const BUDGET_TIER_NAMES: readonly string[] = BUDGET_TIERS.map((tier) => t
 /** "Medium · $5" (or "Unlimited · no cap"); an unknown tier falls back to the raw value. */
 export function budgetTierLabel(t: (key: string, values?: Record<string, string | number>) => string, tier: string | null | undefined): string {
   const option = BUDGET_TIERS.find((o) => o.name === tier);
-  if (!option) return tier ?? "—";
+  if (!option) return tier ? t("codes.unknown", { code: tier }) : t("none");
   const amount = option.usd === null ? t("request.noCap") : t("request.usd", { usd: option.usd });
-  return `${t(`request.tiers.${option.name}`)} · ${amount}`;
+  return t("request.tierWithAmount", { tier: t(`request.tiers.${option.name}`), amount });
+}
+
+/** Minimum per-attempt USD a tier derives (mirrors MIN_WORKER_BUDGET_USD). */
+const MIN_WORKER_BUDGET_USD = 0.05;
+
+/**
+ * Client mirror of `deriveTierBudgets` (swarm-run.types; a value import would pull zod into
+ * the bundle — a parity test keeps them in step). A self-written plan takes its budget from
+ * the same tier control as a goal request, so there is one budget input, not three.
+ */
+export function tierBudgets(tier: string | null | undefined, workerCount: number, maxAttemptsPerWorker = 1) {
+  const option = BUDGET_TIERS.find((o) => o.name === (tier ?? DEFAULT_TIER)) ?? BUDGET_TIERS[1];
+  if (option.usd === null || option.tokens === null || workerCount < 1) {
+    return { budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null, maxAttemptsPerWorker };
+  }
+  const affordable = Math.max(1, Math.floor(option.usd / (workerCount * MIN_WORKER_BUDGET_USD)));
+  const attempts = Math.max(1, Math.min(maxAttemptsPerWorker, affordable));
+  return {
+    budgetTokens: option.tokens as number | null,
+    workerBudgetTokens: Math.floor(option.tokens / (workerCount * attempts)) as number | null,
+    workerBudgetUsd: Math.max(MIN_WORKER_BUDGET_USD, Math.floor((option.usd * 100) / (workerCount * attempts)) / 100) as number | null,
+    maxAttemptsPerWorker: attempts,
+  };
 }

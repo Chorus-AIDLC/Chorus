@@ -108,6 +108,31 @@ describe("Pending swarm plan card", () => {
     await waitFor(() => expect(screen.queryByTestId("pending-swarm-dialog")).toBeNull());
   });
 
+  it("the confirm dialog shows the full plan (workers, budget, limits), not only the goal", async () => {
+    const worker = (uuid: string, index: number, goal: string) => ({
+      uuid, runUuid: "r1", index, goal, input: null, expectedOutput: "Findings", writeScope: [], status: "pending", currentAttempt: 0,
+      dispatchWaitStartedAt: null, failureReason: null, branch: null, worktreePath: null, worktreeState: null, acceptedDeliveryUuid: null, attempts: [],
+    });
+    mockAuthFetch.mockImplementation(async (url: string) => {
+      if (url === "/api/swarm-runs/r1") {
+        return { ok: true, status: 200, json: async () => ({ success: true, data: {
+          uuid: "r1", targetType: "idea", targetUuid: "i1", goal: "Split the audit", mode: "readonly", baseSha: null, planVersion: 2,
+          workerTimeoutSec: 1800, maxAttemptsPerWorker: 2, dispatchWaitSec: 1800, budgetTokens: 1_000_000, workerBudgetTokens: 250_000, workerBudgetUsd: 1.25,
+          workers: [worker("w1", 1, "Audit the API"), worker("w2", 2, "Audit the UI")],
+        } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: { items: [] } }) };
+    });
+    renderList();
+    fireEvent.click(screen.getByTestId("pending-action-confirm_swarm_plan"));
+    const dialog = screen.getByTestId("pending-swarm-dialog");
+    const summary = await within(dialog).findByTestId("swarm-plan-summary");
+    expect(summary.textContent).toContain("Audit the API");
+    expect(summary.textContent).toContain("Audit the UI");
+    expect(within(summary).getByTestId("swarm-estimate").textContent).toContain("Up to $5");
+    expect(within(summary).getByTestId("swarm-plan-summary-limits").textContent).toContain("30 min per try");
+  });
+
   it("a synchronous double click sends one cancel", async () => {
     let resolve!: (value: { success: true }) => void;
     actions.cancelSwarmPlanFromPending.mockReturnValueOnce(new Promise((r) => { resolve = r; }));

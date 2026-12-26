@@ -2578,7 +2578,8 @@
       "openSession": "Open session",
       "open": "Open",
       "confirmSwarm": "Confirm swarm",
-      "cancelSwarm": "Cancel plan"
+      "cancelSwarm": "Cancel plan",
+      "openSwarm": "Open swarm"
     },
     "dialog": {
       "approveTitle": "Approve proposal",
@@ -2651,6 +2652,10 @@
   "swarm": {
     "useSwarm": "Use swarm",
     "loading": "Loading…",
+    "none": "—",
+    "sep": " · ",
+    "theAgent": "the agent",
+    "aWorker": "A worker",
     "workerLabel": "Worker {index}",
     "targetType": {
       "task": "Task",
@@ -2661,24 +2666,30 @@
       "readonly": "Read-only",
       "writable": "Writable"
     },
-    "runStatus": {
-      "requested": "Waiting for the agent to plan",
-      "pending_confirmation": "Awaiting confirmation",
+    "health": {
+      "waiting_agent": "Waiting for agent",
+      "needs_confirmation": "Needs your confirmation",
       "running": "Running",
-      "aggregating": "Aggregating",
-      "completed": "Completed",
-      "partially_failed": "Partially failed",
+      "attention": "Needs attention",
+      "finishing": "Finishing",
+      "done": "Done",
+      "done_with_failures": "Done with failures",
       "failed": "Failed",
       "cancelled": "Cancelled"
     },
-    "workerStatus": {
-      "pending": "Pending",
-      "dispatched": "Dispatched",
+    "workerState": {
+      "queued": "Queued",
       "running": "Running",
-      "retrying": "Retrying",
-      "succeeded": "Succeeded",
+      "attention": "Needs attention",
+      "done": "Done",
       "failed": "Failed",
       "cancelled": "Cancelled"
+    },
+    "attention": {
+      "stalled": "Stopped responding. Chorus retries it automatically if it does not recover.",
+      "offline": "Its computer went offline. The work resumes when it reconnects.",
+      "waiting_daemon": "Waiting for a free agent computer to pick it up.",
+      "retrying": "The last try ended early. It is being retried."
     },
     "attemptStatus": {
       "dispatched": "Dispatched",
@@ -2751,106 +2762,193 @@
       "no_root_idea": "The target is not linked to an Idea",
       "unauthorized": "Your session expired. Sign in again"
     },
+    "entry": {
+      "active": "Swarm · {health}",
+      "activeProgress": "Swarm · {health} {done}/{total}",
+      "startAnother": "Start another swarm",
+      "more": "More swarm actions",
+      "disabledSuffix": " — {reason}"
+    },
     "section": {
-      "title": "Swarm runs",
-      "usage": "{tokens} tokens known · {unreported, plural, =0 {all turns reported} one {# turn unreported} other {# turns unreported}}",
-      "usageCache": "incl. {tokens} cache"
+      "title": "Swarms",
+      "done": "{done}/{total}",
+      "tokens": "{tokens} tokens",
+      "more": "Swarm actions",
+      "showAll": "Show all ({count})",
+      "showFewer": "Show fewer"
+    },
+    "request": {
+      "goal": "What should the swarm do?",
+      "goalPlaceholder": "Describe the outcome you want. The agent splits it into parallel work.",
+      "tier": "Budget",
+      "tiers": {
+        "small": "Small",
+        "medium": "Medium",
+        "large": "Large",
+        "unlimited": "Unlimited"
+      },
+      "usd": "${usd}",
+      "noCap": "No cap",
+      "tierWithAmount": "{tier} · {amount}",
+      "hint": "The agent decides how to split the work, how many workers to use (up to {maxWorkers}) and whether they edit code. You can cancel at any time.",
+      "planYourself": "Plan it yourself",
+      "submitted": "Swarm request sent to the agent",
+      "waitingHint": "The agent splits the goal into parallel work and starts it within the budget.",
+      "goalLabel": "Goal"
     },
     "plan": {
-      "title": "Use swarm",
-      "description": "Split work on {target} “{title}” across parallel workers run by its main agent.",
-      "confirmTitle": "Confirm swarm plan",
-      "confirmDescription": "The main agent proposed this plan. Confirming starts the run.",
-      "noCapableDaemon": "No swarm-capable daemon is online for the main agent right now. The run can start; its workers wait until one connects.",
-      "writableUnavailable": "Writable is unavailable: the main agent's daemon runs in chorus mode, so its workers can only read. Readonly runs work. To run writable workers, restart the daemon in yolo mode.",
-      "goal": "Goal",
-      "goalPlaceholder": "What should the swarm achieve?",
-      "mode": "Mode",
+      "title": "Start a swarm",
+      "description": "On {target} “{title}”",
+      "confirmTitle": "Review the swarm plan",
+      "confirmDescription": "The agent proposed this plan. Confirming starts it.",
+      "noCapableDaemon": "No agent computer that can run a swarm is online right now. You can start anyway; workers wait until one connects.",
+      "writableUnavailable": "Only read-only swarms are possible right now: the agent's computer does not allow code changes by workers.",
+      "mode": "Workers may",
       "modeHint": {
-        "readonly": "Workers can read the repository and report findings, but cannot change files.",
-        "writable": "Each worker gets its own git worktree and branch, limited to its write scope."
+        "readonly": "Workers read the repository and report findings. They do not change files.",
+        "writable": "Each worker edits code on its own branch, limited to its file scope."
       },
-      "baseSha": "Base commit SHA",
-      "baseShaPlaceholder": "e.g. 3f2c9ab",
-      "baseShaHint": "Required for writable runs: 7–40 lowercase hex characters.",
-      "shards": "Shards",
-      "addShard": "Add shard",
-      "removeShard": "Remove worker {index}",
-      "shardGoal": "Shard goal",
-      "expectedOutput": "Expected output",
-      "writeScope": "Write scope",
+      "workers": "{count, plural, one {# worker} other {# workers}}",
+      "addWorker": "Add worker",
+      "removeWorker": "Remove worker {index}",
+      "workerGoal": "What this worker does",
+      "expectedOutput": "What it should hand back",
+      "writeScope": "Files it may change",
       "writeScopePlaceholder": "One path or glob per line, e.g. src/lib/**",
-      "enforcedLimits": "Enforced limits",
-      "enforcedLimitsHint": "The server and daemon stop workers that exceed these.",
-      "maxWorkers": "Max workers",
-      "timeoutMin": "Worker timeout (min)",
-      "maxAttempts": "Attempts per worker",
-      "dispatchWaitMin": "Dispatch wait (min)",
-      "workerBudgetTokens": "Token budget per worker",
-      "workerBudgetTokensHint": "Enforced by the daemon's token probe; the worker is stopped when it is exceeded.",
-      "workerBudgetUsd": "USD budget per worker",
-      "usdEnforced": "USD cap: enforced, may overshoot by one model call.",
-      "usdEstimate": "USD budget: estimate only — this backend cannot enforce a USD cap.",
-      "estimatedCost": "Estimated cost",
-      "estimatedCostHint": "Advisory figures. They are not hard limits.",
-      "budgetTokens": "Run token budget (advisory)",
-      "budgetTokensHint": "When known usage passes this, no new attempts are dispatched.",
-      "estimateTokens": "Up to {tokens} tokens if every attempt uses its full budget",
-      "estimateTokensUnbounded": "No per-worker token budget: total usage is unbounded",
-      "estimateUsd": "About ${usd} if every attempt uses its full USD budget (estimate)",
-      "estimateUsdCapped": "At most about ${usd}, plus one model call per attempt",
+      "baseSha": "Start from commit",
+      "baseShaPlaceholder": "e.g. 3f2c9ab",
+      "baseShaHint": "7–40 lowercase hex characters.",
+      "limits": "Limits",
+      "limitsSummary": "{timeout} min per try · {attempts} tries · waits {wait} min for a computer",
+      "timeoutMin": "Time per try (min)",
+      "maxAttempts": "Tries per worker",
+      "daemonWaitMin": "Wait for a computer (min)",
       "problem": {
-        "goal": "Enter a goal.",
-        "shards": "Add at least one shard.",
-        "shardFields": "Every shard needs a goal and an expected output.",
-        "maxWorkers": "Max workers must be between 1 and 8.",
-        "tooManyShards": "There are more shards than max workers.",
-        "baseSha": "A writable run needs a base commit SHA (7–40 lowercase hex).",
-        "writeScope": "Every writable shard needs a write scope."
+        "goal": "Describe what the swarm should do.",
+        "workers": "Add at least one worker.",
+        "tooManyWorkers": "A swarm can have at most 8 workers.",
+        "workerFields": "Every worker needs a task and what it should hand back.",
+        "timeout": "Time per try must be between 1 and 240 minutes.",
+        "attempts": "Tries per worker must be between 1 and 5.",
+        "wait": "The wait for a computer must be between 1 and 1440 minutes.",
+        "baseSha": "Enter the commit to start from (7–40 lowercase hex).",
+        "writeScope": "Every worker that changes code needs the files it may change."
       },
       "version": "Plan v{version}",
-      "notPending": "This plan is no longer awaiting confirmation.",
-      "start": "Start",
-      "confirm": "Confirm",
+      "notPending": "This plan is no longer waiting for confirmation.",
+      "start": "Start swarm",
+      "confirm": "Confirm and start",
       "cancelPlan": "Cancel plan",
       "close": "Close",
-      "started": "Swarm run started",
+      "started": "Swarm started",
       "confirmed": "Swarm plan confirmed",
       "cancelled": "Swarm plan cancelled"
     },
+    "planSummary": {
+      "workerCount": "{count, plural, one {# worker} other {# workers}}",
+      "expects": "Hands back: {output}",
+      "scope": "May change: {scope}",
+      "estimateBoth": "Up to {usd} · {tokens} tokens",
+      "estimateUsd": "Up to {usd}",
+      "estimateTokens": "Up to {tokens} tokens",
+      "estimateUnbounded": "No budget cap — only the time and try limits apply",
+      "usdEnforced": "Enforced",
+      "usdEstimate": "Estimate",
+      "usdEnforcedHint": "The cost cap is enforced; it may be exceeded by at most one model call per try.",
+      "usdEstimateHint": "This agent cannot enforce a cost cap, so the amount is an estimate.",
+      "limits": "{timeout} per try · {attempts, plural, one {# try} other {# tries}} per worker · waits up to {wait} for a computer",
+      "baseSha": "Starts from"
+    },
     "modal": {
-      "title": "Swarm run",
-      "subtitle": "Workers, attempts and the run's event log",
+      "title": "Swarm",
+      "subtitle": "The swarm's result, its workers and their activity",
       "refresh": "Refresh",
-      "tabs": {
-        "overview": "Overview",
-        "workers": "Workers",
-        "board": "Message board ({count})"
+      "back": "Back",
+      "listLabel": "Swarm result and workers",
+      "reviewPlan": "Review plan",
+      "openAgentSession": "Open {agent}'s session"
+    },
+    "header": {
+      "progress": "{done} of {total} done",
+      "waitingFor": "waiting {duration}",
+      "budgetPct": "{pct}% of budget",
+      "tokens": "{tokens} tokens",
+      "openTarget": "Open target"
+    },
+    "callout": {
+      "attention": {
+        "stalled": "{worker} stopped responding. Chorus retries it automatically.",
+        "offline": "{worker}'s computer is offline. It resumes when the computer reconnects.",
+        "waiting_daemon": "{worker} is waiting for a free agent computer.",
+        "retrying": "{worker} ended early and is being retried."
       },
-      "reviewPlan": "Review and confirm plan",
-      "cancelReason": "Cancelled: {reason}",
-      "workers": "Workers",
-      "knownTokens": "Known tokens",
-      "unreportedTurns": "Unreported turns",
-      "elapsed": "Elapsed",
-      "budget": "Budget",
-      "budgetProgress": "{used} / {budget} tokens",
-      "noRunBudget": "No run-level token budget",
-      "budgetLimits": "Per worker: {tokens} tokens · ${usd}",
-      "unreportedNote": "{count, plural, one {# turn has} other {# turns have}} no usage report",
-      "attempts": "Attempt {current} of {max}",
-      "workerTokens": "{tokens} tokens",
-      "noBranch": "No branch yet",
-      "failureReason": "Reason: {reason}",
-      "retainedWorktrees": "Retained worktrees (not removed automatically)",
-      "usageBreakdown": "Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}"
+      "needsConfirmation": "{agent} proposed a plan with {count, plural, one {# worker} other {# workers}}. Review it to start the swarm.",
+      "doneWithFailures": "{count, plural, one {# worker} other {# workers}} did not finish. The other results are below.",
+      "showWorker": "Show worker",
+      "showFailed": "Show failed worker"
+    },
+    "nav": {
+      "result": "Result",
+      "progress": "Progress",
+      "workers": "{count, plural, one {Worker} other {Workers}} ({count})"
+    },
+    "result": {
+      "summary": "Summary",
+      "noSummary": "The agent did not write a summary for this swarm.",
+      "copy": "Copy summary",
+      "copied": "Summary copied",
+      "copyFailed": "The summary could not be copied",
+      "fromWorker": "From worker {index}",
+      "changes": "Code changes",
+      "merged": "Merged",
+      "conflict": "{worker} could not be merged",
+      "retained": "{count, plural, one {# worker branch was kept for you to review} other {# worker branches were kept for you to review}}",
+      "outputs": "Worker outputs",
+      "cancelled": "This swarm was cancelled.",
+      "cancelledBecause": "Cancelled: {reason}"
+    },
+    "progress": {
+      "waiting": "Waiting for {agent} to plan",
+      "expires": "Expires",
+      "expiresIn": "in {duration}",
+      "planExpiresIn": "The plan expires in {duration} if nobody confirms it.",
+      "finishing": "{agent} is reviewing the results",
+      "autoFinalizeIn": "finishes automatically in {duration}",
+      "latest": "Latest from each worker",
+      "queued": "Waiting to start.",
+      "working": "Working…",
+      "plan": "Plan"
     },
     "worker": {
-      "noAttempts": "Not dispatched yet.",
-      "attempt": "Attempt {attempt}",
+      "output": "Output",
+      "openSession": "Open session",
+      "noSession": "No session yet",
+      "stillWorking": "Still working. The output appears here when the worker hands it back.",
+      "noOutput": "No output.",
+      "reportedFailure": "Reported failure",
+      "failedBecause": "Did not finish: {reason}",
+      "retried": "Retried {count}×",
+      "noAttempts": "Not started yet.",
+      "attempt": "Try {attempt}",
       "current": "Current",
+      "latestProgress": "Latest ({ago}): {text}"
+    },
+    "details": {
+      "title": "Details",
+      "tokens": "Tokens",
+      "budgetCounted": "{tokens} tokens counted toward the budget",
+      "usageBreakdown": "Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}",
+      "unreportedNote": "{count, plural, one {# turn has} other {# turns have}} no usage report yet",
+      "noUsage": "No usage reported yet.",
+      "caps": "Caps per try: {tokens} tokens · {usd}",
+      "git": "Branch and commit",
+      "branch": "Branch",
+      "commit": "Commit",
+      "shaCheck": "Commit check",
+      "worktree": "Worktree",
+      "path": "Path",
       "receivedAt": "Received",
-      "ackAt": "Started (ack)",
+      "startedAt": "Started (ack)",
       "lastHeartbeatAt": "Last heartbeat",
       "deadlineAt": "Deadline",
       "endedAt": "Ended",
@@ -2871,7 +2969,7 @@
     },
     "liveness": {
       "awaiting_receipt": "Not received yet",
-      "awaiting_ack": "Awaiting execution ack",
+      "awaiting_ack": "Received, not started",
       "alive": "Alive",
       "stalled": "Stalled",
       "ended": "Ended"
@@ -2883,19 +2981,35 @@
       "late": "{count, plural, one {# late delivery} other {# late deliveries}}",
       "lateOne": "Late (not accepted)"
     },
-    "transcript": {
-      "title": "Worker transcript",
-      "none": "No transcript yet.",
-      "loading": "Loading transcript…",
-      "error": "The transcript could not be loaded.",
-      "ownerOnly": "The transcript is visible only to the agent's owner."
+    "activityPanel": {
+      "title": "Activity ({count})",
+      "showAll": "Show all events",
+      "empty": "Nothing has happened yet.",
+      "workerAttempt": "Worker {index} · try {attempt}"
     },
-    "board": {
-      "empty": "No events yet."
+    "activity": {
+      "request_created": "The swarm was requested",
+      "launched": "The agent planned the work and started the swarm",
+      "confirmed": "The plan was confirmed",
+      "retry": "{worker} is being retried",
+      "heartbeat_stalled": "{worker} stopped responding",
+      "no_capable_daemon": "No agent computer could take the work yet",
+      "budget_warning": "The swarm is close to its budget",
+      "worker_succeeded": "{worker} finished",
+      "worker_failed": "{worker} did not finish",
+      "worker_cancelled": "{worker} was cancelled",
+      "attempt_lost": "{worker} lost its computer",
+      "attempt_timed_out": "{worker} ran out of time",
+      "conflict": "{worker}'s changes could not be merged",
+      "worktree_retained": "{worker}'s branch was kept for review",
+      "completed": "All workers are done; the agent is reviewing the results",
+      "finalized": "The agent wrote the final result",
+      "cancelled": "The swarm was cancelled",
+      "withReason": "{text}: {reason}"
     },
     "cancel": {
       "run": "Cancel run",
-      "worker": "Cancel worker",
+      "worker": "Cancel this worker",
       "runTitle": "Cancel this swarm run?",
       "runDescription": "Every unfinished worker is stopped and its credential revoked.",
       "workerTitle": "Cancel this worker?",
@@ -2916,7 +3030,9 @@
       "hoursAgo": "{count}h ago",
       "seconds": "{count}s",
       "minutes": "{count} min",
-      "hoursMinutes": "{hours}h {minutes}m"
+      "hoursMinutes": "{hours}h {minutes}m",
+      "daysAgo": "{count}d ago",
+      "daysHours": "{days}d {hours}h"
     },
     "codes": {
       "reason": {
@@ -2972,29 +3088,16 @@
         "full": "full",
         "best_effort": "best effort"
       },
-      "unknown": "code {code}"
+      "unknown": "code {code}",
+      "shaVerification": {
+        "pending": "pending",
+        "verified": "verified",
+        "unverified": "not verified"
+      }
     },
-    "request": {
-      "goal": "Goal",
-      "goalPlaceholder": "Describe what the swarm should achieve. The main agent splits it into shards.",
-      "tier": "Budget",
-      "tiers": {
-        "small": "Small",
-        "medium": "Medium",
-        "large": "Large",
-        "unlimited": "Unlimited"
-      },
-      "usd": "${usd}",
-      "noCap": "No cap",
-      "tokens": "{tokens} tokens",
-      "hardLimitsOnly": "Hard limits only",
-      "hint": "The agent decides how many workers, read-only vs writable, and timeouts; worker count ≤ {maxWorkers} and timeouts are always enforced.",
-      "advanced": "Advanced: write the plan yourself",
-      "advancedOpen": "Advanced plan (hide to use the simple form)",
-      "submit": "Submit",
-      "submitted": "Swarm request sent to the main agent",
-      "waitingHint": "The main agent will split the goal into shards and launch the run within the budget.",
-      "originalRequest": "Original request"
-    }
+    "sessionLink": {
+      "partOf": "Part of swarm: {goal}"
+    },
+    "theAgentSubject": "The agent"
   }
 }

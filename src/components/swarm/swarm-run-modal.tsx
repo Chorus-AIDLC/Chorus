@@ -1,35 +1,43 @@
 "use client";
 
 // src/components/swarm/swarm-run-modal.tsx
-// Shell-level swarm run modal (add-swarm-run-single-agent §4, spec swarm-run-ui).
+// Shell-level swarm run view (redesign-swarm-ui §4.3, spec swarm-run-ui "Swarm run modal").
 // Same Dialog (sm:h-[92vh] sm:w-[min(96vw,1100px)]) / mobile bottom-Sheet shell as the
-// Agent Session modal, three tabs: Overview, Workers, Message board.
+// Agent Session modal, and the same master-detail layout:
+//   header  — linked target title, ONE derived health state, "x of n done · elapsed ·
+//             budget %", one state-dependent primary action;
+//   callout — only when the user should act (attention / confirmation / failures);
+//   left    — Result (finished) or Progress (going), then one row per worker named by its goal;
+//   right   — the selection: the Result, the Progress, or a worker with its OUTPUT first and
+//             "Open session". Attempts, the three signals, timestamps, enforcement, tokens
+//             and branch/SHA sit under a collapsed Details;
+//   footer  — Activity: notable events in plain language, "Show all events" for the raw log.
 //
-// Live updates: the dashboard SSE stream carries `swarm_run_changed {runUuid}`; on it —
-// and on STREAM_RESET_EVENT after a reconnect — the modal re-reads the run and replays
-// `GET …/events?afterSeq=<last seen seq>`. The event log is the source of truth, so a
-// dropped SSE message never leaves a gap.
+// Live updates: the dashboard SSE stream carries `swarm_run_changed {runUuid}`; on it — and
+// on STREAM_RESET_EVENT after a reconnect — the view re-reads the run and replays
+// `GET …/events?afterSeq=<last seen seq>`. The event log is the source of truth.
 //
-// Signals are kept apart (no combined status dot): daemon connection reachability (from
-// the presence connection set), attempt liveness (ackAt / lastHeartbeatAt / deadlineAt)
-// and server-accepted delivery.
-//
-// Redaction: project members see the overview, the event log and redacted delivery
-// summaries; the raw transcript renders only when GET /api/daemon-sessions/[uuid]
-// succeeds (owner/self rule) — a 403/404 shows the owner-only placeholder.
+// Redaction: the view never embeds a transcript. A worker links to its session in the
+// Agent Session modal, which applies the owner/self read rule itself.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { VisuallyHidden } from "radix-ui";
-import { Ban, Hourglass, Loader2, Lock, RefreshCw } from "lucide-react";
+import {
+  Activity as ActivityIcon, AlertTriangle, Ban, CheckCircle2, ChevronLeft, ChevronRight, Copy, ExternalLink,
+  Hourglass, ListChecks, Loader2, MessagesSquare, RefreshCw,
+} from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -40,39 +48,52 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { authFetch } from "@/lib/auth-client";
+import { MarkdownContent } from "@/components/markdown-content";
 import { cn } from "@/lib/utils";
 import { STREAM_RESET_EVENT, useDashboardEventsOptional } from "@/contexts/dashboard-event-context";
 import { useAgentPresenceOptional } from "@/contexts/agent-presence-context";
-import { TranscriptView } from "@/components/agent-presence/chat/transcript-view";
-import type { SessionDetailView } from "@/services/daemon-session.service";
 import type {
   SwarmAttemptDTO,
   SwarmDeliveryDTO,
   SwarmRunDetailDTO,
   SwarmRunEventDTO,
+  SwarmUsageDTO,
   SwarmWorkerDTO,
 } from "@/services/swarm-run.types";
-import { cancelSwarmRun, fetchSwarmRun, mergeEvents, replaySwarmEvents, swarmErrorText } from "./swarm-client";
+import { cancelSwarmRun, fetchIdeaSwarmRuns, fetchSwarmRun, mergeEvents, replaySwarmEvents, swarmErrorText } from "./swarm-client";
 import { useSwarmModalOptional } from "./swarm-modal-context";
+import { codeLabel, enumLabel, useSwarmFormat, type SwarmFormat } from "./swarm-format";
 import {
-  ATTEMPT_STATUS_KEYS,
-  EVENT_TYPE_KEYS,
-  HEARTBEAT_STALL_MS,
-  RUN_STATUS_KEYS,
-  SWARM_PILL,
-  WORKER_STATUS_KEYS,
-  attemptStatusClass,
-  budgetTierLabel,
-  eventToneClass,
-  runStatusClass,
-  workerStatusClass,
-} from "./swarm-status";
+  HEALTH_PILL,
+  WORKER_PILL,
+  attemptLiveness,
+  currentAttemptOf,
+  deriveSwarmHealth,
+  deriveWorkerState,
+  isTerminalRunStatus,
+  type Liveness,
+  type RunHealth,
+  type WorkerHealth,
+} from "./swarm-health";
+import { PlanSummary, planSummaryFromRun } from "./plan-summary";
+import { SWARM_CALLOUT, SWARM_PILL, attemptStatusClass, budgetTierLabel, eventDotClass, eventToneClass } from "./swarm-status";
+
+export { attemptLiveness } from "./swarm-health";
 
 const MOBILE_QUERY = "(max-width: 639px)";
-const TERMINAL_RUN = new Set(["completed", "partially_failed", "failed", "cancelled"]);
+/** Keep markdown list markers inside their card. */
+const MARKDOWN_LISTS = "[&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5";
 const TERMINAL_WORKER = new Set(["succeeded", "failed", "cancelled"]);
-const ACTIVE_ATTEMPT = new Set(["dispatched", "received", "running"]);
+const REQUEST_EXPIRY_MS = 24 * 60 * 60 * 1000; // SWARM_REQUEST_EXPIRY_MS
+const PLAN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // SWARM_PLAN_EXPIRY_MS
+const AGGREGATION_TTL_MS = 24 * 60 * 60 * 1000; // SWARM_AGGREGATION_TTL_MS
+
+/** Event types the Activity panel shows by default, each as one plain-language sentence. */
+export const NOTABLE_EVENTS = new Set([
+  "request_created", "launched", "confirmed", "retry", "heartbeat_stalled", "no_capable_daemon", "budget_warning",
+  "worker_succeeded", "worker_failed", "worker_cancelled", "attempt_lost", "attempt_timed_out", "conflict",
+  "worktree_retained", "completed", "finalized", "cancelled",
+]);
 
 function subscribeMobile(onChange: () => void) {
   if (typeof window === "undefined" || !window.matchMedia) return () => {};
@@ -93,52 +114,6 @@ function useNow(intervalMs = 15_000): number {
 
 type T = ReturnType<typeof useTranslations>;
 
-/** Translate a server-side enum code under `swarm.codes.<group>`; unknown codes fall back to a translated "code" wrapper. */
-function codeLabel(t: T, group: "reason" | "worktree" | "readonly" | "budget" | "isolation", code: string | null | undefined): string {
-  if (!code) return "—";
-  const key = `codes.${group}.${code}`;
-  return t.has(key) ? t(key) : t("codes.unknown", { code });
-}
-
-function label(t: T, group: string, keys: readonly string[], value: string): string {
-  return keys.includes(value) ? t(`${group}.${value}`) : value;
-}
-
-function ago(t: T, iso: string | null, now: number): string {
-  if (!iso) return t("time.never");
-  const sec = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
-  if (sec < 60) return t("time.secondsAgo", { count: sec });
-  if (sec < 3600) return t("time.minutesAgo", { count: Math.floor(sec / 60) });
-  return t("time.hoursAgo", { count: Math.floor(sec / 3600) });
-}
-
-function duration(t: T, fromIso: string | null, toIso: string | null, now: number): string {
-  if (!fromIso) return "—";
-  const sec = Math.max(0, Math.round(((toIso ? Date.parse(toIso) : now) - Date.parse(fromIso)) / 1000));
-  if (sec < 60) return t("time.seconds", { count: sec });
-  if (sec < 3600) return t("time.minutes", { count: Math.floor(sec / 60) });
-  return t("time.hoursMinutes", { hours: Math.floor(sec / 3600), minutes: Math.floor((sec % 3600) / 60) });
-}
-
-const clock = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString() : "—");
-
-/** Attempt liveness, independent of connection reachability and delivery. */
-export function attemptLiveness(attempt: SwarmAttemptDTO, now: number): "awaiting_receipt" | "awaiting_ack" | "alive" | "stalled" | "ended" {
-  if (!ACTIVE_ATTEMPT.has(attempt.status)) return "ended";
-  if (attempt.status === "dispatched") return "awaiting_receipt";
-  if (attempt.status === "received" || !attempt.ackAt) return "awaiting_ack";
-  const beat = attempt.lastHeartbeatAt ?? attempt.ackAt;
-  return now - Date.parse(beat) > HEARTBEAT_STALL_MS ? "stalled" : "alive";
-}
-
-const LIVENESS_CLASS: Record<ReturnType<typeof attemptLiveness>, string> = {
-  awaiting_receipt: SWARM_PILL.GREY,
-  awaiting_ack: SWARM_PILL.AMBER,
-  alive: SWARM_PILL.GREEN,
-  stalled: SWARM_PILL.RED,
-  ended: SWARM_PILL.GREY,
-};
-
 /** A short, already-redacted line from an event payload (never transcript text). */
 export function eventDetail(payload: unknown): string | null {
   if (!payload || typeof payload !== "object") return null;
@@ -150,7 +125,59 @@ export function eventDetail(payload: unknown): string | null {
   return null;
 }
 
-// ===== Data hook =====
+/** The event detail with a known reason code translated (Details + the raw log). */
+function eventLine(t: T, payload: unknown): string | null {
+  const reason = payloadString(payload, "reason") ?? payloadString(payload, "exitReason") ?? payloadString(payload, "attemptReason");
+  if (reason && t.has(`codes.reason.${reason}`)) return t(`codes.reason.${reason}`);
+  return eventDetail(payload);
+}
+
+const payloadString = (payload: unknown, key: string): string | null => {
+  if (!payload || typeof payload !== "object") return null;
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === "string" && value ? value : null;
+};
+
+/** A one-line preview of a markdown output: emphasis, code ticks, headings and list marks removed. */
+export function plainPreview(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/^\s{0,3}(#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s?)/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** The run summary the main agent finalized: `[{ text, deliveryUuid, attempt, sha? }]`. */
+export interface SummaryItem {
+  text: string;
+  deliveryUuid: string | null;
+  attempt: number | null;
+  sha: string | null;
+}
+
+export function parseRunSummary(summary: unknown): SummaryItem[] {
+  if (!Array.isArray(summary)) {
+    if (typeof summary === "string" && summary.trim()) return [{ text: summary, deliveryUuid: null, attempt: null, sha: null }];
+    return [];
+  }
+  return summary.flatMap((item): SummaryItem[] => {
+    if (typeof item === "string") return item.trim() ? [{ text: item, deliveryUuid: null, attempt: null, sha: null }] : [];
+    if (!item || typeof item !== "object") return [];
+    const o = item as Record<string, unknown>;
+    if (typeof o.text !== "string" || !o.text.trim()) return [];
+    return [{
+      text: o.text,
+      deliveryUuid: typeof o.deliveryUuid === "string" ? o.deliveryUuid : null,
+      attempt: typeof o.attempt === "number" ? o.attempt : null,
+      sha: typeof o.sha === "string" ? o.sha : null,
+    }];
+  });
+}
+
+// ===== Data hooks =====
 
 export function useSwarmRunData(runUuid: string | null) {
   const [run, setRun] = useState<SwarmRunDetailDTO | null>(null);
@@ -219,6 +246,32 @@ export function useSwarmRunData(runUuid: string | null) {
   return { run, events, error, refresh };
 }
 
+/** The target's title: the run detail has none, the Idea's run list does (client-side join). */
+function useTargetTitle(run: SwarmRunDetailDTO | null): string | null {
+  const [title, setTitle] = useState<string | null>(null);
+  const runUuid = run?.uuid ?? null;
+  const ideaUuid = run?.rootIdeaUuid ?? null;
+  useEffect(() => {
+    if (!runUuid || !ideaUuid) return;
+    let cancelled = false;
+    void fetchIdeaSwarmRuns(ideaUuid).then((result) => {
+      if (cancelled || !result.ok || !Array.isArray(result.data)) return;
+      setTitle(result.data.find((r) => r.uuid === runUuid)?.targetTitle ?? null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [runUuid, ideaUuid]);
+  return title;
+}
+
+export function targetHref(run: { projectUuid: string; targetType: string; targetUuid: string }): string {
+  const base = `/projects/${run.projectUuid}`;
+  if (run.targetType === "proposal") return `${base}/proposals/${run.targetUuid}`;
+  if (run.targetType === "idea") return `${base}/dashboard?panel=${run.targetUuid}`;
+  return `${base}/tasks/${run.targetUuid}`;
+}
+
 // ===== Root =====
 
 export function SwarmRunModal() {
@@ -266,17 +319,30 @@ export function SwarmRunModal() {
   );
 }
 
+type Selection = "overview" | string;
+
 export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; initialWorkerUuid?: string | null }) {
   const t = useTranslations("swarm");
+  const f = useSwarmFormat();
   const modal = useSwarmModalOptional();
+  const presence = useAgentPresenceOptional();
   const { run, events, error, refresh } = useSwarmRunData(runUuid);
-  const [tab, setTab] = useState(initialWorkerUuid ? "workers" : "overview");
-  const [workerUuid, setWorkerUuid] = useState<string | null>(initialWorkerUuid ?? null);
+  const targetTitle = useTargetTitle(run);
+  const [selection, setSelection] = useState<Selection>(initialWorkerUuid ?? "overview");
+  // Below md the list drills down into the selected item (Agent Session modal parity).
+  const [mobileDetail, setMobileDetail] = useState(!!initialWorkerUuid);
   const [cancelTarget, setCancelTarget] = useState<{ workerUuid?: string } | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   // Synchronous double-click guard: state updates land after the second click's handler.
   const cancelInFlight = useRef(false);
   const now = useNow();
+  const connections = presence?.connections ?? null;
+
+  const select = (next: Selection) => {
+    setSelection(next);
+    setMobileDetail(true);
+  };
 
   const doCancel = async () => {
     if (!cancelTarget || cancelInFlight.current) return;
@@ -286,7 +352,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
       const result = await cancelSwarmRun(runUuid, cancelTarget.workerUuid);
       setCancelTarget(null);
       if (result.ok) {
-        toast.success(t(cancelTarget.workerUuid ? "cancel.workerDone" : "cancel.runDone"));
+        toast.success(t(cancelTarget.workerUuid ? "cancel.workerDone" : run?.status === "requested" ? "cancel.requestDone" : "cancel.runDone"));
         void refresh();
       } else {
         toast.error(swarmErrorText(t, result.code));
@@ -297,6 +363,11 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
     }
   };
 
+  const agentName = useMemo(() => {
+    if (!run) return null;
+    return presence?.connections.find((c) => c.agentUuid === run.mainAgentUuid)?.agentName ?? null;
+  }, [presence, run]);
+
   if (!run) {
     return (
       <div className="flex flex-1 items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
@@ -305,270 +376,682 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
     );
   }
 
-  const selectedWorker = run.workers.find((w) => w.uuid === workerUuid) ?? run.workers[0] ?? null;
-  const terminal = TERMINAL_RUN.has(run.status);
-  const requested = run.status === "requested";
+  const health = deriveSwarmHealth(run, connections, now);
+  const terminal = isTerminalRunStatus(run.status);
+  const agent = agentName ?? t("theAgent");
+  // The same name at the start of a sentence ("The agent proposed …").
+  const agentSubject = agentName ?? t("theAgentSubject");
+  const openAgentSession = presence
+    ? () => {
+      modal?.closeSwarmRun();
+      presence.openChatForAgent(run.mainAgentUuid);
+    }
+    : null;
+  const selectedWorker = selection === "overview" ? null : run.workers.find((w) => w.uuid === selection) ?? null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex flex-col gap-2 border-b border-border px-5 pt-5 pb-3 pr-12">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-base font-semibold text-foreground">{t("modal.title")}</h2>
-          <Badge className={runStatusClass(run.status)} data-testid="swarm-run-status">{label(t, "runStatus", RUN_STATUS_KEYS, run.status)}</Badge>
-          {run.status !== "requested" && (
-            <Badge variant="secondary">{t(`mode.${run.mode === "writable" ? "writable" : "readonly"}`)}</Badge>
-          )}
-          <span className="text-xs text-muted-foreground">{t(`targetType.${run.targetType === "idea" || run.targetType === "proposal" ? run.targetType : "task"}`)}</span>
-          <Button variant="ghost" size="sm" className="ml-auto h-7 px-2 text-muted-foreground" onClick={() => void refresh()} aria-label={t("modal.refresh")}>
+    <TooltipProvider delayDuration={200}>
+      <div className="flex min-h-0 flex-1 flex-col" data-testid="swarm-run-view">
+        <RunHeader
+          run={run}
+          health={health}
+          targetTitle={targetTitle}
+          now={now}
+          f={f}
+          onRefresh={() => void refresh()}
+          onCancel={() => setCancelTarget({})}
+          onReviewPlan={() => modal?.openSwarmConfirm(run.uuid)}
+          onOpenAgentSession={openAgentSession}
+          onNavigate={() => modal?.closeSwarmRun()}
+          agent={agent}
+        />
+        <RunCallout
+          run={run}
+          health={health}
+          agent={agentSubject}
+          onSelectWorker={select}
+        />
+
+        <div className="flex min-h-0 flex-1">
+          <nav
+            className={cn(
+              "flex w-full shrink-0 flex-col gap-1 overflow-y-auto border-border p-3 md:w-64 md:border-r",
+              mobileDetail && "hidden md:flex",
+            )}
+            aria-label={t("modal.listLabel")}
+            data-testid="swarm-run-list"
+          >
+            <NavItem
+              selected={selection === "overview"}
+              onClick={() => select("overview")}
+              testId="swarm-nav-overview"
+              icon={terminal ? <CheckCircle2 className="h-4 w-4" /> : <ListChecks className="h-4 w-4" />}
+              title={t(terminal ? "nav.result" : "nav.progress")}
+            />
+            {run.workers.length > 0 && (
+              <p className="px-2 pt-3 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                {t("nav.workers", { count: run.workers.length })}
+              </p>
+            )}
+            {run.workers.map((worker) => (
+              <WorkerNavRow
+                key={worker.uuid}
+                worker={worker}
+                health={deriveWorkerState(worker, connections, now)}
+                selected={selection === worker.uuid}
+                onClick={() => select(worker.uuid)}
+                now={now}
+                f={f}
+              />
+            ))}
+          </nav>
+
+          <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", !mobileDetail && "hidden md:flex")}>
+            <div className="flex shrink-0 items-center border-b border-border px-2 py-1.5 md:hidden">
+              <Button variant="ghost" size="sm" className="gap-1 text-primary" onClick={() => setMobileDetail(false)}>
+                <ChevronLeft className="h-4 w-4" />
+                {t("modal.back")}
+              </Button>
+            </div>
+            <ScrollArea className="min-h-0 flex-1">
+              {selectedWorker ? (
+                <WorkerPane
+                  run={run}
+                  worker={selectedWorker}
+                  events={events}
+                  now={now}
+                  f={f}
+                  onCancelWorker={() => setCancelTarget({ workerUuid: selectedWorker.uuid })}
+                />
+              ) : terminal ? (
+                <ResultPane run={run} events={events} now={now} f={f} onSelectWorker={select} />
+              ) : (
+                <ProgressPane run={run} events={events} now={now} f={f} agent={agent} agentSubject={agentSubject} onSelectWorker={select} />
+              )}
+            </ScrollArea>
+          </div>
+        </div>
+
+        <ActivityPanel open={activityOpen} onOpenChange={setActivityOpen} events={events} workers={run.workers} f={f} />
+
+        <AlertDialog open={!!cancelTarget} onOpenChange={(o) => !o && setCancelTarget(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t(cancelTarget?.workerUuid ? "cancel.workerTitle" : run.status === "requested" ? "cancel.requestTitle" : "cancel.runTitle")}</AlertDialogTitle>
+              <AlertDialogDescription>{t(cancelTarget?.workerUuid ? "cancel.workerDescription" : run.status === "requested" ? "cancel.requestDescription" : "cancel.runDescription")}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("cancel.keep")}</AlertDialogCancel>
+              <AlertDialogAction variant="destructive" disabled={cancelling} onClick={(e) => { e.preventDefault(); void doCancel(); }} data-testid="swarm-cancel-confirm">
+                {cancelling && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {t("cancel.confirm")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
+    </TooltipProvider>
+  );
+}
+
+// ===== Header + callout =====
+
+function budgetCounted(usage: SwarmUsageDTO): number {
+  // The budget counts what the daemon probe counts (input + output + cache creation), never cache reads.
+  return usage.budgetCountedTokens ?? usage.knownTotalTokens;
+}
+
+function RunHeader({ run, health, targetTitle, now, f, onRefresh, onCancel, onReviewPlan, onOpenAgentSession, onNavigate, agent }: {
+  run: SwarmRunDetailDTO;
+  health: RunHealth;
+  targetTitle: string | null;
+  now: number;
+  f: SwarmFormat;
+  onRefresh: () => void;
+  onCancel: () => void;
+  onReviewPlan: () => void;
+  onOpenAgentSession: (() => void) | null;
+  onNavigate: () => void;
+  agent: string;
+}) {
+  const t = useTranslations("swarm");
+  const total = run.workers.length;
+  const done = run.workers.filter((w) => w.status === "succeeded").length;
+  const used = budgetCounted(run.usage);
+  const pct = run.budgetTokens ? Math.round((used / run.budgetTokens) * 100) : null;
+  const facts: string[] = [];
+  if (total > 0) facts.push(t("header.progress", { done, total }));
+  if (run.startedAt) facts.push(f.duration(run.startedAt, run.endedAt, now));
+  else facts.push(t("header.waitingFor", { duration: f.duration(run.createdAt, run.endedAt, now) }));
+  if (pct !== null && used > 0) facts.push(t("header.budgetPct", { pct }));
+  else if (used > 0) facts.push(t("header.tokens", { tokens: f.compact(used) }));
+
+  let action: React.ReactNode = null;
+  if (health.state === "needs_confirmation") {
+    action = <Button size="sm" onClick={onReviewPlan} data-testid="swarm-review-plan">{t("modal.reviewPlan")}</Button>;
+  } else if (run.status === "requested" || run.status === "running") {
+    action = (
+      <Button size="sm" variant="outline" className="text-destructive" onClick={onCancel} data-testid="swarm-cancel-run">
+        <Ban className="mr-1.5 h-3.5 w-3.5" />
+        {t(run.status === "requested" ? "cancel.request" : "cancel.run")}
+      </Button>
+    );
+  } else if (onOpenAgentSession) {
+    action = (
+      <Button size="sm" variant="outline" onClick={onOpenAgentSession} data-testid="swarm-open-agent-session">
+        <MessagesSquare className="mr-1.5 h-3.5 w-3.5" />
+        {t("modal.openAgentSession", { agent })}
+      </Button>
+    );
+  }
+
+  return (
+    <header className="flex flex-col gap-1.5 border-b border-border px-5 pt-5 pb-3 pr-12">
+      <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+        <span className="shrink-0">{t(`targetType.${run.targetType === "idea" || run.targetType === "proposal" ? run.targetType : "task"}`)}</span>
+        <Link
+          href={targetHref(run)}
+          onClick={onNavigate}
+          className="flex min-w-0 items-center gap-1 truncate font-medium text-foreground hover:text-primary hover:underline"
+          data-testid="swarm-target-link"
+        >
+          <span className="truncate">{targetTitle ?? t("header.openTarget")}</span>
+          <ExternalLink className="h-3 w-3 shrink-0" />
+        </Link>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="line-clamp-2 min-w-0 flex-1 text-base font-semibold text-foreground" data-testid="swarm-run-goal">{run.requestGoal ?? run.goal}</h2>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {action}
+          <Button variant="ghost" size="sm" className="h-8 px-2 text-muted-foreground" onClick={onRefresh} aria-label={t("modal.refresh")}>
             <RefreshCw className="h-3.5 w-3.5" />
           </Button>
         </div>
-        <p className="line-clamp-2 text-sm text-muted-foreground">{run.goal}</p>
-      </header>
-      <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-0">
-        <TabsList className="mx-5 mt-3 w-fit">
-          <TabsTrigger value="overview" data-testid="swarm-tab-overview">{t("modal.tabs.overview")}</TabsTrigger>
-          <TabsTrigger value="workers" data-testid="swarm-tab-workers">{t("modal.tabs.workers")}</TabsTrigger>
-          <TabsTrigger value="board" data-testid="swarm-tab-board">{t("modal.tabs.board", { count: events.length })}</TabsTrigger>
-        </TabsList>
-        <TabsContent value="overview" className="min-h-0 flex-1">
-          <ScrollArea className="h-full">
-            <OverviewTab
-              run={run}
-              now={now}
-              terminal={terminal}
-              onCancelRun={() => setCancelTarget({})}
-              onCancelWorker={(uuid) => setCancelTarget({ workerUuid: uuid })}
-              onOpenWorker={(uuid) => {
-                setWorkerUuid(uuid);
-                setTab("workers");
-              }}
-              onReviewPlan={() => modal?.openSwarmConfirm(run.uuid)}
-            />
-          </ScrollArea>
-        </TabsContent>
-        <TabsContent value="workers" className="min-h-0 flex-1">
-          <div className="flex h-full min-h-0 flex-col md:flex-row">
-            <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-border p-3 md:w-56 md:flex-col md:overflow-y-auto md:border-r md:border-b-0">
-              {run.workers.map((worker) => (
-                <Button
-                  key={worker.uuid}
-                  variant={selectedWorker?.uuid === worker.uuid ? "secondary" : "ghost"}
-                  size="sm"
-                  className="justify-start gap-2"
-                  onClick={() => setWorkerUuid(worker.uuid)}
-                  data-testid="swarm-worker-tab"
-                >
-                  {t("workerLabel", { index: worker.index })}
-                  <Badge className={cn("ml-auto", workerStatusClass(worker.status))}>{label(t, "workerStatus", WORKER_STATUS_KEYS, worker.status)}</Badge>
-                </Button>
-              ))}
-            </div>
-            <ScrollArea className="min-h-0 flex-1">
-              {selectedWorker && <WorkerDetail run={run} worker={selectedWorker} events={events} now={now} />}
-            </ScrollArea>
-          </div>
-        </TabsContent>
-        <TabsContent value="board" className="min-h-0 flex-1">
-          <ScrollArea className="h-full">
-            <MessageBoard events={events} workers={run.workers} />
-          </ScrollArea>
-        </TabsContent>
-      </Tabs>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <Badge className={HEALTH_PILL[health.state]} data-testid="swarm-run-status" data-health={health.state}>{t(`health.${health.state}`)}</Badge>
+        <span className="tabular-nums" data-testid="swarm-run-facts">{facts.join(t("sep"))}</span>
+      </div>
+    </header>
+  );
+}
 
-      <AlertDialog open={!!cancelTarget} onOpenChange={(o) => !o && setCancelTarget(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t(cancelTarget?.workerUuid ? "cancel.workerTitle" : requested ? "cancel.requestTitle" : "cancel.runTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t(cancelTarget?.workerUuid ? "cancel.workerDescription" : requested ? "cancel.requestDescription" : "cancel.runDescription")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("cancel.keep")}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={cancelling} onClick={(e) => { e.preventDefault(); void doCancel(); }} data-testid="swarm-cancel-confirm">
-              {cancelling && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {t("cancel.confirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+function RunCallout({ run, health, agent, onSelectWorker }: {
+  run: SwarmRunDetailDTO;
+  health: RunHealth;
+  agent: string;
+  onSelectWorker: (workerUuid: string) => void;
+}) {
+  const t = useTranslations("swarm");
+  let text: string | null = null;
+  let action: React.ReactNode = null;
+  if (health.state === "attention" && health.attention) {
+    const worker = run.workers.find((w) => w.uuid === health.attention?.workerUuid);
+    text = t(`callout.attention.${health.attention.reason}`, { worker: worker ? t("workerLabel", { index: worker.index }) : t("aWorker") });
+    if (worker) action = <Button size="sm" variant="outline" onClick={() => onSelectWorker(worker.uuid)} data-testid="swarm-callout-action">{t("callout.showWorker")}</Button>;
+  } else if (health.state === "needs_confirmation") {
+    // The header already carries "Review plan" as its primary action.
+    text = t("callout.needsConfirmation", { agent, count: run.workers.length });
+  } else if (health.state === "done_with_failures") {
+    const failed = run.workers.filter((w) => w.status === "failed" || w.status === "cancelled");
+    text = t("callout.doneWithFailures", { count: failed.length });
+    if (failed[0]) action = <Button size="sm" variant="outline" onClick={() => onSelectWorker(failed[0].uuid)} data-testid="swarm-callout-action">{t("callout.showFailed")}</Button>;
+  }
+  if (!text) return null;
+  return (
+    <div className={cn(SWARM_CALLOUT.AMBER, "mx-5 mt-3 flex flex-wrap items-center gap-3 px-3 py-2 text-xs")} role="status" data-testid="swarm-callout">
+      <AlertTriangle className="h-4 w-4 shrink-0" />
+      <span className="min-w-0 flex-1">{text}</span>
+      {action}
     </div>
   );
 }
 
-// ===== Overview =====
+// ===== Left list =====
 
-function OverviewTab({ run, now, terminal, onCancelRun, onCancelWorker, onOpenWorker, onReviewPlan }: {
-  run: SwarmRunDetailDTO;
-  now: number;
-  terminal: boolean;
-  onCancelRun: () => void;
-  onCancelWorker: (workerUuid: string) => void;
-  onOpenWorker: (workerUuid: string) => void;
-  onReviewPlan: () => void;
+function NavItem({ selected, onClick, icon, title, testId }: { selected: boolean; onClick: () => void; icon: React.ReactNode; title: string; testId: string }) {
+  return (
+    <Button
+      variant={selected ? "secondary" : "ghost"}
+      className="h-auto justify-start gap-2 px-2 py-2 text-sm font-medium"
+      onClick={onClick}
+      aria-current={selected ? "true" : undefined}
+      data-testid={testId}
+    >
+      {icon}
+      {title}
+    </Button>
+  );
+}
+
+function workerDuration(worker: SwarmWorkerDTO, now: number, f: SwarmFormat): string | null {
+  const first = [...worker.attempts].sort((a, b) => a.attempt - b.attempt)[0];
+  const start = first?.ackAt ?? first?.receivedAt ?? first?.createdAt ?? null;
+  if (!start) return null;
+  const last = currentAttemptOf(worker);
+  return f.duration(start, TERMINAL_WORKER.has(worker.status) ? last?.endedAt ?? null : null, now);
+}
+
+function WorkerStatePill({ health, className }: { health: WorkerHealth; className?: string }) {
+  const t = useTranslations("swarm");
+  const pill = (
+    <Badge className={cn(WORKER_PILL[health.state], className)} data-testid="swarm-worker-state" data-state={health.state}>
+      {t(`workerState.${health.state}`)}
+    </Badge>
+  );
+  if (!health.reason) return pill;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{pill}</TooltipTrigger>
+      <TooltipContent className="max-w-64">{t(`attention.${health.reason}`)}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function WorkerNavRow({ worker, health, selected, onClick, now, f }: {
+  worker: SwarmWorkerDTO; health: WorkerHealth; selected: boolean; onClick: () => void; now: number; f: SwarmFormat;
 }) {
   const t = useTranslations("swarm");
-  // The budget counts what the daemon probe counts (input + output + cache creation), never cache reads.
-  const budgetUsed = run.usage.budgetCountedTokens ?? run.usage.knownTotalTokens;
-  const budgetPct = run.budgetTokens ? Math.min(100, Math.round((budgetUsed / run.budgetTokens) * 100)) : null;
-  const deliveryOf = (worker: SwarmWorkerDTO) => run.deliveries.find((d) => d.uuid === worker.acceptedDeliveryUuid) ?? null;
+  const time = workerDuration(worker, now, f);
+  return (
+    <Button
+      variant={selected ? "secondary" : "ghost"}
+      className="h-auto flex-col items-stretch gap-1 whitespace-normal px-2 py-2 text-left font-normal"
+      onClick={onClick}
+      aria-current={selected ? "true" : undefined}
+      data-testid="swarm-worker-row"
+      data-worker={worker.uuid}
+    >
+      <span className="line-clamp-2 text-sm text-foreground">{worker.goal}</span>
+      <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span>{t("workerLabel", { index: worker.index })}</span>
+        {time && <span className="tabular-nums">{t("sep")}{time}</span>}
+        <WorkerStatePill health={health} className="ml-auto text-[10px]" />
+      </span>
+    </Button>
+  );
+}
+
+// ===== Result (finished run) =====
+
+function acceptedDelivery(run: SwarmRunDetailDTO, worker: SwarmWorkerDTO): SwarmDeliveryDTO | null {
+  return run.deliveries.find((d) => d.uuid === worker.acceptedDeliveryUuid) ??
+    run.deliveries.find((d) => d.workerUuid === worker.uuid && d.accepted) ?? null;
+}
+
+function ResultPane({ run, events, now, f, onSelectWorker }: {
+  run: SwarmRunDetailDTO;
+  events: SwarmRunEventDTO[];
+  now: number;
+  f: SwarmFormat;
+  onSelectWorker: (workerUuid: string) => void;
+}) {
+  const t = useTranslations("swarm");
+  const items = parseRunSummary(run.summary);
+  const workerByDelivery = new Map(run.deliveries.map((d) => [d.uuid, run.workers.find((w) => w.uuid === d.workerUuid) ?? null]));
+  const writable = run.mode === "writable";
+  const merged = run.workers.filter((w) => w.worktreeState === "merged");
   const retained = run.workers.filter((w) => w.worktreeState === "retained");
+  const conflicts = events.filter((e) => e.type === "conflict");
+
+  const copy = async () => {
+    const text = items.map((item) => item.text).join("\n\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(t("result.copied"));
+    } catch {
+      toast.error(t("result.copyFailed"));
+    }
+  };
 
   return (
-    <div className="flex flex-col gap-5 p-5">
-      <div className="flex flex-wrap items-center gap-2">
-        {run.status === "pending_confirmation" && (
-          <Button size="sm" onClick={onReviewPlan} data-testid="swarm-review-plan">{t("modal.reviewPlan")}</Button>
-        )}
-        {!terminal && run.status !== "aggregating" && (
-          <Button size="sm" variant="outline" className="text-destructive" onClick={onCancelRun} data-testid="swarm-cancel-run">
-            <Ban className="mr-1.5 h-3.5 w-3.5" />
-            {t(run.status === "requested" ? "cancel.request" : "cancel.run")}
-          </Button>
-        )}
-        {run.cancelReason && <span className="text-xs text-muted-foreground">{t("modal.cancelReason", { reason: codeLabel(t, "reason", run.cancelReason) })}</span>}
-      </div>
-
-      {run.requestGoal !== null && <RequestCard run={run} />}
-      {run.status === "requested" ? null : (
-      <>
-
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label={t("modal.workers")} value={`${run.workers.length}`} />
-        <Stat label={t("modal.knownTokens")} value={run.usage.knownTotalTokens.toLocaleString()} />
-        <Stat label={t("modal.unreportedTurns")} value={`${run.usage.unreportedTurns}`} />
-        <Stat label={t("modal.elapsed")} value={duration(t, run.startedAt, run.endedAt, now)} />
-      </section>
-
-      <section className="flex flex-col gap-2 rounded-md border border-border p-3" data-testid="swarm-budget">
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-medium text-foreground">{t("modal.budget")}</span>
-          <span className="text-muted-foreground tabular-nums">
-            {run.budgetTokens
-              ? t("modal.budgetProgress", { used: budgetUsed.toLocaleString(), budget: run.budgetTokens.toLocaleString() })
-              : t("modal.noRunBudget")}
-          </span>
-        </div>
-        {budgetPct !== null && <Progress value={budgetPct} aria-label={t("modal.budget")} />}
-        <p className="text-[11px] text-muted-foreground">
-          {t("modal.budgetLimits", {
-            tokens: run.workerBudgetTokens?.toLocaleString() ?? "—",
-            usd: run.workerBudgetUsd ?? "—",
-          })}
-          {run.usage.unreportedTurns > 0 && ` · ${t("modal.unreportedNote", { count: run.usage.unreportedTurns })}`}
+    <div className="flex flex-col gap-5 p-5" data-testid="swarm-result">
+      {run.status === "cancelled" && (
+        <p className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2 text-xs")} data-testid="swarm-cancel-reason">
+          {run.cancelReason ? t("result.cancelledBecause", { reason: codeLabel(t, "reason", run.cancelReason) }) : t("result.cancelled")}
         </p>
-        <p className="text-[11px] text-muted-foreground tabular-nums" data-testid="swarm-usage-breakdown">
-          {t("modal.usageBreakdown", {
-            input: run.usage.knownInputTokens.toLocaleString(),
-            output: run.usage.knownOutputTokens.toLocaleString(),
-            cacheRead: run.usage.knownCacheReadTokens.toLocaleString(),
-            cacheWrite: run.usage.knownCacheCreationTokens.toLocaleString(),
-          })}
-        </p>
-      </section>
+      )}
 
       <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-semibold text-foreground">{t("modal.workers")}</h3>
+        <div className="flex items-center gap-2">
+          <h3 className="text-sm font-semibold text-foreground">{t("result.summary")}</h3>
+          <div className="ml-auto flex items-center gap-1.5">
+            {items.length > 0 && (
+              <Button size="sm" variant="ghost" className="h-7 gap-1 px-2 text-muted-foreground" onClick={() => void copy()} data-testid="swarm-copy-summary">
+                <Copy className="h-3.5 w-3.5" />
+                {t("result.copy")}
+              </Button>
+            )}
+          </div>
+        </div>
+        {items.length === 0 ? (
+          <p className="text-xs text-muted-foreground" data-testid="swarm-summary-empty">{t("result.noSummary")}</p>
+        ) : (
+          <ol className="flex flex-col gap-2" data-testid="swarm-summary">
+            {items.map((item, i) => {
+              const worker = item.deliveryUuid ? workerByDelivery.get(item.deliveryUuid) ?? null : null;
+              return (
+                <li key={i} className="flex flex-col gap-1.5 rounded-md border border-border bg-card p-3 text-sm" data-testid="swarm-summary-item">
+                  <div className={cn("min-w-0 text-foreground [&_p]:my-1", MARKDOWN_LISTS)}>
+                    <MarkdownContent>{item.text}</MarkdownContent>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                    {worker && (
+                      <Button variant="link" className="h-auto p-0 text-[11px]" onClick={() => onSelectWorker(worker.uuid)} data-testid="swarm-summary-worker-link">
+                        {t("result.fromWorker", { index: worker.index })}
+                      </Button>
+                    )}
+                    {item.sha && <span className="font-mono">{item.sha.slice(0, 12)}</span>}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </section>
+
+      {writable && (merged.length > 0 || conflicts.length > 0 || retained.length > 0) && (
+        <section className="flex flex-col gap-2" data-testid="swarm-writable-outcome">
+          <h3 className="text-sm font-semibold text-foreground">{t("result.changes")}</h3>
+          {merged.map((worker) => {
+            const delivery = acceptedDelivery(run, worker);
+            const sha = delivery?.verifiedSha ?? delivery?.commitSha ?? null;
+            return (
+              <div key={worker.uuid} className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs" data-testid="swarm-merged">
+                <Badge className={SWARM_PILL.GREEN}>{t("result.merged")}</Badge>
+                <Button variant="link" className="h-auto p-0 text-xs text-foreground" onClick={() => onSelectWorker(worker.uuid)}>{worker.goal}</Button>
+                {sha && <span className="ml-auto font-mono text-muted-foreground">{sha.slice(0, 12)}</span>}
+              </div>
+            );
+          })}
+          {conflicts.map((event) => {
+            const worker = run.workers.find((w) => w.uuid === event.workerUuid);
+            const p = (event.payload ?? {}) as { files?: unknown; detail?: unknown; branch?: unknown };
+            const files = Array.isArray(p.files) ? p.files.filter((x): x is string => typeof x === "string") : [];
+            return (
+              <div key={event.seq} className={cn(SWARM_CALLOUT.RED, "flex flex-col gap-1 px-3 py-2 text-xs")} data-testid="swarm-conflict">
+                <p className="flex flex-wrap items-center gap-2 font-medium">
+                  {t("result.conflict", { worker: worker ? t("workerLabel", { index: worker.index }) : t("aWorker") })}
+                  {typeof p.branch === "string" && <span className="font-mono font-normal">{p.branch}</span>}
+                </p>
+                {files.length > 0 && <p className="font-mono">{files.join(", ")}</p>}
+                {typeof p.detail === "string" && p.detail && <p>{p.detail}</p>}
+              </div>
+            );
+          })}
+          {retained.length > 0 && (
+            <div className={cn(SWARM_CALLOUT.AMBER, "flex flex-col gap-1 px-3 py-2 text-xs")} data-testid="swarm-retained">
+              <p className="font-medium">{t("result.retained", { count: retained.length })}</p>
+              {retained.map((w) => <p key={w.uuid} className="font-mono">{w.worktreePath ?? w.branch ?? t("workerLabel", { index: w.index })}</p>)}
+            </div>
+          )}
+        </section>
+      )}
+
+      <section className="flex flex-col gap-2">
+        <h3 className="text-sm font-semibold text-foreground">{t("result.outputs")}</h3>
         <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-card">
           {run.workers.map((worker) => {
-            const delivery = deliveryOf(worker);
-            const usage = run.workerUsage?.[worker.uuid];
-            const first = worker.attempts[0];
-            const last = worker.attempts[worker.attempts.length - 1];
+            const delivery = acceptedDelivery(run, worker);
+            const health = deriveWorkerState(worker, null, now);
             return (
-              <div key={worker.uuid} className="flex flex-col gap-1.5 p-3 text-xs" data-testid="swarm-worker-row">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button variant="link" className="h-auto p-0 text-sm font-medium text-foreground" onClick={() => onOpenWorker(worker.uuid)}>
-                    {t("workerLabel", { index: worker.index })}
+              <div key={worker.uuid} className="flex flex-col gap-1.5 p-3 text-xs" data-testid="swarm-output-row">
+                <div className="flex items-center gap-2">
+                  <WorkerStatePill health={health} />
+                  <Button variant="link" className="h-auto min-w-0 truncate p-0 text-sm font-medium text-foreground" onClick={() => onSelectWorker(worker.uuid)}>
+                    {worker.goal}
                   </Button>
-                  <Badge className={workerStatusClass(worker.status)}>{label(t, "workerStatus", WORKER_STATUS_KEYS, worker.status)}</Badge>
-                  <span className="text-muted-foreground">{t("modal.attempts", { current: worker.currentAttempt, max: run.maxAttemptsPerWorker })}</span>
-                  <span className="text-muted-foreground">{duration(t, first?.ackAt ?? first?.createdAt ?? null, TERMINAL_WORKER.has(worker.status) ? last?.endedAt ?? null : null, now)}</span>
-                  <span className="text-muted-foreground">{t("modal.workerTokens", { tokens: (usage?.knownTotalTokens ?? 0).toLocaleString() })}</span>
-                  {!TERMINAL_WORKER.has(worker.status) && !terminal && (
-                    <Button variant="ghost" size="sm" className="ml-auto h-7 px-2 text-destructive" onClick={() => onCancelWorker(worker.uuid)} data-testid="swarm-cancel-worker">
-                      {t("cancel.worker")}
-                    </Button>
-                  )}
+                  <span className="ml-auto shrink-0 text-muted-foreground">{workerDuration(worker, now, f)}</span>
                 </div>
-                <p className="text-muted-foreground">{worker.goal}</p>
-                {run.mode === "writable" && (
-                  <p className="font-mono text-[11px] text-muted-foreground">
-                    {worker.branch ?? t("modal.noBranch")}
-                    {delivery?.commitSha ? ` @ ${delivery.commitSha.slice(0, 12)}` : ""}
-                    {worker.worktreeState ? ` · ${codeLabel(t, "worktree", worker.worktreeState)}` : ""}
-                  </p>
+                {delivery ? (
+                  <p className="line-clamp-3 text-muted-foreground">{plainPreview(delivery.summary)}</p>
+                ) : worker.failureReason ? (
+                  <p className="text-destructive">{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
+                ) : (
+                  <p className="text-muted-foreground">{t("worker.noOutput")}</p>
                 )}
-                {worker.failureReason && <p className="text-destructive">{t("modal.failureReason", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>}
               </div>
             );
           })}
         </div>
       </section>
+    </div>
+  );
+}
 
-      {retained.length > 0 && (
-        <section className="rounded-md bg-[#FFF3E0] p-3 text-xs text-[#B26A00] dark:bg-[#33240f] dark:text-[#F0B860]">
-          <p className="font-medium">{t("modal.retainedWorktrees")}</p>
-          {retained.map((w) => <p key={w.uuid} className="font-mono">{w.worktreePath ?? w.branch}</p>)}
+// ===== Progress (run still going) =====
+
+function latestProgress(events: SwarmRunEventDTO[], workerUuid: string): SwarmRunEventDTO | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.workerUuid === workerUuid && e.type === "progress" && payloadString(e.payload, "text")) return e;
+  }
+  return null;
+}
+
+function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker }: {
+  run: SwarmRunDetailDTO; events: SwarmRunEventDTO[]; now: number; f: SwarmFormat; agent: string; agentSubject: string; onSelectWorker: (uuid: string) => void;
+}) {
+  const t = useTranslations("swarm");
+  const presence = useAgentPresenceOptional();
+  const [planOpen, setPlanOpen] = useState(run.status === "pending_confirmation");
+  const clientType = presence?.connections.find((c) => c.agentUuid === run.mainAgentUuid)?.clientType ?? null;
+
+  if (run.status === "requested") {
+    const expiresIn = f.until(new Date(Date.parse(run.createdAt) + REQUEST_EXPIRY_MS).toISOString(), now);
+    return (
+      <div className="flex flex-col gap-4 p-5" data-testid="swarm-progress">
+        <section className={cn(SWARM_CALLOUT.NEUTRAL, "flex flex-col gap-2 p-3 text-xs")} data-testid="swarm-request-card">
+          <p className="flex items-center gap-1.5 font-semibold text-foreground">
+            <Hourglass className="h-3.5 w-3.5" />
+            {t("progress.waiting", { agent })}
+          </p>
+          <p>{t("request.waitingHint")}</p>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+            <dt className="font-medium">{t("request.goalLabel")}</dt>
+            <dd className="whitespace-pre-wrap text-foreground" data-testid="swarm-request-goal">{run.requestGoal}</dd>
+            <dt className="font-medium">{t("request.tier")}</dt>
+            <dd className="text-foreground" data-testid="swarm-request-tier-value">{budgetTierLabel(t, run.budgetTier)}</dd>
+            {expiresIn && (
+              <>
+                <dt className="font-medium">{t("progress.expires")}</dt>
+                <dd className="text-foreground" data-testid="swarm-request-expiry">{t("progress.expiresIn", { duration: expiresIn })}</dd>
+              </>
+            )}
+          </dl>
+        </section>
+      </div>
+    );
+  }
+
+  const finishing = run.status === "aggregating";
+  const completedAt = [...events].reverse().find((e) => e.type === "completed")?.createdAt ?? null;
+  const autoFinalizeIn = finishing && completedAt
+    ? f.until(new Date(Date.parse(completedAt) + AGGREGATION_TTL_MS).toISOString(), now)
+    : null;
+  const planExpiresIn = run.status === "pending_confirmation"
+    ? f.until(new Date(Date.parse(run.updatedAt ?? run.createdAt) + PLAN_EXPIRY_MS).toISOString(), now)
+    : null;
+
+  return (
+    <div className="flex flex-col gap-5 p-5" data-testid="swarm-progress">
+      {finishing && (
+        <p className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2 text-xs")} data-testid="swarm-finishing">
+          {t("progress.finishing", { agent: agentSubject })}
+          {autoFinalizeIn && <>{t("sep")}{t("progress.autoFinalizeIn", { duration: autoFinalizeIn })}</>}
+        </p>
+      )}
+      {planExpiresIn && <p className="text-xs text-muted-foreground">{t("progress.planExpiresIn", { duration: planExpiresIn })}</p>}
+
+      {run.status !== "pending_confirmation" && run.workers.length > 0 && (
+        <section className="flex flex-col gap-2">
+          <h3 className="text-sm font-semibold text-foreground">{t("progress.latest")}</h3>
+          <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-card">
+            {run.workers.map((worker) => {
+              const health = deriveWorkerState(worker, presence?.connections ?? null, now);
+              const progress = latestProgress(events, worker.uuid);
+              const delivery = acceptedDelivery(run, worker);
+              let line: string;
+              if (delivery) line = plainPreview(delivery.summary);
+              else if (worker.failureReason) line = t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) });
+              else if (health.reason) line = t(`attention.${health.reason}`);
+              else if (progress) line = payloadString(progress.payload, "text") ?? "";
+              else line = t(health.state === "queued" ? "progress.queued" : "progress.working");
+              return (
+                <div key={worker.uuid} className="flex flex-col gap-1 p-3 text-xs" data-testid="swarm-progress-row">
+                  <div className="flex items-center gap-2">
+                    <WorkerStatePill health={health} />
+                    <Button variant="link" className="h-auto min-w-0 truncate p-0 text-sm font-medium text-foreground" onClick={() => onSelectWorker(worker.uuid)}>
+                      {worker.goal}
+                    </Button>
+                    {health.retries > 0 && <Badge variant="outline" className="text-[10px]">{t("worker.retried", { count: health.retries })}</Badge>}
+                    <span className="ml-auto shrink-0 text-muted-foreground">{progress ? f.ago(progress.createdAt, now) : workerDuration(worker, now, f)}</span>
+                  </div>
+                  <p className="line-clamp-2 text-muted-foreground">{line}</p>
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
-      </>
-      )}
+
+      <Collapsible open={planOpen} onOpenChange={setPlanOpen}>
+        <CollapsibleTrigger asChild>
+          <Button variant="ghost" size="sm" className="group -ml-2 h-8 w-fit gap-1 px-2 text-sm font-semibold text-foreground" data-testid="swarm-plan-toggle">
+            <ChevronRight className="h-4 w-4 transition-transform group-data-[state=open]:rotate-90" />
+            {t("progress.plan")}
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="pt-2">
+          <PlanSummary plan={planSummaryFromRun(run)} clientType={clientType} planVersion={run.planVersion} />
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   );
 }
 
-/**
- * The user's goal request (simplify-swarm-goal-entry): while `requested` it reads as
- * waiting for the main agent to plan; after launch it stays as the original ask.
- */
-function RequestCard({ run }: { run: SwarmRunDetailDTO }) {
+// ===== Worker =====
+
+function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
+  run: SwarmRunDetailDTO; worker: SwarmWorkerDTO; events: SwarmRunEventDTO[]; now: number; f: SwarmFormat; onCancelWorker: () => void;
+}) {
   const t = useTranslations("swarm");
-  const waiting = run.status === "requested";
-  return (
-    <section
-      className={cn(
-        "flex flex-col gap-2 rounded-md p-3 text-xs",
-        waiting ? SWARM_PILL.AMBER : "border border-border bg-card text-muted-foreground",
-      )}
-      data-testid="swarm-request-card"
-    >
-      <p className="flex items-center gap-1.5 font-semibold">
-        <Hourglass className="h-3.5 w-3.5" />
-        {waiting ? t("runStatus.requested") : t("request.originalRequest")}
-      </p>
-      {waiting && <p>{t("request.waitingHint")}</p>}
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-        <dt className="font-medium">{t("request.goal")}</dt>
-        <dd className="whitespace-pre-wrap text-foreground" data-testid="swarm-request-goal">{run.requestGoal}</dd>
-        <dt className="font-medium">{t("request.tier")}</dt>
-        <dd className="text-foreground" data-testid="swarm-request-tier-value">{budgetTierLabel(t, run.budgetTier)}</dd>
-      </dl>
-    </section>
-  );
-}
+  const presence = useAgentPresenceOptional();
+  const modal = useSwarmModalOptional();
+  const health = deriveWorkerState(worker, presence?.connections ?? null, now);
+  const delivery = acceptedDelivery(run, worker);
+  const current = currentAttemptOf(worker);
+  const progress = latestProgress(events, worker.uuid);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const active = !TERMINAL_WORKER.has(worker.status) && !isTerminalRunStatus(run.status);
 
-function Stat({ label: text, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-md border border-border bg-card p-3">
-      <p className="text-[11px] text-muted-foreground">{text}</p>
-      <p className="text-sm font-semibold text-foreground tabular-nums">{value}</p>
-    </div>
-  );
-}
+  const sessionUuid = current?.daemonSessionUuid ?? null;
+  const openSession = presence && sessionUuid
+    ? () => {
+      const connection = current?.connectionUuid ? presence.connections.find((c) => c.uuid === current.connectionUuid) ?? null : null;
+      modal?.closeSwarmRun();
+      presence.openChatForActiveSession({
+        sessionUuid,
+        ideaUuid: run.rootIdeaUuid,
+        agentUuid: connection?.agentUuid ?? run.mainAgentUuid,
+        originConnectionUuid: current?.connectionUuid ?? null,
+        activities: new Set(),
+        agentName: connection?.agentName ?? null,
+        host: connection?.host ?? null,
+        cwd: connection?.cwd ?? null,
+        connectionAvailable: !!connection,
+        canOpen: true,
+      });
+    }
+    : null;
 
-// ===== Worker detail =====
-
-function WorkerDetail({ run, worker, events, now }: { run: SwarmRunDetailDTO; worker: SwarmWorkerDTO; events: SwarmRunEventDTO[]; now: number }) {
-  const t = useTranslations("swarm");
-  const attempts = [...worker.attempts].sort((a, b) => b.attempt - a.attempt);
   return (
-    <div className="flex flex-col gap-4 p-5" data-testid="swarm-worker-detail">
-      <div className="flex flex-col gap-1">
-        <h3 className="text-sm font-semibold text-foreground">{t("workerLabel", { index: worker.index })}</h3>
-        <p className="text-xs text-muted-foreground">{worker.goal}</p>
-        <p className="text-xs text-muted-foreground">{t("plan.expectedOutput")}: {worker.expectedOutput}</p>
-        {worker.writeScope.length > 0 && <p className="font-mono text-[11px] text-muted-foreground">{worker.writeScope.join(", ")}</p>}
+    <div className="flex flex-col gap-5 p-5" data-testid="swarm-worker-detail">
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>{t("workerLabel", { index: worker.index })}</span>
+          <WorkerStatePill health={health} />
+          {health.retries > 0 && <Badge variant="outline" className="text-[10px]" data-testid="swarm-retried">{t("worker.retried", { count: health.retries })}</Badge>}
+          {workerDuration(worker, now, f) && <span className="tabular-nums">{workerDuration(worker, now, f)}</span>}
+        </div>
+        <h3 className="whitespace-pre-wrap text-base font-semibold text-foreground">{worker.goal}</h3>
+        <p className="text-xs text-muted-foreground">{t("planSummary.expects", { output: worker.expectedOutput })}</p>
+        {health.reason && <p className={cn(SWARM_CALLOUT.AMBER, "mt-1 px-3 py-2 text-xs")}>{t(`attention.${health.reason}`)}</p>}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {openSession ? (
+            <Button size="sm" variant="outline" onClick={openSession} data-testid="swarm-open-session">
+              <MessagesSquare className="mr-1.5 h-3.5 w-3.5" />
+              {t("worker.openSession")}
+            </Button>
+          ) : (
+            <span className="text-xs text-muted-foreground" data-testid="swarm-no-session">{t("worker.noSession")}</span>
+          )}
+          {active && (
+            <Button size="sm" variant="ghost" className="text-destructive" onClick={onCancelWorker} data-testid="swarm-cancel-worker">
+              {t("cancel.worker")}
+            </Button>
+          )}
+        </div>
       </div>
+
+      <section className="flex flex-col gap-2" data-testid="swarm-worker-output">
+        <h4 className="text-sm font-semibold text-foreground">{t("worker.output")}</h4>
+        {delivery ? (
+          <div className={cn("rounded-md border border-border bg-card p-3 text-sm text-foreground", MARKDOWN_LISTS)}>
+            {delivery.outcome !== "succeeded" && <Badge className={cn(SWARM_PILL.RED, "mb-2")}>{t("worker.reportedFailure")}</Badge>}
+            <MarkdownContent>{delivery.summary}</MarkdownContent>
+          </div>
+        ) : worker.failureReason ? (
+          <p className={cn(SWARM_CALLOUT.RED, "px-3 py-2 text-xs")}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
+        ) : (
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <p>{t(TERMINAL_WORKER.has(worker.status) ? "worker.noOutput" : "worker.stillWorking")}</p>
+            {progress && (
+              <p className="rounded-md border border-border bg-card px-3 py-2 text-foreground" data-testid="swarm-worker-progress">
+                {t("worker.latestProgress", { text: payloadString(progress.payload, "text") ?? "", ago: f.ago(progress.createdAt, now) })}
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
+      <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
+        <CollapsibleTrigger asChild>
+          <Button variant="ghost" size="sm" className="group -ml-2 h-8 w-fit gap-1 px-2 text-muted-foreground hover:text-foreground" data-testid="swarm-worker-details-toggle">
+            <ChevronRight className="h-4 w-4 transition-transform group-data-[state=open]:rotate-90" />
+            {t("details.title")}
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="flex flex-col gap-4 pt-2" data-testid="swarm-worker-details">
+          <WorkerDetails run={run} worker={worker} events={events} now={now} f={f} />
+        </CollapsibleContent>
+      </Collapsible>
+    </div>
+  );
+}
+
+const LIVENESS_CLASS: Record<Liveness, string> = {
+  awaiting_receipt: SWARM_PILL.GREY,
+  awaiting_ack: SWARM_PILL.AMBER,
+  alive: SWARM_PILL.GREEN,
+  stalled: SWARM_PILL.RED,
+  ended: SWARM_PILL.GREY,
+};
+
+const ATTEMPT_NOTABLE = new Set([
+  "delivery_rejected_stale", "late_exit", "delivery_late", "heartbeat_stalled", "attempt_lost", "attempt_timed_out",
+  "worktree_busy", "delivery_unverified", "delivery_verified", "retry",
+]);
+
+function WorkerDetails({ run, worker, events, now, f }: {
+  run: SwarmRunDetailDTO; worker: SwarmWorkerDTO; events: SwarmRunEventDTO[]; now: number; f: SwarmFormat;
+}) {
+  const t = useTranslations("swarm");
+  const usage = run.workerUsage?.[worker.uuid];
+  const attempts = [...worker.attempts].sort((a, b) => b.attempt - a.attempt);
+  const delivery = acceptedDelivery(run, worker);
+  return (
+    <>
       {attempts.length === 0 && <p className="text-xs text-muted-foreground">{t("worker.noAttempts")}</p>}
       {attempts.map((attempt) => (
         <AttemptCard
@@ -576,105 +1059,134 @@ function WorkerDetail({ run, worker, events, now }: { run: SwarmRunDetailDTO; wo
           attempt={attempt}
           current={attempt.attempt === worker.currentAttempt}
           deliveries={run.deliveries.filter((d) => d.workerUuid === worker.uuid && d.attempt === attempt.attempt)}
-          events={events.filter((e) => e.workerUuid === worker.uuid && e.attempt === attempt.attempt)}
+          events={events.filter((e) => e.workerUuid === worker.uuid && e.attempt === attempt.attempt && ATTEMPT_NOTABLE.has(e.type))}
           now={now}
+          f={f}
         />
       ))}
-    </div>
+
+      <section className="flex flex-col gap-1 rounded-md border border-border p-3 text-[11px] text-muted-foreground" data-testid="swarm-usage-breakdown">
+        <p className="text-xs font-medium text-foreground">{t("details.tokens")}</p>
+        {usage ? (
+          <>
+            <p className="tabular-nums">{t("details.budgetCounted", { tokens: f.number(budgetCounted(usage)) })}</p>
+            <p className="tabular-nums">
+              {t("details.usageBreakdown", {
+                input: f.number(usage.knownInputTokens),
+                output: f.number(usage.knownOutputTokens),
+                cacheRead: f.number(usage.knownCacheReadTokens),
+                cacheWrite: f.number(usage.knownCacheCreationTokens),
+              })}
+            </p>
+            {usage.unreportedTurns > 0 && <p>{t("details.unreportedNote", { count: usage.unreportedTurns })}</p>}
+          </>
+        ) : (
+          <p>{t("details.noUsage")}</p>
+        )}
+        <p>{t("details.caps", { tokens: f.number(run.workerBudgetTokens), usd: run.workerBudgetUsd !== null ? f.usd(run.workerBudgetUsd) : t("none") })}</p>
+      </section>
+
+      {(run.mode === "writable" || worker.branch) && (
+        <section className="flex flex-col gap-1 rounded-md border border-border p-3 text-[11px] text-muted-foreground" data-testid="swarm-git-details">
+          <p className="text-xs font-medium text-foreground">{t("details.git")}</p>
+          <Kv k={t("details.branch")} v={worker.branch ?? t("none")} />
+          <Kv k={t("details.commit")} v={delivery?.commitSha ? delivery.commitSha.slice(0, 12) : t("none")} />
+          {delivery?.shaVerification && <Kv k={t("details.shaCheck")} v={enumLabel(t, "codes.shaVerification", delivery.shaVerification)} />}
+          <Kv k={t("details.worktree")} v={worker.worktreeState ? codeLabel(t, "worktree", worker.worktreeState) : t("none")} />
+          {worker.worktreePath && <Kv k={t("details.path")} v={worker.worktreePath} />}
+          {worker.writeScope.length > 0 && <Kv k={t("plan.writeScope")} v={worker.writeScope.join(", ")} />}
+        </section>
+      )}
+    </>
   );
 }
 
-function AttemptCard({ attempt, current, deliveries, events, now }: {
-  attempt: SwarmAttemptDTO; current: boolean; deliveries: SwarmDeliveryDTO[]; events: SwarmRunEventDTO[]; now: number;
+function AttemptCard({ attempt, current, deliveries, events, now, f }: {
+  attempt: SwarmAttemptDTO; current: boolean; deliveries: SwarmDeliveryDTO[]; events: SwarmRunEventDTO[]; now: number; f: SwarmFormat;
 }) {
   const t = useTranslations("swarm");
   const presence = useAgentPresenceOptional();
+  const [open, setOpen] = useState(current);
   const connection = attempt.connectionUuid ? presence?.connections.find((c) => c.uuid === attempt.connectionUuid) ?? null : null;
   const liveness = attemptLiveness(attempt, now);
   const accepted = deliveries.find((d) => d.accepted) ?? null;
   const late = deliveries.filter((d) => !d.accepted);
-  const notable = events.filter((e) => ["delivery_rejected_stale", "late_exit", "delivery_late", "heartbeat_stalled", "attempt_lost", "attempt_timed_out", "worktree_busy", "delivery_unverified"].includes(e.type));
 
   return (
-    <section className="flex flex-col gap-3 rounded-md border border-border bg-card p-4" data-testid="swarm-attempt">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-medium text-foreground">{t("worker.attempt", { attempt: attempt.attempt })}</span>
-        <Badge className={attemptStatusClass(attempt.status)}>{label(t, "attemptStatus", ATTEMPT_STATUS_KEYS, attempt.status)}</Badge>
-        {current && <Badge variant="outline">{t("worker.current")}</Badge>}
-      </div>
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <section className="flex flex-col gap-3 rounded-md border border-border bg-card p-3" data-testid="swarm-attempt">
+        <CollapsibleTrigger asChild>
+          <Button variant="ghost" size="sm" className="group -m-1 h-7 w-fit gap-2 px-1">
+            <ChevronRight className="h-3.5 w-3.5 transition-transform group-data-[state=open]:rotate-90" />
+            <span className="text-sm font-medium text-foreground">{t("worker.attempt", { attempt: attempt.attempt })}</span>
+            <Badge className={attemptStatusClass(attempt.status)}>{enumLabel(t, "attemptStatus", attempt.status)}</Badge>
+            {current && <Badge variant="outline">{t("worker.current")}</Badge>}
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="flex flex-col gap-3">
+          {/* Three separate signals — never one combined dot. */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <Signal title={t("signal.connection")} testId="swarm-signal-connection">
+              {!attempt.connectionUuid ? (
+                <Badge className={SWARM_PILL.GREY}>{t("signal.connectionNone")}</Badge>
+              ) : !connection ? (
+                <Badge className={SWARM_PILL.GREY}>{t("signal.connectionUnknown")}</Badge>
+              ) : connection.effectiveStatus === "online" ? (
+                <Badge className={SWARM_PILL.GREEN}>{t("signal.online")}</Badge>
+              ) : (
+                <>
+                  <Badge className={SWARM_PILL.RED}>{t("signal.offline")}</Badge>
+                  <span className="text-[11px] text-muted-foreground">{t("signal.lastSeen", { ago: f.ago(connection.lastSeenAt, now) })}</span>
+                </>
+              )}
+            </Signal>
+            <Signal title={t("signal.liveness")} testId="swarm-signal-liveness">
+              <Badge className={LIVENESS_CLASS[liveness]} data-liveness={liveness}>{t(`liveness.${liveness}`)}</Badge>
+              {attempt.ackAt && <span className="text-[11px] text-muted-foreground">{t("signal.lastHeartbeat", { ago: f.ago(attempt.lastHeartbeatAt ?? attempt.ackAt, now) })}</span>}
+            </Signal>
+            <Signal title={t("signal.delivery")} testId="swarm-signal-delivery">
+              {accepted ? (
+                <Badge className={accepted.outcome === "succeeded" ? SWARM_PILL.GREEN : SWARM_PILL.RED}>{t(`delivery.accepted_${accepted.outcome === "succeeded" ? "succeeded" : "failed"}`)}</Badge>
+              ) : (
+                <Badge className={SWARM_PILL.GREY}>{t("delivery.none")}</Badge>
+              )}
+              {late.length > 0 && <Badge className={SWARM_PILL.AMBER}>{t("delivery.late", { count: late.length })}</Badge>}
+            </Signal>
+          </div>
 
-      {/* Three separate signals — never one combined dot. */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <Signal title={t("signal.connection")} testId="swarm-signal-connection">
-          {!attempt.connectionUuid ? (
-            <Badge className={SWARM_PILL.GREY}>{t("signal.connectionNone")}</Badge>
-          ) : !connection ? (
-            <Badge className={SWARM_PILL.GREY}>{t("signal.connectionUnknown")}</Badge>
-          ) : connection.effectiveStatus === "online" ? (
-            <Badge className={SWARM_PILL.GREEN}>{t("signal.online")}</Badge>
-          ) : (
-            <>
-              <Badge className={SWARM_PILL.RED}>{t("signal.offline")}</Badge>
-              <span className="text-[11px] text-muted-foreground">{t("signal.lastSeen", { ago: ago(t, connection.lastSeenAt, now) })}</span>
-            </>
-          )}
-        </Signal>
-        <Signal title={t("signal.liveness")} testId="swarm-signal-liveness">
-          <Badge className={LIVENESS_CLASS[liveness]} data-liveness={liveness}>{t(`liveness.${liveness}`)}</Badge>
-          {attempt.ackAt && <span className="text-[11px] text-muted-foreground">{t("signal.lastHeartbeat", { ago: ago(t, attempt.lastHeartbeatAt ?? attempt.ackAt, now) })}</span>}
-        </Signal>
-        <Signal title={t("signal.delivery")} testId="swarm-signal-delivery">
-          {accepted ? (
-            <Badge className={accepted.outcome === "succeeded" ? SWARM_PILL.GREEN : SWARM_PILL.RED}>{t(`delivery.accepted_${accepted.outcome === "succeeded" ? "succeeded" : "failed"}`)}</Badge>
-          ) : (
-            <Badge className={SWARM_PILL.GREY}>{t("delivery.none")}</Badge>
-          )}
-          {late.length > 0 && <Badge className={SWARM_PILL.AMBER}>{t("delivery.late", { count: late.length })}</Badge>}
-        </Signal>
-      </div>
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-muted-foreground sm:grid-cols-4">
+            <Kv k={t("details.receivedAt")} v={f.time(attempt.receivedAt)} />
+            <Kv k={t("details.startedAt")} v={f.time(attempt.ackAt)} />
+            <Kv k={t("details.lastHeartbeatAt")} v={f.time(attempt.lastHeartbeatAt)} />
+            <Kv k={t("details.deadlineAt")} v={f.time(attempt.deadlineAt)} />
+            <Kv k={t("details.readonlyEnforcement")} v={codeLabel(t, "readonly", attempt.readonlyEnforcement)} />
+            <Kv k={t("details.budgetEnforcement")} v={codeLabel(t, "budget", attempt.budgetEnforcement)} />
+            <Kv k={t("details.credentialIsolation")} v={codeLabel(t, "isolation", attempt.credentialIsolation)} />
+            <Kv k={t("details.endedAt")} v={f.time(attempt.endedAt)} />
+          </dl>
+          {attempt.failureReason && <p className="text-xs text-destructive">{t("worker.failedBecause", { reason: codeLabel(t, "reason", attempt.failureReason) })}</p>}
 
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-muted-foreground sm:grid-cols-4">
-        <Kv k={t("worker.receivedAt")} v={clock(attempt.receivedAt)} />
-        <Kv k={t("worker.ackAt")} v={clock(attempt.ackAt)} />
-        <Kv k={t("worker.lastHeartbeatAt")} v={clock(attempt.lastHeartbeatAt)} />
-        <Kv k={t("worker.deadlineAt")} v={clock(attempt.deadlineAt)} />
-        <Kv k={t("worker.readonlyEnforcement")} v={codeLabel(t, "readonly", attempt.readonlyEnforcement)} />
-        <Kv k={t("worker.budgetEnforcement")} v={codeLabel(t, "budget", attempt.budgetEnforcement)} />
-        <Kv k={t("worker.credentialIsolation")} v={codeLabel(t, "isolation", attempt.credentialIsolation)} />
-        <Kv k={t("worker.endedAt")} v={clock(attempt.endedAt)} />
-      </dl>
-      {attempt.failureReason && <p className="text-xs text-destructive">{t("modal.failureReason", { reason: codeLabel(t, "reason", attempt.failureReason) })}</p>}
-
-      {deliveries.length > 0 && (
-        <div className="flex flex-col gap-2">
-          {deliveries.map((d) => (
-            <div key={d.uuid} className={cn("rounded-md border p-2 text-xs", d.accepted ? "border-border" : "border-dashed border-border opacity-80")} data-testid="swarm-delivery">
-              <div className="mb-1 flex items-center gap-2">
-                <Badge className={d.accepted ? (d.outcome === "succeeded" ? SWARM_PILL.GREEN : SWARM_PILL.RED) : SWARM_PILL.AMBER}>
-                  {d.accepted ? t(`delivery.accepted_${d.outcome === "succeeded" ? "succeeded" : "failed"}`) : t("delivery.lateOne")}
-                </Badge>
-                {d.commitSha && <span className="font-mono text-muted-foreground">{d.commitSha.slice(0, 12)}</span>}
-              </div>
-              <p className="whitespace-pre-wrap text-foreground">{d.summary}</p>
+          {late.map((d) => (
+            <div key={d.uuid} className="rounded-md border border-dashed border-border p-2 text-xs opacity-80" data-testid="swarm-delivery">
+              <Badge className={cn(SWARM_PILL.AMBER, "mb-1")}>{t("delivery.lateOne")}</Badge>
+              <p className="line-clamp-4 whitespace-pre-wrap text-foreground">{d.summary}</p>
             </div>
           ))}
-        </div>
-      )}
 
-      {notable.length > 0 && (
-        <ul className="flex flex-col gap-1" data-testid="swarm-attempt-events">
-          {notable.map((e) => (
-            <li key={e.seq} className="flex items-center gap-2 text-xs">
-              <Badge className={eventToneClass(e.type)}>{label(t, "eventType", EVENT_TYPE_KEYS, e.type)}</Badge>
-              <span className="text-muted-foreground">{clock(e.createdAt)}</span>
-              {eventDetail(e.payload) && <span className="truncate text-muted-foreground">{eventDetail(e.payload)}</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <AttemptTranscript daemonSessionUuid={attempt.daemonSessionUuid} />
-    </section>
+          {events.length > 0 && (
+            <ul className="flex flex-col gap-1" data-testid="swarm-attempt-events">
+              {events.map((e) => (
+                <li key={e.seq} className="flex items-center gap-2 text-xs">
+                  <Badge className={eventToneClass(e.type)}>{enumLabel(t, "eventType", e.type)}</Badge>
+                  <span className="text-muted-foreground tabular-nums">{f.time(e.createdAt)}</span>
+                  {eventLine(t, e.payload) && <span className="truncate text-muted-foreground">{eventLine(t, e.payload)}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CollapsibleContent>
+      </section>
+    </Collapsible>
   );
 }
 
@@ -689,110 +1201,94 @@ function Signal({ title, children, testId }: { title: string; children: React.Re
 
 function Kv({ k, v }: { k: string; v: string }) {
   return (
-    <div className="flex flex-col">
+    <div className="flex min-w-0 flex-col">
       <dt>{k}</dt>
-      <dd className="font-mono text-foreground">{v}</dd>
+      <dd className="break-all font-mono text-foreground">{v}</dd>
     </div>
   );
 }
 
-type TranscriptState =
-  | { kind: "idle" }
-  | { kind: "loading" }
-  | { kind: "ready"; detail: SessionDetailView }
-  | { kind: "hidden" }
-  | { kind: "error" };
+// ===== Activity =====
 
-/** Transcript under the existing owner/self read rule: renders only on a 200. */
-export function AttemptTranscript({ daemonSessionUuid }: { daemonSessionUuid: string | null }) {
-  const t = useTranslations("swarm");
-  const [state, setState] = useState<TranscriptState>({ kind: "idle" });
-  const executionsByUuid = useMemo(() => new Map(), []);
-
-  useEffect(() => {
-    if (!daemonSessionUuid) return;
-    let cancelled = false;
-    setState({ kind: "loading" });
-    void (async () => {
-      try {
-        const res = await authFetch(`/api/daemon-sessions/${encodeURIComponent(daemonSessionUuid)}`);
-        if (cancelled) return;
-        if (res.status === 403 || res.status === 404) {
-          setState({ kind: "hidden" });
-          return;
-        }
-        const body = await res.json();
-        if (cancelled) return;
-        if (res.ok && body?.success) setState({ kind: "ready", detail: body.data as SessionDetailView });
-        else setState({ kind: "error" });
-      } catch {
-        if (!cancelled) setState({ kind: "error" });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [daemonSessionUuid]);
-
-  if (!daemonSessionUuid) {
-    return <p className="text-xs text-muted-foreground" data-testid="swarm-transcript-none">{t("transcript.none")}</p>;
+/** One plain-language sentence for a notable event (no infrastructure terms). */
+export function activitySentence(t: T, event: SwarmRunEventDTO, workerIndex: number | undefined): string {
+  const worker = workerIndex !== undefined ? t("workerLabel", { index: workerIndex }) : t("aWorker");
+  const reasonCode = payloadString(event.payload, "reason");
+  const key = `activity.${event.type}`;
+  const text = t.has(key) ? t(key, { worker }) : enumLabel(t, "eventType", event.type);
+  if (reasonCode && ["retry", "worker_failed", "worker_cancelled", "attempt_lost", "attempt_timed_out", "cancelled", "worktree_retained"].includes(event.type)) {
+    return t("activity.withReason", { text, reason: codeLabel(t, "reason", reasonCode) });
   }
-  if (state.kind === "hidden") {
-    return (
-      <p className="flex items-center gap-1.5 rounded-md bg-secondary px-3 py-2 text-xs text-muted-foreground" data-testid="swarm-transcript-owner-only">
-        <Lock className="h-3.5 w-3.5" />
-        {t("transcript.ownerOnly")}
-      </p>
-    );
-  }
-  if (state.kind === "error") return <p className="text-xs text-destructive">{t("transcript.error")}</p>;
-  if (state.kind !== "ready") {
-    return <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{t("transcript.loading")}</p>;
-  }
-  return (
-    <div className="flex h-[420px] min-h-0 flex-col overflow-hidden rounded-md border border-border" data-testid="swarm-transcript">
-      <TranscriptView
-        session={state.detail.session}
-        turns={state.detail.turns}
-        title={t("transcript.title")}
-        loading={false}
-        error={false}
-        originConnection={null}
-        originOnline={false}
-        sessionExecutions={[]}
-        executionsByUuid={executionsByUuid}
-        hasMoreEarlier={false}
-        loadingEarlier={false}
-        onLoadEarlier={() => {}}
-      />
-    </div>
-  );
+  return text;
 }
 
-// ===== Message board =====
-
-function MessageBoard({ events, workers }: { events: SwarmRunEventDTO[]; workers: SwarmWorkerDTO[] }) {
+function ActivityPanel({ open, onOpenChange, events, workers, f }: {
+  open: boolean; onOpenChange: (open: boolean) => void; events: SwarmRunEventDTO[]; workers: SwarmWorkerDTO[]; f: SwarmFormat;
+}) {
   const t = useTranslations("swarm");
+  const [all, setAll] = useState(false);
   const indexOf = new Map(workers.map((w) => [w.uuid, w.index]));
-  if (events.length === 0) return <p className="p-5 text-sm text-muted-foreground">{t("board.empty")}</p>;
+  const notable = events.filter((e) => NOTABLE_EVENTS.has(e.type));
+  const shown = [...(all ? events : notable)].reverse();
+
   return (
-    <ol className="flex flex-col divide-y divide-border p-2" data-testid="swarm-message-board">
-      {events.map((event) => {
-        const detail = eventDetail(event.payload);
-        const worker = event.workerUuid ? indexOf.get(event.workerUuid) : undefined;
-        return (
-          <li key={event.seq} className="flex flex-col gap-1 px-3 py-2 text-xs" data-seq={event.seq} data-testid="swarm-event">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-muted-foreground tabular-nums">#{event.seq}</span>
-              <Badge className={eventToneClass(event.type)}>{label(t, "eventType", EVENT_TYPE_KEYS, event.type)}</Badge>
-              {worker !== undefined && <span className="text-muted-foreground">{t("workerLabel", { index: worker })}{event.attempt ? ` · ${t("worker.attempt", { attempt: event.attempt })}` : ""}</span>}
-              <span className="text-foreground">{event.actorLabel}</span>
-              <span className="ml-auto text-muted-foreground">{new Date(event.createdAt).toLocaleString()}</span>
-            </div>
-            {detail && <p className="whitespace-pre-wrap break-words text-muted-foreground">{detail}</p>}
-          </li>
-        );
-      })}
-    </ol>
+    <Collapsible open={open} onOpenChange={onOpenChange} className="flex shrink-0 flex-col border-t border-border">
+      <div className="flex items-center gap-2 px-5 py-2">
+        <CollapsibleTrigger asChild>
+          <Button variant="ghost" size="sm" className="group -ml-2 h-8 gap-1.5 px-2 text-sm font-medium text-foreground" data-testid="swarm-activity-toggle">
+            <ChevronRight className="h-4 w-4 transition-transform group-data-[state=open]:rotate-90" />
+            <ActivityIcon className="h-4 w-4 text-muted-foreground" />
+            {t("activityPanel.title", { count: notable.length })}
+          </Button>
+        </CollapsibleTrigger>
+        {open && (
+          <div className="ml-auto flex items-center gap-2">
+            <Switch id="swarm-activity-all" checked={all} onCheckedChange={setAll} data-testid="swarm-activity-all" />
+            <Label htmlFor="swarm-activity-all" className="text-xs font-normal text-muted-foreground">{t("activityPanel.showAll")}</Label>
+          </div>
+        )}
+      </div>
+      <CollapsibleContent>
+        <ScrollArea className="h-[30vh] border-t border-border">
+          {shown.length === 0 ? (
+            <p className="p-5 text-sm text-muted-foreground">{t("activityPanel.empty")}</p>
+          ) : all ? (
+            <ol className="flex flex-col divide-y divide-border px-3 py-1" data-testid="swarm-event-log">
+              {shown.map((event) => {
+                const detail = eventLine(t, event.payload);
+                const worker = event.workerUuid ? indexOf.get(event.workerUuid) : undefined;
+                return (
+                  <li key={event.seq} className="flex flex-col gap-1 px-2 py-2 text-xs" data-seq={event.seq} data-testid="swarm-event">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge className={eventToneClass(event.type)}>{enumLabel(t, "eventType", event.type)}</Badge>
+                      {worker !== undefined && (
+                        <span className="text-muted-foreground">
+                          {event.attempt
+                            ? t("activityPanel.workerAttempt", { index: worker, attempt: event.attempt })
+                            : t("workerLabel", { index: worker })}
+                        </span>
+                      )}
+                      <span className="text-foreground">{event.actorLabel}</span>
+                      <span className="ml-auto text-muted-foreground tabular-nums">{f.dateTime(event.createdAt)}</span>
+                    </div>
+                    {detail && <p className="whitespace-pre-wrap break-words text-muted-foreground">{detail}</p>}
+                  </li>
+                );
+              })}
+            </ol>
+          ) : (
+            <ol className="flex flex-col px-5 py-2" data-testid="swarm-activity">
+              {shown.map((event) => (
+                <li key={event.seq} className="flex items-start gap-3 py-1.5 text-xs" data-seq={event.seq} data-testid="swarm-activity-item">
+                  <span className={cn("mt-1 h-2 w-2 shrink-0 rounded-full", eventDotClass(event.type))} aria-hidden="true" />
+                  <span className="min-w-0 flex-1 text-foreground">{activitySentence(t, event, event.workerUuid ? indexOf.get(event.workerUuid) : undefined)}</span>
+                  <span className="shrink-0 text-muted-foreground tabular-nums" title={f.dateTime(event.createdAt)}>{f.time(event.createdAt)}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </ScrollArea>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

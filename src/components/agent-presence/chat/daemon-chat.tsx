@@ -38,6 +38,7 @@ import { authFetch } from "@/lib/auth-client";
 import { clientLogger } from "@/lib/logger-client";
 import { parseSessionAnchor } from "@/lib/session-anchor";
 import { swarmSessionLabel } from "./conversation-groups";
+import { SwarmSessionBackLink } from "@/components/swarm/swarm-session-link";
 import { useAgentPresence } from "@/contexts/agent-presence-context";
 import type { ExecutionView } from "../types";
 import type { SessionTarget } from "../send-instruction-box";
@@ -1092,6 +1093,11 @@ export function DaemonChat() {
   // footer line), mobile drill-down stacks it beneath the textarea (`footerLayout`).
   // Everything else is identical, so it's a thin factory over the shared prop set.
   const renderTranscript = (footerLayout: "inline" | "stacked") => (
+    <div className="flex h-full min-h-0 flex-col">
+    {openSession && (
+      <SwarmSessionBackLink sessionId={openSession.sessionId} directIdeaUuid={openSession.directIdeaUuid} />
+    )}
+    <div className="flex min-h-0 flex-1 flex-col">
     <TranscriptView
       session={openSession}
       turns={turns}
@@ -1110,6 +1116,8 @@ export function DaemonChat() {
       originAgentOnlineConnections={originAgentOnlineConnections}
       onSessionStarted={handleSessionStarted}
     />
+    </div>
+    </div>
   );
   const transcriptPane = renderTranscript("inline");
 

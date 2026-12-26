@@ -46,7 +46,11 @@ import {
   cancelSwarmPlanFromPending,
   type PendingActionResult,
 } from "./actions";
-import { newIdempotencyKey, swarmErrorText } from "@/components/swarm/swarm-client";
+import { fetchSwarmEligibility, fetchSwarmRun, newIdempotencyKey, swarmErrorText } from "@/components/swarm/swarm-client";
+import { useSwarmModalOptional } from "@/components/swarm/swarm-modal-context";
+import { PlanSummary, planSummaryFromRun } from "@/components/swarm/plan-summary";
+import { SWARM_CONFIRM_BUTTON } from "@/components/swarm/swarm-status";
+import type { SwarmRunDetailDTO, SwarmTargetType } from "@/services/swarm-run.types";
 
 export type PendingTab = "all" | "approvals" | "elaboration" | "execution";
 
@@ -260,6 +264,7 @@ export function PendingList({ initialItems, initialProjectUuid = null }: Pending
 function PendingRow({ item, now, onAction }: { item: PendingItem; now: number; onAction: (kind: DialogKind) => void }) {
   const t = useTranslations();
   const presence = useAgentPresenceOptional();
+  const swarmModal = useSwarmModalOptional();
   const waiting = elapsedBucket(item.waitingSince, now);
   const reasonParams = { ...(REASON_DEFAULTS[item.reason] ?? {}), ...(item.reasonParams ?? {}) };
   const ActorIcon = item.actor?.type === "agent" ? Bot : User;
@@ -353,6 +358,18 @@ function PendingRow({ item, now, onAction }: { item: PendingItem; now: number; o
             }
             return null;
           })}
+          {item.swarmRun && swarmModal && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="gap-1.5 text-muted-foreground"
+              onClick={() => swarmModal.openSwarmRun(item.swarmRun!.uuid)}
+              data-testid="pending-open-swarm"
+            >
+              <Network className="h-4 w-4" />
+              {t("pending.actions.openSwarm")}
+            </Button>
+          )}
         </div>
       </CardContent>
     </Card>
@@ -376,7 +393,7 @@ const ACTION_STYLE: Record<DialogKind, { icon: typeof Check; className: string; 
   verify_task: { icon: Check, variant: "default", className: "bg-[#5A9E6F] hover:bg-[#4A8E5F] text-white dark:bg-[#3F7A52] dark:hover:bg-[#4A8E5F]" },
   reject_proposal: { icon: X, variant: "outline", className: "text-[#D32F2F] dark:text-[#F08078]" },
   reopen_task: { icon: RotateCcw, variant: "outline", className: "" },
-  confirm_swarm_plan: { icon: Network, variant: "default", className: "bg-[#5A9E6F] hover:bg-[#4A8E5F] text-white dark:bg-[#3F7A52] dark:hover:bg-[#4A8E5F]" },
+  confirm_swarm_plan: { icon: Network, variant: "default", className: SWARM_CONFIRM_BUTTON },
   cancel_swarm_plan: { icon: X, variant: "outline", className: "text-[#D32F2F] dark:text-[#F08078]" },
 };
 
@@ -566,6 +583,23 @@ export function SwarmPlanPendingDialog({
   const confirming = kind === "confirm_swarm_plan";
   // Synchronous double-click guard (isPending only flips after the next render).
   const inFlight = useRef(false);
+  const swarmModal = useSwarmModalOptional();
+  // The full plan (workers, budget, limits) — the user confirms what will run, not only the goal.
+  const [detail, setDetail] = useState<SwarmRunDetailDTO | null>(null);
+  const [clientType, setClientType] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void fetchSwarmRun(runUuid).then((r) => {
+      if (cancelled || !r.ok || !Array.isArray(r.data?.workers)) return;
+      setDetail(r.data);
+      void fetchSwarmEligibility(r.data.targetType as SwarmTargetType, r.data.targetUuid).then((e) => {
+        if (!cancelled && e.ok) setClientType(e.data.connection?.clientType ?? null);
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [runUuid]);
 
   const run = () => {
     if (isPending || inFlight.current) return;
@@ -592,16 +626,26 @@ export function SwarmPlanPendingDialog({
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-testid="pending-swarm-dialog">
+      <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-xl" data-testid="pending-swarm-dialog">
         <DialogHeader>
           <DialogTitle>{t(confirming ? "pending.dialog.swarmConfirmTitle" : "pending.dialog.swarmCancelTitle")}</DialogTitle>
           <DialogDescription>
             {t(confirming ? "pending.dialog.swarmConfirmDescription" : "pending.dialog.swarmCancelDescription", { title: item.entity.title })}
           </DialogDescription>
         </DialogHeader>
-        {item.swarmRun && (
-          <p className="whitespace-pre-wrap rounded-md bg-secondary px-3 py-2 text-sm text-foreground">{item.swarmRun.goal}</p>
-        )}
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {detail ? (
+            <PlanSummary plan={planSummaryFromRun(detail)} clientType={clientType} planVersion={detail.planVersion} />
+          ) : item.swarmRun ? (
+            <div className="flex flex-col gap-2">
+              <p className="whitespace-pre-wrap rounded-md bg-secondary px-3 py-2 text-sm text-foreground">{item.swarmRun.goal}</p>
+              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {t("swarm.loading")}
+              </p>
+            </div>
+          ) : null}
+        </div>
         {error && (
           <p role="alert" className="text-xs text-destructive">
             {error}
@@ -611,6 +655,19 @@ export function SwarmPlanPendingDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)} className="border-border text-muted-foreground">
             {t("pending.dialog.cancel")}
           </Button>
+          {swarmModal && (
+            <Button
+              variant="ghost"
+              className="text-muted-foreground"
+              onClick={() => {
+                onOpenChange(false);
+                swarmModal.openSwarmRun(runUuid);
+              }}
+              data-testid="pending-dialog-open-swarm"
+            >
+              {t("pending.actions.openSwarm")}
+            </Button>
+          )}
           <Button
             onClick={run}
             disabled={isPending}

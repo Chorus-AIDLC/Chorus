@@ -1,19 +1,29 @@
 "use client";
 
 // src/components/swarm/use-swarm-button.tsx
-// "Use swarm" entry point (add-swarm-run-single-agent §4). Asks the server whether a
-// swarm is available on the target (GET /api/swarm-runs/eligibility); when it is not —
-// e.g. `no_agent_owner` — the action stays visible but disabled with that reason.
+// "Use swarm" entry point (redesign-swarm-ui §4.1). Asks the server whether a swarm is
+// available on the target (GET /api/swarm-runs/eligibility); when it is not — e.g.
+// `no_agent_owner` — the action stays visible but disabled with that reason.
+//
+// When the target already has a run that is not finished, the action becomes that run's
+// health + progress ("Swarm · Running 2/4") and opens it instead of starting a duplicate;
+// "Start another swarm" is a secondary (overflow) option. The active run is found
+// client-side: the target's Idea (GET /api/entities/<type>/<uuid>/root-idea) → the Idea's
+// runs (GET /api/swarm-runs?ideaUuid=) filtered to this target.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Network } from "lucide-react";
+import { ChevronDown, Network } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import type { SwarmTargetType } from "@/services/swarm-run.types";
-import { fetchSwarmEligibility, type SwarmEligibility } from "./swarm-client";
+import { authFetch } from "@/lib/auth-client";
+import { useRealtimeEntityTypeEvent } from "@/contexts/realtime-context";
+import type { SwarmRunListItemDTO, SwarmTargetType } from "@/services/swarm-run.types";
+import { fetchIdeaSwarmRuns, fetchSwarmEligibility, type SwarmEligibility } from "./swarm-client";
 import { useSwarmModalOptional } from "./swarm-modal-context";
+import { HEALTH_DOT, deriveSwarmHealth, isTerminalRunStatus, type SwarmHealthState } from "./swarm-health";
 
 export interface SwarmAction {
   /** False outside the dashboard shell — callers render nothing. */
@@ -22,6 +32,32 @@ export interface SwarmAction {
   /** Set while the action cannot be used; the localized server reason. */
   disabledReason?: string;
   onSelect: () => void;
+  /** The target's newest unfinished run, when there is one: `onSelect` opens it. */
+  activeRun: { uuid: string; health: SwarmHealthState } | null;
+  /** "Start another swarm" — only while an active run exists and a new one may be started. */
+  startAnother: { label: string; disabledReason?: string; onSelect: () => void } | null;
+}
+
+/** The Idea whose drawer lists the target's runs (the run's `rootIdeaUuid`). */
+async function resolveRunIdea(targetType: SwarmTargetType, targetUuid: string): Promise<string | null> {
+  if (targetType === "idea") return targetUuid;
+  try {
+    const res = await authFetch(`/api/entities/${targetType}/${encodeURIComponent(targetUuid)}/root-idea`);
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.success) return null;
+    return body.data?.directIdeaUuid ?? body.data?.rootIdeaUuid ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The target's newest unfinished run, or null. */
+export async function findActiveRun(targetType: SwarmTargetType, targetUuid: string): Promise<SwarmRunListItemDTO | null> {
+  const ideaUuid = await resolveRunIdea(targetType, targetUuid);
+  if (!ideaUuid) return null;
+  const result = await fetchIdeaSwarmRuns(ideaUuid);
+  if (!result.ok || !Array.isArray(result.data)) return null;
+  return result.data.find((r) => r.targetType === targetType && r.targetUuid === targetUuid && !isTerminalRunStatus(r.status)) ?? null;
 }
 
 /** Shared state for the button and the menu-item variants. `refreshKey` re-checks eligibility. */
@@ -38,6 +74,8 @@ export function useSwarmAction(
   // Which target the state above belongs to: a new target is "checking" until ITS answer
   // arrives (never the previous target's eligibility, which could open the wrong dialog).
   const [checkedFor, setCheckedFor] = useState<string | null>(null);
+  const [active, setActive] = useState<{ key: string; run: SwarmRunListItemDTO | null } | null>(null);
+  const [runsTick, setRunsTick] = useState(0);
   const enabled = !!modal && !!targetUuid;
   const targetKey = targetUuid ? `${targetType}:${targetUuid}` : null;
 
@@ -60,20 +98,54 @@ export function useSwarmAction(
     };
   }, [enabled, targetType, targetUuid, refreshKey]);
 
+  useEffect(() => {
+    if (!enabled || !targetUuid) return;
+    let cancelled = false;
+    void findActiveRun(targetType, targetUuid).then((run) => {
+      if (!cancelled) setActive({ key: `${targetType}:${targetUuid}`, run });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, targetType, targetUuid, refreshKey, runsTick, modal?.runUuid]);
+
+  const bump = useCallback(() => setRunsTick((n) => n + 1), []);
+  useRealtimeEntityTypeEvent("swarm_run", bump);
+
   const current = checkedFor === targetKey;
   let disabledReason: string | undefined;
   if (current && failed) disabledReason = t("eligibility.unavailable");
   else if (!current || !eligibility) disabledReason = t("eligibility.checking");
   else if (!eligibility.eligible) disabledReason = t(`eligibility.${eligibility.reason ?? "forbidden"}`);
 
+  const openCreate = () => {
+    if (!modal || !targetUuid || disabledReason) return;
+    modal.openSwarmPlan({ targetType, targetUuid, title, eligibility });
+  };
+
+  const activeRun = active && active.key === targetKey ? active.run : null;
+  if (activeRun) {
+    const health = deriveSwarmHealth(activeRun).state;
+    const total = Object.values(activeRun.workerCounts ?? {}).reduce((n, c) => n + c, 0);
+    const done = activeRun.workerCounts?.succeeded ?? 0;
+    return {
+      available: enabled,
+      label: total > 0
+        ? t("entry.activeProgress", { health: t(`health.${health}`), done, total })
+        : t("entry.active", { health: t(`health.${health}`) }),
+      onSelect: () => modal?.openSwarmRun(activeRun.uuid),
+      activeRun: { uuid: activeRun.uuid, health },
+      startAnother: { label: t("entry.startAnother"), disabledReason, onSelect: openCreate },
+    };
+  }
+
   return {
     available: enabled,
     label: t("useSwarm"),
     disabledReason,
-    onSelect: () => {
-      if (!modal || !targetUuid || disabledReason) return;
-      modal.openSwarmPlan({ targetType, targetUuid, title, eligibility });
-    },
+    onSelect: openCreate,
+    activeRun: null,
+    startAnother: null,
   };
 }
 
@@ -92,8 +164,49 @@ export function UseSwarmButton({
   className?: string;
   size?: "default" | "sm";
 }) {
+  const t = useTranslations("swarm");
   const action = useSwarmAction(targetType, targetUuid, title, refreshKey);
   if (!action.available) return null;
+
+  if (action.activeRun) {
+    const another = action.startAnother;
+    return (
+      <div className={cn("inline-flex items-stretch", className)} data-testid="use-swarm-active">
+        <Button
+          type="button"
+          variant="outline"
+          size={size}
+          className="rounded-r-none border-border"
+          onClick={action.onSelect}
+          data-testid="use-swarm-button"
+          data-health={action.activeRun.health}
+        >
+          <span className={cn("mr-2 h-2 w-2 rounded-full", HEALTH_DOT[action.activeRun.health])} aria-hidden="true" />
+          {action.label}
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="outline" size={size} className="rounded-l-none border-l-0 border-border px-2" aria-label={t("entry.more")} data-testid="use-swarm-more">
+              <ChevronDown className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {another && (
+              <DropdownMenuItem
+                disabled={!!another.disabledReason}
+                onSelect={another.onSelect}
+                data-testid="use-swarm-start-another"
+              >
+                <Network className="h-4 w-4" />
+                {another.label}
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    );
+  }
+
   const button = (
     <Button
       type="button"
@@ -106,7 +219,7 @@ export function UseSwarmButton({
     >
       <Network className="mr-2 h-4 w-4" />
       {action.label}
-      {action.disabledReason && <span className="sr-only">{` — ${action.disabledReason}`}</span>}
+      {action.disabledReason && <span className="sr-only">{t("entry.disabledSuffix", { reason: action.disabledReason })}</span>}
     </Button>
   );
   // One stable tree whether or not a reason is shown, so the button is not remounted
