@@ -752,6 +752,7 @@ function IdeaDetailPanelContent({
               <IdeaActionsMenu
                 key={idea.uuid}
                 ideaUuid={idea.uuid}
+                ideaTitle={idea.title}
                 projectUuid={projectUuid}
                 assignee={idea.assignee}
                 assigneeName={idea.assignee?.name}

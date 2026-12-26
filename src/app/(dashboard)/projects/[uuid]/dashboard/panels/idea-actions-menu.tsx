@@ -119,6 +119,8 @@ function MobileActionItem({ label, icon, reason, onSelect, tone = "default" }: {
 
 interface IdeaActionsMenuProps {
   ideaUuid: string;
+  /** Shown in the swarm start dialog ("On Idea …"). */
+  ideaTitle?: string;
   projectUuid: string;
   assignee: StartDevelopmentAssignee | null | undefined;
   assigneeName?: string;
@@ -149,7 +151,7 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
   const [actionsOpen, setActionsOpen] = useState(false);
   const isMobile = useIsMobile();
   const busyReason = props.busy ? ta("busy") : undefined;
-  const swarm = useSwarmAction("idea", props.ideaUuid, undefined, props.assignee?.uuid ?? null);
+  const swarm = useSwarmAction("idea", props.ideaUuid, props.ideaTitle ?? null, props.assignee?.uuid ?? null);
   const stageReason = busyReason || props.stageReason || props.stageDataReason;
   const copy = async (link: boolean) => {
     try {
