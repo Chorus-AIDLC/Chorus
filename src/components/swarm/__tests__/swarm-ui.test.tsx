@@ -639,6 +639,43 @@ describe("SwarmRunsSection", () => {
 
 // ===== Run view =====
 
+describe("SwarmRunModal mobile sheet", () => {
+  const original = window.matchMedia;
+  afterEach(() => { Object.defineProperty(window, "matchMedia", { configurable: true, value: original }); });
+
+  it("drags from the top handle only, snaps back below 96px, and dismisses at the threshold (like the chat sheet)", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({
+        matches: query === "(max-width: 639px)", media: query, onchange: null,
+        addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+      }),
+    });
+    await openRun(runDetail());
+    const sheet = screen.getByRole("dialog");
+    const handle = sheet.querySelector<HTMLElement>('[data-slot="swarm-sheet-handle"]');
+    expect(handle).not.toBeNull();
+    expect(handle?.className).toContain("touch-none");
+
+    const status = screen.getByTestId("swarm-run-status");
+    fireEvent.pointerDown(status, { pointerId: 1, isPrimary: true, button: 0, clientY: 20 });
+    fireEvent.pointerMove(status, { pointerId: 1, isPrimary: true, clientY: 300 });
+    expect(sheet.style.transform).toBe("");
+
+    fireEvent.pointerDown(handle!, { pointerId: 2, isPrimary: true, button: 0, clientY: 20 });
+    fireEvent.pointerMove(handle!, { pointerId: 2, isPrimary: true, clientY: 115 });
+    expect(sheet.style.transform).toBe("translate3d(0, 95px, 0)");
+    fireEvent.pointerUp(handle!, { pointerId: 2, isPrimary: true, clientY: 115 });
+    expect(screen.getByRole("dialog")).toBe(sheet);
+    expect(sheet.style.transform).toBe("translate3d(0, 0, 0)");
+
+    fireEvent.pointerDown(handle!, { pointerId: 3, isPrimary: true, button: 0, clientY: 20 });
+    fireEvent.pointerMove(handle!, { pointerId: 3, isPrimary: true, clientY: 116 });
+    fireEvent.pointerUp(handle!, { pointerId: 3, isPrimary: true, clientY: 116 });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
 describe("SwarmRunModal", () => {
   it("translates a load failure by code; an unknown code gets the generic message", async () => {
     handler = (url) => (url === "/api/swarm-runs/r1"

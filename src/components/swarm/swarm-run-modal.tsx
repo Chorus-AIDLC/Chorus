@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { useSheetDragDismiss } from "@/hooks/use-sheet-drag-dismiss";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -300,6 +301,7 @@ export function SwarmRunModal() {
   const onOpenChange = (next: boolean) => {
     if (!next) modal?.closeSwarmRun();
   };
+  const { sheetRef, handleProps } = useSheetDragDismiss(() => modal?.closeSwarmRun());
   if (!modal) return null;
 
   const body = modal.runUuid ? (
@@ -309,12 +311,19 @@ export function SwarmRunModal() {
   if (isMobile) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="bottom" className="h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] gap-0 overflow-hidden rounded-t-2xl border-x border-t p-0 pb-[env(safe-area-inset-bottom)]">
+        <SheetContent ref={sheetRef} side="bottom" className="h-[calc(100dvh-1rem)] max-h-[calc(100dvh-1rem)] gap-0 overflow-hidden rounded-t-2xl border-x border-t p-0 pb-[env(safe-area-inset-bottom)]">
           <VisuallyHidden.Root>
             <SheetTitle>{t("modal.title")}</SheetTitle>
             <SheetDescription>{t("modal.subtitle")}</SheetDescription>
           </VisuallyHidden.Root>
-          <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-muted-foreground/25" aria-hidden="true" />
+          <div
+            data-slot="swarm-sheet-handle"
+            className="flex h-7 shrink-0 touch-none cursor-grab items-center justify-center active:cursor-grabbing"
+            aria-hidden="true"
+            {...handleProps}
+          >
+            <div className="h-1 w-10 rounded-full bg-muted-foreground/25" />
+          </div>
           {body}
         </SheetContent>
       </Sheet>

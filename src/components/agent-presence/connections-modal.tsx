@@ -17,13 +17,7 @@
 // the desktop two-pane), so the DialogContent drops the default padding and gives
 // the body a tall, height-constrained frame.
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useSyncExternalStore,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { useSyncExternalStore } from "react";
 import { useTranslations } from "next-intl";
 import { VisuallyHidden } from "radix-ui";
 import {
@@ -40,10 +34,12 @@ import {
 } from "@/components/ui/sheet";
 import { useAgentPresence } from "@/contexts/agent-presence-context";
 import { DaemonChat } from "./chat/daemon-chat";
+import { useSheetDragDismiss, MOBILE_SHEET_DISMISS_THRESHOLD_PX } from "@/hooks/use-sheet-drag-dismiss";
+
+export { MOBILE_SHEET_DISMISS_THRESHOLD_PX };
 
 const MOBILE_QUERY = "(max-width: 639px)";
 export const MOBILE_SHEET_TOP_GAP_PX = 16;
-export const MOBILE_SHEET_DISMISS_THRESHOLD_PX = 96;
 
 function subscribeToMobileQuery(onChange: () => void) {
   if (typeof window === "undefined" || !window.matchMedia) return () => {};
@@ -75,84 +71,7 @@ export function AgentConnectionsModal() {
   const t = useTranslations("daemonChat");
   const { modalOpen, setModalOpen } = useAgentPresence();
   const isMobile = useIsMobile();
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ pointerId: number; startY: number } | null>(null);
-  const cleanupTimerRef = useRef<number | null>(null);
-
-  const clearDragStyles = useCallback(() => {
-    const sheet = sheetRef.current;
-    if (!sheet) return;
-    sheet.style.transform = "";
-    sheet.style.transition = "";
-    sheet.style.willChange = "";
-  }, []);
-
-  const clearCleanupTimer = useCallback(() => {
-    if (cleanupTimerRef.current !== null) {
-      window.clearTimeout(cleanupTimerRef.current);
-      cleanupTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(
-    () => () => {
-      clearCleanupTimer();
-      clearDragStyles();
-    },
-    [clearCleanupTimer, clearDragStyles],
-  );
-
-  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!event.isPrimary || event.button !== 0) return;
-    clearCleanupTimer();
-    clearDragStyles();
-    dragRef.current = { pointerId: event.pointerId, startY: event.clientY };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    if (sheetRef.current) {
-      sheetRef.current.style.transition = "none";
-      sheetRef.current.style.willChange = "transform";
-    }
-  };
-
-  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId || !sheetRef.current) return;
-    event.preventDefault();
-    const distance = Math.max(0, event.clientY - drag.startY);
-    sheetRef.current.style.transform = `translate3d(0, ${distance}px, 0)`;
-  };
-
-  const finishHandleDrag = (
-    event: ReactPointerEvent<HTMLDivElement>,
-    cancelled = false,
-  ) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
-    }
-
-    const distance = Math.max(0, event.clientY - drag.startY);
-    if (!cancelled && distance >= MOBILE_SHEET_DISMISS_THRESHOLD_PX) {
-      clearDragStyles();
-      setModalOpen(false);
-      return;
-    }
-
-    const sheet = sheetRef.current;
-    if (!sheet) return;
-    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    sheet.style.transition = reduceMotion ? "none" : "transform 180ms ease-out";
-    sheet.style.transform = "translate3d(0, 0, 0)";
-    cleanupTimerRef.current = window.setTimeout(
-      () => {
-        clearDragStyles();
-        cleanupTimerRef.current = null;
-      },
-      reduceMotion ? 0 : 200,
-    );
-  };
+  const { sheetRef, handleProps } = useSheetDragDismiss(() => setModalOpen(false));
 
   if (isMobile) {
     return (
@@ -172,10 +91,7 @@ export function AgentConnectionsModal() {
             data-slot="daemon-chat-sheet-handle"
             className="flex h-7 shrink-0 touch-none cursor-grab items-center justify-center active:cursor-grabbing"
             aria-hidden="true"
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={finishHandleDrag}
-            onPointerCancel={(event) => finishHandleDrag(event, true)}
+            {...handleProps}
           >
             <div className="h-1 w-10 rounded-full bg-muted-foreground/25" />
           </div>
