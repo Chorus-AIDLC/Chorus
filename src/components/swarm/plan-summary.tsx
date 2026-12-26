@@ -49,8 +49,8 @@ export function BudgetLine({ plan, clientType, className }: { plan: PlanBudget; 
   else if (tokens !== null) text = t("planSummary.estimateTokens", { tokens: f.compact(tokens) });
   else text = t("planSummary.estimateUnbounded");
   return (
-    <p className={cn("flex flex-wrap items-center gap-2 text-xs text-foreground", className)} data-testid="swarm-estimate">
-      <span>{text}</span>
+    <p className={cn("flex min-w-0 flex-wrap items-center gap-2 text-xs text-foreground", className)} data-testid="swarm-estimate">
+      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
       {usd !== null && (
         <Badge
           className={enforcement === "enforced" ? SWARM_PILL.GREEN : SWARM_PILL.GREY}
@@ -113,30 +113,30 @@ export function PlanSummary({
   const f = useSwarmFormat();
   const writable = plan.mode === "writable";
   return (
-    <div className="flex flex-col gap-3 text-xs" data-testid="swarm-plan-summary">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="flex min-w-0 flex-col gap-3 text-xs [overflow-wrap:anywhere]" data-testid="swarm-plan-summary">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Badge variant="secondary">{t(`mode.${writable ? "writable" : "readonly"}`)}</Badge>
         <span className="text-muted-foreground">{t("planSummary.workerCount", { count: plan.workers.length })}</span>
         {planVersion !== undefined && planVersion > 0 && (
           <span className="text-muted-foreground">{t("plan.version", { version: planVersion })}</span>
         )}
       </div>
-      {showGoal && <p className="whitespace-pre-wrap text-sm text-foreground" data-testid="swarm-plan-summary-goal">{plan.goal}</p>}
-      <ol className="flex flex-col gap-2">
+      {showGoal && <p className="min-w-0 whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]" data-testid="swarm-plan-summary-goal">{plan.goal}</p>}
+      <ol className="flex min-w-0 flex-col gap-2">
         {plan.workers.map((worker) => (
-          <li key={worker.key} className="rounded-md border border-border bg-card p-3" data-testid="swarm-plan-summary-worker">
-            <p className="font-medium text-foreground">
+          <li key={worker.key} className="min-w-0 rounded-md border border-border bg-card p-3" data-testid="swarm-plan-summary-worker">
+            <p className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">
               <span className="mr-1.5 text-muted-foreground">{t("workerLabel", { index: worker.index })}</span>
               {worker.goal}
             </p>
-            <p className="mt-1 text-muted-foreground">{t("planSummary.expects", { output: worker.expectedOutput })}</p>
+            <p className="mt-1 min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{t("planSummary.expects", { output: worker.expectedOutput })}</p>
             {writable && worker.writeScope.length > 0 && (
-              <p className="mt-1 font-mono text-[11px] text-muted-foreground">{t("planSummary.scope", { scope: worker.writeScope.join(", ") })}</p>
+              <p className="mt-1 min-w-0 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{t("planSummary.scope", { scope: worker.writeScope.join(", ") })}</p>
             )}
           </li>
         ))}
       </ol>
-      <div className="flex flex-col gap-1 rounded-md border border-border p-3">
+      <div className="flex min-w-0 flex-col gap-1 rounded-md border border-border p-3">
         <BudgetLine
           clientType={clientType}
           plan={{
@@ -156,7 +156,7 @@ export function PlanSummary({
         </p>
         {writable && (
           <p className="text-muted-foreground">
-            {t("planSummary.baseSha")} <span className="font-mono text-foreground">{plan.baseSha ?? t("none")}</span>
+            {t("planSummary.baseSha")} <span className="font-mono text-foreground [overflow-wrap:anywhere]">{plan.baseSha ?? t("none")}</span>
           </p>
         )}
       </div>

@@ -272,11 +272,11 @@ function PendingRow({ item, now, onAction }: { item: PendingItem; now: number; o
 
   return (
     <Card data-testid="pending-item" data-type={item.type} className="gap-0 py-0">
-      <CardContent className="flex flex-col gap-2.5 p-4">
+      <CardContent className="flex min-w-0 flex-col gap-2.5 p-4 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Badge className={TYPE_BADGE_CLASS[item.type]}>{t(`pending.type.${item.type}`)}</Badge>
-          <span className="truncate text-muted-foreground">{item.projectName}</span>
-          <span className="ml-auto flex items-center gap-1 text-muted-foreground" title={item.waitingSince}>
+          <span className="min-w-0 truncate text-muted-foreground" title={item.projectName}>{item.projectName}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground" title={item.waitingSince}>
             <Clock className="h-3.5 w-3.5" />
             {t(`pending.waiting.${waiting.key}`, waiting.params)}
           </span>
@@ -626,14 +626,14 @@ export function SwarmPlanPendingDialog({
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-xl" data-testid="pending-swarm-dialog">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[90vh] min-w-0 flex-col sm:max-w-xl" data-testid="pending-swarm-dialog">
+        <DialogHeader className="min-w-0 shrink-0 [overflow-wrap:anywhere]">
           <DialogTitle>{t(confirming ? "pending.dialog.swarmConfirmTitle" : "pending.dialog.swarmCancelTitle")}</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="line-clamp-3" title={item.entity.title}>
             {t(confirming ? "pending.dialog.swarmConfirmDescription" : "pending.dialog.swarmCancelDescription", { title: item.entity.title })}
           </DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden [overflow-wrap:anywhere]" data-testid="pending-swarm-body">
           {detail ? (
             <PlanSummary plan={planSummaryFromRun(detail)} clientType={clientType} planVersion={detail.planVersion} />
           ) : item.swarmRun ? (
@@ -647,11 +647,11 @@ export function SwarmPlanPendingDialog({
           ) : null}
         </div>
         {error && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="shrink-0 text-xs text-destructive [overflow-wrap:anywhere]">
             {error}
           </p>
         )}
-        <DialogFooter className="gap-2">
+        <DialogFooter className="shrink-0 gap-2">
           <Button variant="outline" onClick={() => onOpenChange(false)} className="border-border text-muted-foreground">
             {t("pending.dialog.cancel")}
           </Button>

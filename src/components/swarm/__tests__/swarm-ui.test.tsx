@@ -930,3 +930,158 @@ describe("helpers", () => {
     expect(parseRunSummary(null)).toEqual([]);
   });
 });
+
+// ===== Long content (fix-swarm-ui-overflow) =====
+// jsdom cannot measure layout, so these pin the classes that keep long content inside its
+// box: wrap-anywhere text, truncated single-line rows with the full text in a title, and
+// min-w-0 on the flex / grid children that would otherwise grow to their widest token.
+
+describe("long content stays inside its box", () => {
+  const LONG = "x".repeat(2000);
+  const PATH = "src/app/(dashboard)/projects/[uuid]/tasks/[taskUuid]/task-actions.tsx".repeat(4);
+  const CJK = "这个蜂群的界面真是又复杂又难用".repeat(30);
+  const BRANCH = "chorus/swarm/abcdef12-3456-7890-abcd-ef1234567890/w8";
+  const cls = (el: Element | null) => (el?.getAttribute("class") ?? "").split(/\s+/);
+  const wraps = (el: Element | null) => {
+    expect(cls(el)).toEqual(expect.arrayContaining(["min-w-0", "[overflow-wrap:anywhere]"]));
+  };
+  const truncates = (el: Element | null) => {
+    expect(cls(el)).toContain("truncate");
+  };
+
+  function longRun() {
+    return finishedRun({
+      goal: LONG, requestGoal: CJK,
+      summary: [{ text: LONG, deliveryUuid: "d1", attempt: 1, sha: "a".repeat(40) }],
+      workers: [
+        worker({ goal: PATH + LONG, expectedOutput: LONG, status: "succeeded", acceptedDeliveryUuid: "d1", branch: BRANCH, worktreeState: "merged", worktreePath: "/wt/" + LONG, attempts: [attempt({ status: "succeeded", endedAt: NOW, failureReason: LONG })] }),
+        worker({ uuid: "w2", index: 2, goal: CJK, status: "failed", failureReason: LONG, worktreeState: "retained", worktreePath: "/wt/" + LONG, attempts: [attempt({ uuid: "att2", workerUuid: "w2", status: "failed", endedAt: NOW })] }),
+      ],
+      deliveries: [
+        { uuid: "d1", runUuid: "r1", workerUuid: "w1", attempt: 1, accepted: true, outcome: "succeeded", summary: LONG, detail: null, commitSha: "a".repeat(40), shaVerification: "verified", verifiedSha: "a".repeat(40), createdAt: NOW },
+      ],
+    });
+  }
+
+  it("the header clamps the goal with its full text in a title; facts and the target link never push the header wider", async () => {
+    await openRun(longRun());
+    const header = screen.getByTestId("swarm-run-header");
+    expect(cls(header)).toContain("min-w-0");
+    const goal = screen.getByTestId("swarm-run-goal");
+    expect(cls(goal)).toEqual(expect.arrayContaining(["line-clamp-2", "min-w-0", "[overflow-wrap:anywhere]"]));
+    expect(goal.getAttribute("title")).toBe(CJK);
+    wraps(screen.getByTestId("swarm-run-facts"));
+    const link = await screen.findByTestId("swarm-target-link");
+    expect(cls(link)).toContain("min-w-0");
+    truncates(link.querySelector("span"));
+    // The whole view is a wrap-anywhere, min-w-0 column; the detail ScrollArea's table wrapper is forced to block.
+    wraps(screen.getByTestId("swarm-run-view"));
+    expect(cls(screen.getByTestId("swarm-run-detail"))).toEqual(expect.arrayContaining(["min-w-0", "[&>[data-slot=scroll-area-viewport]>div]:!block"]));
+  });
+
+  it("list rows clamp the worker goal with a title; result rows truncate their goal link and wrap previews", async () => {
+    await openRun(longRun());
+    const row = screen.getAllByTestId("swarm-worker-row")[0];
+    expect(cls(row)).toEqual(expect.arrayContaining(["min-w-0", "w-full", "shrink"]));
+    expect(row.getAttribute("title")).toBe(PATH + LONG);
+    const rowGoal = within(row).getByTestId("swarm-worker-row-goal");
+    expect(cls(rowGoal)).toEqual(expect.arrayContaining(["line-clamp-2", "min-w-0", "[overflow-wrap:anywhere]"]));
+
+    const result = screen.getByTestId("swarm-result");
+    expect(cls(result)).toContain("min-w-0");
+    const item = within(result).getByTestId("swarm-summary-item");
+    expect(cls(item)).toContain("min-w-0");
+    wraps(within(item).getByTestId("swarm-summary-text"));
+
+    const output = within(result).getAllByTestId("swarm-output-row")[0];
+    expect(cls(output)).toContain("min-w-0");
+    expect(cls(output.firstElementChild)).toContain("min-w-0");
+    const goalLink = within(output).getByTestId("swarm-row-goal");
+    expect(cls(goalLink)).toEqual(expect.arrayContaining(["min-w-0", "shrink"]));
+    expect(goalLink.getAttribute("title")).toBe(PATH + LONG);
+    truncates(goalLink.querySelector("span"));
+    wraps(output.querySelector("p"));
+
+    const merged = within(result).getByTestId("swarm-merged");
+    expect(cls(merged)).toContain("min-w-0");
+    truncates(merged.querySelector("button span"));
+    wraps(within(result).getByTestId("swarm-retained"));
+  });
+
+  it("a worker's goal, output and Details (branch, path, failure) wrap anywhere", async () => {
+    await openRun(longRun(), [], "w1");
+    const detail = await screen.findByTestId("swarm-worker-detail");
+    expect(cls(detail)).toContain("min-w-0");
+    wraps(within(detail).getByTestId("swarm-worker-goal"));
+    wraps(within(detail).getByTestId("swarm-worker-output-body"));
+    fireEvent.click(within(detail).getByTestId("swarm-worker-details-toggle"));
+    const git = await screen.findByTestId("swarm-git-details");
+    wraps(git);
+    const branch = within(git).getByText(BRANCH);
+    wraps(branch);
+    const attemptCard = screen.getByTestId("swarm-attempt");
+    expect(cls(attemptCard)).toContain("min-w-0");
+    wraps(within(attemptCard).getByText((text) => text.includes(LONG.slice(0, 50))));
+  });
+
+  it("Activity rows wrap their sentence and clamp long raw details with a title", async () => {
+    await openRun(runDetail(), [
+      event(1, "retry", { workerUuid: "w1", attempt: 1, actorLabel: "worker-" + LONG.slice(0, 200), payload: { reason: LONG } }),
+    ]);
+    fireEvent.click(screen.getByTestId("swarm-activity-toggle"));
+    const item = (await screen.findAllByTestId("swarm-activity-item"))[0];
+    expect(cls(item)).toContain("min-w-0");
+    wraps(item.children[1]);
+    expect(cls(screen.getByTestId("swarm-activity-scroll"))).toContain("[&>[data-slot=scroll-area-viewport]>div]:!block");
+    fireEvent.click(screen.getByTestId("swarm-activity-all"));
+    const raw = (await screen.findAllByTestId("swarm-event"))[0];
+    expect(cls(raw)).toContain("min-w-0");
+    const actor = within(raw).getByText("worker-" + LONG.slice(0, 200));
+    truncates(actor);
+    expect(actor.getAttribute("title")).toBe("worker-" + LONG.slice(0, 200));
+    const line = within(raw).getByText(LONG);
+    expect(cls(line)).toEqual(expect.arrayContaining(["line-clamp-4", "min-w-0", "[overflow-wrap:anywhere]"]));
+    expect(line.getAttribute("title")).toBe(LONG);
+  });
+
+  it("drawer rows truncate the goal (full text in a title) and keep min-w-0 on every flex child", async () => {
+    const runs = [{ ...runDetail({ uuid: "r1", status: "completed", endedAt: NOW, goal: LONG, requestGoal: CJK, workerCounts: { succeeded: 1 } }), targetTitle: LONG }];
+    handler = (url) => (url.startsWith("/api/swarm-runs?ideaUuid=i1") ? ok(runs) : undefined);
+    renderShell(<SwarmRunsSection ideaUuid="i1" />);
+    const row = (await screen.findAllByTestId("swarm-run-row"))[0];
+    expect(cls(row)).toEqual(expect.arrayContaining(["min-w-0", "flex-1", "shrink"]));
+    expect(row.getAttribute("title")).toBe(CJK);
+    expect(cls(row.parentElement)).toContain("min-w-0");
+    const goal = within(row).getByTestId("swarm-run-goal");
+    expect(cls(goal)).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
+    expect(cls(goal.parentElement)).toContain("min-w-0");
+    expect(cls(within(row).getByTestId("swarm-run-usage"))).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
+  });
+
+  it("the plan summary wraps worker goals, outputs and scopes; the plan dialog scrolls its body under a fixed footer", async () => {
+    const pending = runDetail({
+      status: "pending_confirmation", mode: "writable", goal: LONG, baseSha: "a".repeat(40),
+      workers: Array.from({ length: 8 }, (_, i) => worker({ uuid: `w${i + 1}`, index: i + 1, goal: LONG, expectedOutput: PATH, writeScope: [BRANCH + LONG], status: "pending", attempts: [] })),
+    });
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1") return ok(pending);
+      if (url.startsWith("/api/swarm-runs/eligibility")) return ok(eligibility());
+      return undefined;
+    };
+    function ConfirmOpener() {
+      const modal = useSwarmModalOptional()!;
+      return <button onClick={() => modal.openSwarmConfirm("r1")}>open-confirm</button>;
+    }
+    renderShell(<ConfirmOpener />);
+    fireEvent.click(screen.getByText("open-confirm"));
+    const summary = await screen.findByTestId("swarm-plan-summary");
+    wraps(summary);
+    wraps(within(summary).getByTestId("swarm-plan-summary-goal"));
+    const workers = within(summary).getAllByTestId("swarm-plan-summary-worker");
+    expect(workers).toHaveLength(8);
+    for (const p of workers[0].querySelectorAll("p")) wraps(p);
+    const body = screen.getByTestId("swarm-plan-body");
+    expect(cls(body)).toEqual(expect.arrayContaining(["min-h-0", "min-w-0", "flex-1", "overflow-y-auto", "overflow-x-hidden"]));
+    expect(cls(screen.getByTestId("swarm-plan-confirm").parentElement)).toContain("shrink-0");
+  });
+});

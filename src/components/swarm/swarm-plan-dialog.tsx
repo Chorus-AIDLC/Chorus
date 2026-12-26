@@ -220,14 +220,14 @@ function CreatePlanDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="flex max-h-[92vh] flex-col gap-0 p-0 sm:max-w-xl" data-testid="swarm-plan-dialog">
-        <DialogHeader className="border-b border-border px-6 pt-6 pb-4">
+        <DialogHeader className="min-w-0 shrink-0 border-b border-border px-6 pt-6 pb-4 [overflow-wrap:anywhere]">
           <DialogTitle>{t("plan.title")}</DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="line-clamp-3" title={target.title ?? undefined}>
             {t("plan.description", { target: t(`targetType.${target.targetType}`), title: target.title || target.targetUuid.slice(0, 8) })}
           </DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="flex flex-col gap-4 px-6 py-4">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden" data-testid="swarm-plan-body">
+          <div className="flex min-w-0 flex-col gap-4 px-6 py-4 [overflow-wrap:anywhere]">
             {eligibility && !eligibility.capableDaemon && (
               <p className={cn(SWARM_CALLOUT.AMBER, "px-3 py-2 text-xs")} data-testid="swarm-no-daemon">{t("plan.noCapableDaemon")}</p>
             )}
@@ -331,7 +331,7 @@ function CreatePlanDialog({
                 </div>
 
                 <section className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-foreground">{t("plan.workers", { count: draft.workers.length })}</h3>
                     <Button
                       type="button"
@@ -346,7 +346,7 @@ function CreatePlanDialog({
                     </Button>
                   </div>
                   {draft.workers.map((worker, index) => (
-                    <div key={index} className="flex flex-col gap-2 rounded-md border border-border bg-card p-3" data-testid="swarm-shard">
+                    <div key={index} className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-card p-3" data-testid="swarm-shard">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-muted-foreground">{t("workerLabel", { index: index + 1 })}</span>
                         <Button
@@ -386,7 +386,7 @@ function CreatePlanDialog({
 
                 <Collapsible open={limitsOpen} onOpenChange={setLimitsOpen}>
                   <CollapsibleTrigger asChild>
-                    <Button type="button" variant="ghost" size="sm" className="group -ml-2 h-8 w-fit gap-1 px-2 text-muted-foreground hover:text-foreground" data-testid="swarm-limits-toggle">
+                    <Button type="button" variant="ghost" size="sm" className="group -ml-2 h-auto min-h-8 w-fit max-w-full shrink flex-wrap justify-start gap-1 whitespace-normal px-2 py-1 text-left text-muted-foreground hover:text-foreground" data-testid="swarm-limits-toggle">
                       <ChevronRight className="h-4 w-4 transition-transform group-data-[state=open]:rotate-90" />
                       {t("plan.limits")}
                       {!limitsOpen && (
@@ -420,7 +420,7 @@ function CreatePlanDialog({
             {error && <p role="alert" className="text-xs text-destructive" data-testid="swarm-plan-error">{error}</p>}
           </div>
         </div>
-        <DialogFooter className="gap-2 border-t border-border px-6 py-4">
+        <DialogFooter className="shrink-0 gap-2 border-t border-border px-6 py-4">
           <Button variant="outline" onClick={onClose}>{t("plan.close")}</Button>
           <Button onClick={() => void submit()} disabled={submitting || !!problem} data-testid="swarm-start">
             {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
@@ -506,12 +506,12 @@ function ConfirmPlanDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="flex max-h-[92vh] flex-col gap-0 p-0 sm:max-w-xl" data-testid="swarm-plan-dialog">
-        <DialogHeader className="border-b border-border px-6 pt-6 pb-4">
+        <DialogHeader className="min-w-0 shrink-0 border-b border-border px-6 pt-6 pb-4 [overflow-wrap:anywhere]">
           <DialogTitle>{t("plan.confirmTitle")}</DialogTitle>
           <DialogDescription>{t("plan.confirmDescription")}</DialogDescription>
         </DialogHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="flex flex-col gap-4 px-6 py-4">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden" data-testid="swarm-plan-body">
+          <div className="flex min-w-0 flex-col gap-4 px-6 py-4 [overflow-wrap:anywhere]">
             {loadError ? (
               <p role="alert" className="text-xs text-destructive">{loadError}</p>
             ) : !run ? (
@@ -534,7 +534,7 @@ function ConfirmPlanDialog({
             {error && <p role="alert" className="text-xs text-destructive" data-testid="swarm-plan-error">{error}</p>}
           </div>
         </div>
-        <DialogFooter className="gap-2 border-t border-border px-6 py-4">
+        <DialogFooter className="shrink-0 gap-2 border-t border-border px-6 py-4">
           <Button variant="outline" onClick={onClose}>{t("plan.close")}</Button>
           {pending && (
             <>

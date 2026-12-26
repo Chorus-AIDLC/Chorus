@@ -141,13 +141,13 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   const connections = presence?.connections ?? null;
 
   return (
-    <section className="mt-5 space-y-2" data-testid="swarm-runs-section">
+    <section className="mt-5 min-w-0 space-y-2" data-testid="swarm-runs-section">
       <div className="flex items-center gap-1.5">
         <Network className="h-3.5 w-3.5 text-primary" />
         <span className="text-[12px] font-semibold text-foreground/80">{t("section.title")}</span>
         <span className="text-[11px] text-muted-foreground">{runs.length}</span>
       </div>
-      <div className="flex flex-col divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
+      <div className="flex min-w-0 flex-col divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
         {visible.map((run) => {
           const loaded = run.status === "running" ? details[run.uuid] : undefined;
           const health = deriveSwarmHealth(loaded ? loaded.detail : run, connections, loaded?.fetchedAt ?? now);
@@ -156,13 +156,14 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
           const requested = run.status === "requested";
           const cancellable = requested || run.status === "running" || run.status === "pending_confirmation";
           return (
-            <div key={run.uuid} className="flex items-stretch">
+            <div key={run.uuid} className="flex min-w-0 items-stretch">
               <Button
                 type="button"
                 variant="ghost"
-                className="flex h-auto min-w-0 flex-1 flex-col items-stretch gap-1.5 whitespace-normal rounded-none px-3 py-2 text-left font-normal hover:bg-secondary"
+                className="flex h-auto min-w-0 flex-1 shrink flex-col items-stretch gap-1.5 whitespace-normal rounded-none px-3 py-2 text-left font-normal hover:bg-secondary"
                 onClick={() => modal?.openSwarmRun(run.uuid)}
                 disabled={!modal}
+                title={run.requestGoal ?? run.goal}
                 data-testid="swarm-run-row"
                 data-health={health.state}
               >
@@ -240,7 +241,7 @@ function RunFacts({ run, done, total, now }: { run: SwarmRunListItemDTO; done: n
   const tokens = run.usage.budgetCountedTokens ?? run.usage.knownTotalTokens;
   if (tokens > 0) facts.push(t("section.tokens", { tokens: f.compact(tokens) }));
   return (
-    <span className="truncate text-[11px] text-muted-foreground tabular-nums" data-testid="swarm-run-usage">
+    <span className="min-w-0 truncate text-[11px] text-muted-foreground tabular-nums" data-testid="swarm-run-usage">
       {facts.join(t("sep"))}
     </span>
   );

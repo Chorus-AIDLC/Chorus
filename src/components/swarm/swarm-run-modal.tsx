@@ -84,6 +84,18 @@ export { attemptLiveness } from "./swarm-health";
 const MOBILE_QUERY = "(max-width: 639px)";
 /** Keep markdown list markers inside their card. */
 const MARKDOWN_LISTS = "[&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5";
+/**
+ * Long-content guards (fix-swarm-ui-overflow). Agent output carries 2000-char tokens, long
+ * paths, URLs, SHAs and CJK text, so:
+ *   WRAP     — any text block: break anywhere rather than push its box wider;
+ *   MARKDOWN — a markdown body: wraps prose, while tables and code blocks keep their words and
+ *              scroll inside Streamdown's own overflow-x-auto wrapper;
+ *   SCROLL_Y — a ScrollArea: Radix wraps the content in a `display: table; min-width: 100%`
+ *              div that grows to the widest unbreakable line, so force it back to block.
+ */
+export const WRAP = "min-w-0 [overflow-wrap:anywhere]";
+export const MARKDOWN_WRAP = cn(WRAP, "max-w-full [&_pre]:[overflow-wrap:normal] [&_table]:[overflow-wrap:normal]");
+export const SCROLL_Y = "[&>[data-slot=scroll-area-viewport]>div]:!block";
 const TERMINAL_WORKER = new Set(["succeeded", "failed", "cancelled"]);
 const REQUEST_EXPIRY_MS = 24 * 60 * 60 * 1000; // SWARM_REQUEST_EXPIRY_MS
 const PLAN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // SWARM_PLAN_EXPIRY_MS
@@ -400,7 +412,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
   return (
     <LiveAtContext.Provider value={liveAt}>
     <TooltipProvider delayDuration={200}>
-      <div className="flex min-h-0 flex-1 flex-col" data-testid="swarm-run-view">
+      <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", WRAP)} data-testid="swarm-run-view">
         <RunHeader
           run={run}
           health={health}
@@ -421,10 +433,10 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
           onSelectWorker={select}
         />
 
-        <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1">
           <nav
             className={cn(
-              "flex w-full shrink-0 flex-col gap-1 overflow-y-auto border-border p-3 md:w-64 md:border-r",
+              "flex w-full min-w-0 shrink-0 flex-col gap-1 overflow-y-auto overflow-x-hidden border-border p-3 md:w-64 md:border-r",
               mobileDetail && "hidden md:flex",
             )}
             aria-label={t("modal.listLabel")}
@@ -462,7 +474,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
                 {t("modal.back")}
               </Button>
             </div>
-            <ScrollArea className="min-h-0 flex-1">
+            <ScrollArea className={cn("min-h-0 min-w-0 flex-1", SCROLL_Y)} data-testid="swarm-run-detail">
               {selectedWorker ? (
                 <WorkerPane
                   run={run}
@@ -548,39 +560,53 @@ function RunHeader({ run, health, targetTitle, now, f, onRefresh, onCancel, onRe
     );
   } else if (onOpenAgentSession) {
     action = (
-      <Button size="sm" variant="outline" onClick={onOpenAgentSession} data-testid="swarm-open-agent-session">
+      <Button
+        size="sm"
+        variant="outline"
+        className="min-w-0 max-w-full shrink"
+        onClick={onOpenAgentSession}
+        title={t("modal.openAgentSession", { agent })}
+        data-testid="swarm-open-agent-session"
+      >
         <MessagesSquare className="mr-1.5 h-3.5 w-3.5" />
-        {t("modal.openAgentSession", { agent })}
+        <span className="truncate">{t("modal.openAgentSession", { agent })}</span>
       </Button>
     );
   }
 
   return (
-    <header className="flex flex-col gap-1.5 border-b border-border px-5 pt-5 pb-3 pr-12">
+    <header className="flex min-w-0 shrink-0 flex-col gap-1.5 border-b border-border px-5 pt-5 pb-3 pr-12" data-testid="swarm-run-header">
       <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
         <span className="shrink-0">{t(`targetType.${run.targetType === "idea" || run.targetType === "proposal" ? run.targetType : "task"}`)}</span>
         <Link
           href={targetHref(run)}
           onClick={onNavigate}
-          className="flex min-w-0 items-center gap-1 truncate font-medium text-foreground hover:text-primary hover:underline"
+          className="flex min-w-0 items-center gap-1 font-medium text-foreground hover:text-primary hover:underline"
+          title={targetTitle ?? undefined}
           data-testid="swarm-target-link"
         >
           <span className="truncate">{targetTitle ?? t("header.openTarget")}</span>
           <ExternalLink className="h-3 w-3 shrink-0" />
         </Link>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="line-clamp-2 min-w-0 flex-1 text-base font-semibold text-foreground" data-testid="swarm-run-goal">{run.requestGoal ?? run.goal}</h2>
-        <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <h2
+          className={cn("line-clamp-2 min-w-0 flex-1 basis-64 text-base font-semibold text-foreground", WRAP)}
+          title={run.requestGoal ?? run.goal}
+          data-testid="swarm-run-goal"
+        >
+          {run.requestGoal ?? run.goal}
+        </h2>
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
           {action}
           <Button variant="ghost" size="sm" className="h-8 px-2 text-muted-foreground" onClick={onRefresh} aria-label={t("modal.refresh")}>
             <RefreshCw className="h-3.5 w-3.5" />
           </Button>
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <Badge className={HEALTH_PILL[health.state]} data-testid="swarm-run-status" data-health={health.state}>{t(`health.${health.state}`)}</Badge>
-        <span className="tabular-nums" data-testid="swarm-run-facts">{facts.join(t("sep"))}</span>
+        <span className={cn("tabular-nums", WRAP)} data-testid="swarm-run-facts">{facts.join(t("sep"))}</span>
       </div>
     </header>
   );
@@ -609,9 +635,9 @@ function RunCallout({ run, health, agent, onSelectWorker }: {
   }
   if (!text) return null;
   return (
-    <div className={cn(SWARM_CALLOUT.AMBER, "mx-5 mt-3 flex flex-wrap items-center gap-3 px-3 py-2 text-xs")} role="status" data-testid="swarm-callout">
+    <div className={cn(SWARM_CALLOUT.AMBER, "mx-5 mt-3 flex min-w-0 shrink-0 flex-wrap items-center gap-3 px-3 py-2 text-xs")} role="status" data-testid="swarm-callout">
       <AlertTriangle className="h-4 w-4 shrink-0" />
-      <span className="min-w-0 flex-1">{text}</span>
+      <span className={cn("flex-1", WRAP)}>{text}</span>
       {action}
     </div>
   );
@@ -623,13 +649,13 @@ function NavItem({ selected, onClick, icon, title, testId }: { selected: boolean
   return (
     <Button
       variant={selected ? "secondary" : "ghost"}
-      className="h-auto justify-start gap-2 px-2 py-2 text-sm font-medium"
+      className="h-auto min-w-0 shrink justify-start gap-2 px-2 py-2 text-sm font-medium"
       onClick={onClick}
       aria-current={selected ? "true" : undefined}
       data-testid={testId}
     >
       {icon}
-      {title}
+      <span className="min-w-0 truncate">{title}</span>
     </Button>
   );
 }
@@ -666,16 +692,17 @@ function WorkerNavRow({ worker, health, selected, onClick, now, f }: {
   return (
     <Button
       variant={selected ? "secondary" : "ghost"}
-      className="h-auto flex-col items-stretch gap-1 whitespace-normal px-2 py-2 text-left font-normal"
+      className="h-auto w-full min-w-0 shrink flex-col items-stretch gap-1 whitespace-normal px-2 py-2 text-left font-normal"
       onClick={onClick}
       aria-current={selected ? "true" : undefined}
+      title={worker.goal}
       data-testid="swarm-worker-row"
       data-worker={worker.uuid}
     >
-      <span className="line-clamp-2 text-sm text-foreground">{worker.goal}</span>
-      <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <span>{t("workerLabel", { index: worker.index })}</span>
-        {time && <span className="tabular-nums">{t("sep")}{time}</span>}
+      <span className={cn("line-clamp-2 text-sm text-foreground", WRAP)} data-testid="swarm-worker-row-goal">{worker.goal}</span>
+      <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+        <span className="shrink-0">{t("workerLabel", { index: worker.index })}</span>
+        {time && <span className="min-w-0 truncate tabular-nums">{t("sep")}{time}</span>}
         <WorkerStatePill health={health} className="ml-auto text-[10px]" />
       </span>
     </Button>
@@ -716,9 +743,9 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
   };
 
   return (
-    <div className="flex flex-col gap-5 p-5" data-testid="swarm-result">
+    <div className="flex min-w-0 flex-col gap-5 p-5" data-testid="swarm-result">
       {run.status === "cancelled" && (
-        <p className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2 text-xs")} data-testid="swarm-cancel-reason">
+        <p className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2 text-xs", WRAP)} data-testid="swarm-cancel-reason">
           {run.cancelReason ? t("result.cancelledBecause", { reason: codeLabel(t, "reason", run.cancelReason) }) : t("result.cancelled")}
         </p>
       )}
@@ -742,11 +769,11 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
             {items.map((item, i) => {
               const worker = item.deliveryUuid ? workerByDelivery.get(item.deliveryUuid) ?? null : null;
               return (
-                <li key={i} className="flex flex-col gap-1.5 rounded-md border border-border bg-card p-3 text-sm" data-testid="swarm-summary-item">
-                  <div className={cn("min-w-0 text-foreground [&_p]:my-1", MARKDOWN_LISTS)}>
+                <li key={i} className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-card p-3 text-sm" data-testid="swarm-summary-item">
+                  <div className={cn("text-foreground [&_p]:my-1", MARKDOWN_LISTS, MARKDOWN_WRAP)} data-testid="swarm-summary-text">
                     <MarkdownContent>{item.text}</MarkdownContent>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                     {worker && (
                       <Button variant="link" className="h-auto p-0 text-[11px]" onClick={() => onSelectWorker(worker.uuid)} data-testid="swarm-summary-worker-link">
                         {t("result.fromWorker", { index: worker.index })}
@@ -768,10 +795,12 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
             const delivery = acceptedDelivery(run, worker);
             const sha = delivery?.verifiedSha ?? delivery?.commitSha ?? null;
             return (
-              <div key={worker.uuid} className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs" data-testid="swarm-merged">
+              <div key={worker.uuid} className="flex min-w-0 items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs" data-testid="swarm-merged">
                 <Badge className={SWARM_PILL.GREEN}>{t("result.merged")}</Badge>
-                <Button variant="link" className="h-auto p-0 text-xs text-foreground" onClick={() => onSelectWorker(worker.uuid)}>{worker.goal}</Button>
-                {sha && <span className="ml-auto font-mono text-muted-foreground">{sha.slice(0, 12)}</span>}
+                <Button variant="link" className="h-auto min-w-0 flex-1 shrink justify-start p-0 text-xs text-foreground" onClick={() => onSelectWorker(worker.uuid)} title={worker.goal}>
+                  <span className="truncate">{worker.goal}</span>
+                </Button>
+                {sha && <span className="ml-auto shrink-0 font-mono text-muted-foreground">{sha.slice(0, 12)}</span>}
               </div>
             );
           })}
@@ -780,10 +809,10 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
             const p = (event.payload ?? {}) as { files?: unknown; detail?: unknown; branch?: unknown };
             const files = Array.isArray(p.files) ? p.files.filter((x): x is string => typeof x === "string") : [];
             return (
-              <div key={event.seq} className={cn(SWARM_CALLOUT.RED, "flex flex-col gap-1 px-3 py-2 text-xs")} data-testid="swarm-conflict">
-                <p className="flex flex-wrap items-center gap-2 font-medium">
+              <div key={event.seq} className={cn(SWARM_CALLOUT.RED, "flex min-w-0 flex-col gap-1 px-3 py-2 text-xs", WRAP)} data-testid="swarm-conflict">
+                <p className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
                   {t("result.conflict", { worker: worker ? t("workerLabel", { index: worker.index }) : t("aWorker") })}
-                  {typeof p.branch === "string" && <span className="font-mono font-normal">{p.branch}</span>}
+                  {typeof p.branch === "string" && <span className={cn("font-mono font-normal", WRAP)}>{p.branch}</span>}
                 </p>
                 {files.length > 0 && <p className="font-mono">{files.join(", ")}</p>}
                 {typeof p.detail === "string" && p.detail && <p>{p.detail}</p>}
@@ -791,7 +820,7 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
             );
           })}
           {retained.length > 0 && (
-            <div className={cn(SWARM_CALLOUT.AMBER, "flex flex-col gap-1 px-3 py-2 text-xs")} data-testid="swarm-retained">
+            <div className={cn(SWARM_CALLOUT.AMBER, "flex min-w-0 flex-col gap-1 px-3 py-2 text-xs", WRAP)} data-testid="swarm-retained">
               <p className="font-medium">{t("result.retained", { count: retained.length })}</p>
               {retained.map((w) => <p key={w.uuid} className="font-mono">{w.worktreePath ?? w.branch ?? t("workerLabel", { index: w.index })}</p>)}
             </div>
@@ -801,23 +830,29 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
 
       <section className="flex flex-col gap-2">
         <h3 className="text-sm font-semibold text-foreground">{t("result.outputs")}</h3>
-        <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-card">
+        <div className="flex min-w-0 flex-col divide-y divide-border rounded-md border border-border bg-card">
           {run.workers.map((worker) => {
             const delivery = acceptedDelivery(run, worker);
             const health = deriveWorkerState(worker, null, liveAt);
             return (
-              <div key={worker.uuid} className="flex flex-col gap-1.5 p-3 text-xs" data-testid="swarm-output-row">
-                <div className="flex items-center gap-2">
+              <div key={worker.uuid} className="flex min-w-0 flex-col gap-1.5 p-3 text-xs" data-testid="swarm-output-row">
+                <div className="flex min-w-0 items-center gap-2">
                   <WorkerStatePill health={health} />
-                  <Button variant="link" className="h-auto min-w-0 truncate p-0 text-sm font-medium text-foreground" onClick={() => onSelectWorker(worker.uuid)}>
-                    {worker.goal}
+                  <Button
+                    variant="link"
+                    className="h-auto min-w-0 flex-1 shrink justify-start p-0 text-sm font-medium text-foreground"
+                    onClick={() => onSelectWorker(worker.uuid)}
+                    title={worker.goal}
+                    data-testid="swarm-row-goal"
+                  >
+                    <span className="truncate">{worker.goal}</span>
                   </Button>
                   <span className="ml-auto shrink-0 text-muted-foreground">{workerDuration(worker, now, f)}</span>
                 </div>
                 {delivery ? (
-                  <p className="line-clamp-3 text-muted-foreground">{plainPreview(delivery.summary)}</p>
+                  <p className={cn("line-clamp-3 text-muted-foreground", WRAP)}>{plainPreview(delivery.summary)}</p>
                 ) : worker.failureReason ? (
-                  <p className="text-destructive">{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
+                  <p className={cn("line-clamp-3 text-destructive", WRAP)} title={codeLabel(t, "reason", worker.failureReason)}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
                 ) : (
                   <p className="text-muted-foreground">{t("worker.noOutput")}</p>
                 )}
@@ -852,16 +887,16 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
   if (run.status === "requested") {
     const expiresIn = f.until(new Date(Date.parse(run.createdAt) + REQUEST_EXPIRY_MS).toISOString(), now);
     return (
-      <div className="flex flex-col gap-4 p-5" data-testid="swarm-progress">
+      <div className="flex min-w-0 flex-col gap-4 p-5" data-testid="swarm-progress">
         <section className={cn(SWARM_CALLOUT.NEUTRAL, "flex flex-col gap-2 p-3 text-xs")} data-testid="swarm-request-card">
           <p className="flex items-center gap-1.5 font-semibold text-foreground">
             <Hourglass className="h-3.5 w-3.5" />
             {t("progress.waiting", { agent })}
           </p>
           <p>{t("request.waitingHint")}</p>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+          <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
             <dt className="font-medium">{t("request.goalLabel")}</dt>
-            <dd className="whitespace-pre-wrap text-foreground" data-testid="swarm-request-goal">{run.requestGoal}</dd>
+            <dd className={cn("whitespace-pre-wrap text-foreground", WRAP)} data-testid="swarm-request-goal">{run.requestGoal}</dd>
             <dt className="font-medium">{t("request.tier")}</dt>
             <dd className="text-foreground" data-testid="swarm-request-tier-value">{budgetTierLabel(t, run.budgetTier)}</dd>
             {expiresIn && (
@@ -886,9 +921,9 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
     : null;
 
   return (
-    <div className="flex flex-col gap-5 p-5" data-testid="swarm-progress">
+    <div className="flex min-w-0 flex-col gap-5 p-5" data-testid="swarm-progress">
       {finishing && (
-        <p className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2 text-xs")} data-testid="swarm-finishing">
+        <p className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2 text-xs", WRAP)} data-testid="swarm-finishing">
           {t("progress.finishing", { agent: agentSubject })}
           {autoFinalizeIn && <>{t("sep")}{t("progress.autoFinalizeIn", { duration: autoFinalizeIn })}</>}
         </p>
@@ -898,7 +933,7 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
       {run.status !== "pending_confirmation" && run.workers.length > 0 && (
         <section className="flex flex-col gap-2">
           <h3 className="text-sm font-semibold text-foreground">{t("progress.latest")}</h3>
-          <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-card">
+          <div className="flex min-w-0 flex-col divide-y divide-border rounded-md border border-border bg-card">
             {run.workers.map((worker) => {
               const health = deriveWorkerState(worker, presence?.connections ?? null, liveAt);
               const progress = latestProgress(events, worker.uuid);
@@ -910,16 +945,22 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
               else if (progress) line = payloadString(progress.payload, "text") ?? "";
               else line = t(health.state === "queued" ? "progress.queued" : "progress.working");
               return (
-                <div key={worker.uuid} className="flex flex-col gap-1 p-3 text-xs" data-testid="swarm-progress-row">
-                  <div className="flex items-center gap-2">
+                <div key={worker.uuid} className="flex min-w-0 flex-col gap-1 p-3 text-xs" data-testid="swarm-progress-row">
+                  <div className="flex min-w-0 items-center gap-2">
                     <WorkerStatePill health={health} />
-                    <Button variant="link" className="h-auto min-w-0 truncate p-0 text-sm font-medium text-foreground" onClick={() => onSelectWorker(worker.uuid)}>
-                      {worker.goal}
+                    <Button
+                      variant="link"
+                      className="h-auto min-w-0 flex-1 shrink justify-start p-0 text-sm font-medium text-foreground"
+                      onClick={() => onSelectWorker(worker.uuid)}
+                      title={worker.goal}
+                      data-testid="swarm-row-goal"
+                    >
+                      <span className="truncate">{worker.goal}</span>
                     </Button>
                     {health.retries > 0 && <Badge variant="outline" className="text-[10px]">{t("worker.retried", { count: health.retries })}</Badge>}
                     <span className="ml-auto shrink-0 text-muted-foreground">{progress ? f.ago(progress.createdAt, now) : workerDuration(worker, now, f)}</span>
                   </div>
-                  <p className="line-clamp-2 text-muted-foreground">{line}</p>
+                  <p className={cn("line-clamp-2 text-muted-foreground", WRAP)} title={line}>{line}</p>
                 </div>
               );
             })}
@@ -979,17 +1020,17 @@ function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
     : null;
 
   return (
-    <div className="flex flex-col gap-5 p-5" data-testid="swarm-worker-detail">
-      <div className="flex flex-col gap-1.5">
+    <div className="flex min-w-0 flex-col gap-5 p-5" data-testid="swarm-worker-detail">
+      <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <span>{t("workerLabel", { index: worker.index })}</span>
           <WorkerStatePill health={health} />
           {health.retries > 0 && <Badge variant="outline" className="text-[10px]" data-testid="swarm-retried">{t("worker.retried", { count: health.retries })}</Badge>}
           {workerDuration(worker, now, f) && <span className="tabular-nums">{workerDuration(worker, now, f)}</span>}
         </div>
-        <h3 className="whitespace-pre-wrap text-base font-semibold text-foreground">{worker.goal}</h3>
-        <p className="text-xs text-muted-foreground">{t("planSummary.expects", { output: worker.expectedOutput })}</p>
-        {health.reason && <p className={cn(SWARM_CALLOUT.AMBER, "mt-1 px-3 py-2 text-xs")}>{t(`attention.${health.reason}`)}</p>}
+        <h3 className={cn("whitespace-pre-wrap text-base font-semibold text-foreground", WRAP)} data-testid="swarm-worker-goal">{worker.goal}</h3>
+        <p className={cn("text-xs text-muted-foreground", WRAP)}>{t("planSummary.expects", { output: worker.expectedOutput })}</p>
+        {health.reason && <p className={cn(SWARM_CALLOUT.AMBER, "mt-1 px-3 py-2 text-xs", WRAP)}>{t(`attention.${health.reason}`)}</p>}
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {openSession ? (
             <Button size="sm" variant="outline" onClick={openSession} data-testid="swarm-open-session">
@@ -1007,20 +1048,20 @@ function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
         </div>
       </div>
 
-      <section className="flex flex-col gap-2" data-testid="swarm-worker-output">
+      <section className="flex min-w-0 flex-col gap-2" data-testid="swarm-worker-output">
         <h4 className="text-sm font-semibold text-foreground">{t("worker.output")}</h4>
         {delivery ? (
-          <div className={cn("rounded-md border border-border bg-card p-3 text-sm text-foreground", MARKDOWN_LISTS)}>
+          <div className={cn("rounded-md border border-border bg-card p-3 text-sm text-foreground", MARKDOWN_LISTS, MARKDOWN_WRAP)} data-testid="swarm-worker-output-body">
             {delivery.outcome !== "succeeded" && <Badge className={cn(SWARM_PILL.RED, "mb-2")}>{t("worker.reportedFailure")}</Badge>}
             <MarkdownContent>{delivery.summary}</MarkdownContent>
           </div>
         ) : worker.failureReason ? (
-          <p className={cn(SWARM_CALLOUT.RED, "px-3 py-2 text-xs")}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
+          <p className={cn(SWARM_CALLOUT.RED, "px-3 py-2 text-xs", WRAP)}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
         ) : (
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
             <p>{t(TERMINAL_WORKER.has(worker.status) ? "worker.noOutput" : "worker.stillWorking")}</p>
             {progress && (
-              <p className="rounded-md border border-border bg-card px-3 py-2 text-foreground" data-testid="swarm-worker-progress">
+              <p className={cn("rounded-md border border-border bg-card px-3 py-2 text-foreground", WRAP)} data-testid="swarm-worker-progress">
                 {t("worker.latestProgress", { text: payloadString(progress.payload, "text") ?? "", ago: f.ago(progress.createdAt, now) })}
               </p>
             )}
@@ -1035,7 +1076,7 @@ function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
             {t("details.title")}
           </Button>
         </CollapsibleTrigger>
-        <CollapsibleContent className="flex flex-col gap-4 pt-2" data-testid="swarm-worker-details">
+        <CollapsibleContent className="flex min-w-0 flex-col gap-4 pt-2" data-testid="swarm-worker-details">
           <WorkerDetails run={run} worker={worker} events={events} now={now} f={f} />
         </CollapsibleContent>
       </Collapsible>
@@ -1078,7 +1119,7 @@ function WorkerDetails({ run, worker, events, now, f }: {
         />
       ))}
 
-      <section className="flex flex-col gap-1 rounded-md border border-border p-3 text-[11px] text-muted-foreground" data-testid="swarm-usage-breakdown">
+      <section className={cn("flex flex-col gap-1 rounded-md border border-border p-3 text-[11px] text-muted-foreground", WRAP)} data-testid="swarm-usage-breakdown">
         <p className="text-xs font-medium text-foreground">{t("details.tokens")}</p>
         {usage ? (
           <>
@@ -1100,7 +1141,7 @@ function WorkerDetails({ run, worker, events, now, f }: {
       </section>
 
       {(run.mode === "writable" || worker.branch) && (
-        <section className="flex flex-col gap-1 rounded-md border border-border p-3 text-[11px] text-muted-foreground" data-testid="swarm-git-details">
+        <section className={cn("flex flex-col gap-1 rounded-md border border-border p-3 text-[11px] text-muted-foreground", WRAP)} data-testid="swarm-git-details">
           <p className="text-xs font-medium text-foreground">{t("details.git")}</p>
           <Kv k={t("details.branch")} v={worker.branch ?? t("none")} />
           <Kv k={t("details.commit")} v={delivery?.commitSha ? delivery.commitSha.slice(0, 12) : t("none")} />
@@ -1127,18 +1168,18 @@ function AttemptCard({ attempt, current, deliveries, events, now, f }: {
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
-      <section className="flex flex-col gap-3 rounded-md border border-border bg-card p-3" data-testid="swarm-attempt">
+      <section className="flex min-w-0 flex-col gap-3 rounded-md border border-border bg-card p-3" data-testid="swarm-attempt">
         <CollapsibleTrigger asChild>
-          <Button variant="ghost" size="sm" className="group -m-1 h-7 w-fit gap-2 px-1">
+          <Button variant="ghost" size="sm" className="group -m-1 h-7 w-fit min-w-0 max-w-full shrink gap-2 px-1">
             <ChevronRight className="h-3.5 w-3.5 transition-transform group-data-[state=open]:rotate-90" />
             <span className="text-sm font-medium text-foreground">{t("worker.attempt", { attempt: attempt.attempt })}</span>
             <Badge className={attemptStatusClass(attempt.status)}>{enumLabel(t, "attemptStatus", attempt.status)}</Badge>
             {current && <Badge variant="outline">{t("worker.current")}</Badge>}
           </Button>
         </CollapsibleTrigger>
-        <CollapsibleContent className="flex flex-col gap-3">
+        <CollapsibleContent className="flex min-w-0 flex-col gap-3">
           {/* Three separate signals — never one combined dot. */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
             <Signal title={t("signal.connection")} testId="swarm-signal-connection">
               {!attempt.connectionUuid ? (
                 <Badge className={SWARM_PILL.GREY}>{t("signal.connectionNone")}</Badge>
@@ -1167,7 +1208,7 @@ function AttemptCard({ attempt, current, deliveries, events, now, f }: {
             </Signal>
           </div>
 
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-muted-foreground sm:grid-cols-4">
+          <dl className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-muted-foreground sm:grid-cols-4 [&>*]:min-w-0">
             <Kv k={t("details.receivedAt")} v={f.time(attempt.receivedAt)} />
             <Kv k={t("details.startedAt")} v={f.time(attempt.ackAt)} />
             <Kv k={t("details.lastHeartbeatAt")} v={f.time(attempt.lastHeartbeatAt)} />
@@ -1177,24 +1218,27 @@ function AttemptCard({ attempt, current, deliveries, events, now, f }: {
             <Kv k={t("details.credentialIsolation")} v={codeLabel(t, "isolation", attempt.credentialIsolation)} />
             <Kv k={t("details.endedAt")} v={f.time(attempt.endedAt)} />
           </dl>
-          {attempt.failureReason && <p className="text-xs text-destructive">{t("worker.failedBecause", { reason: codeLabel(t, "reason", attempt.failureReason) })}</p>}
+          {attempt.failureReason && <p className={cn("text-xs text-destructive", WRAP)}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", attempt.failureReason) })}</p>}
 
           {late.map((d) => (
-            <div key={d.uuid} className="rounded-md border border-dashed border-border p-2 text-xs opacity-80" data-testid="swarm-delivery">
+            <div key={d.uuid} className="min-w-0 rounded-md border border-dashed border-border p-2 text-xs opacity-80" data-testid="swarm-delivery">
               <Badge className={cn(SWARM_PILL.AMBER, "mb-1")}>{t("delivery.lateOne")}</Badge>
-              <p className="line-clamp-4 whitespace-pre-wrap text-foreground">{d.summary}</p>
+              <p className={cn("line-clamp-4 whitespace-pre-wrap text-foreground", WRAP)}>{d.summary}</p>
             </div>
           ))}
 
           {events.length > 0 && (
-            <ul className="flex flex-col gap-1" data-testid="swarm-attempt-events">
-              {events.map((e) => (
-                <li key={e.seq} className="flex items-center gap-2 text-xs">
-                  <Badge className={eventToneClass(e.type)}>{enumLabel(t, "eventType", e.type)}</Badge>
-                  <span className="text-muted-foreground tabular-nums">{f.time(e.createdAt)}</span>
-                  {eventLine(t, e.payload) && <span className="truncate text-muted-foreground">{eventLine(t, e.payload)}</span>}
-                </li>
-              ))}
+            <ul className="flex min-w-0 flex-col gap-1" data-testid="swarm-attempt-events">
+              {events.map((e) => {
+                const line = eventLine(t, e.payload);
+                return (
+                  <li key={e.seq} className="flex min-w-0 items-center gap-2 text-xs">
+                    <Badge className={eventToneClass(e.type)}>{enumLabel(t, "eventType", e.type)}</Badge>
+                    <span className="shrink-0 text-muted-foreground tabular-nums">{f.time(e.createdAt)}</span>
+                    {line && <span className="min-w-0 truncate text-muted-foreground" title={line}>{line}</span>}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </CollapsibleContent>
@@ -1205,7 +1249,7 @@ function AttemptCard({ attempt, current, deliveries, events, now, f }: {
 
 function Signal({ title, children, testId }: { title: string; children: React.ReactNode; testId: string }) {
   return (
-    <div className="flex flex-col gap-1 rounded-md bg-secondary/60 p-2" data-testid={testId}>
+    <div className="flex min-w-0 flex-col gap-1 rounded-md bg-secondary/60 p-2" data-testid={testId}>
       <span className="text-[11px] font-medium text-muted-foreground">{title}</span>
       <div className="flex flex-wrap items-center gap-1.5">{children}</div>
     </div>
@@ -1216,7 +1260,7 @@ function Kv({ k, v }: { k: string; v: string }) {
   return (
     <div className="flex min-w-0 flex-col">
       <dt>{k}</dt>
-      <dd className="break-all font-mono text-foreground">{v}</dd>
+      <dd className={cn("font-mono text-foreground", WRAP)}>{v}</dd>
     </div>
   );
 }
@@ -1245,8 +1289,8 @@ function ActivityPanel({ open, onOpenChange, events, workers, f }: {
   const shown = [...(all ? events : notable)].reverse();
 
   return (
-    <Collapsible open={open} onOpenChange={onOpenChange} className="flex shrink-0 flex-col border-t border-border">
-      <div className="flex items-center gap-2 px-5 py-2">
+    <Collapsible open={open} onOpenChange={onOpenChange} className="flex min-w-0 shrink-0 flex-col border-t border-border">
+      <div className="flex min-w-0 items-center gap-2 px-5 py-2">
         <CollapsibleTrigger asChild>
           <Button variant="ghost" size="sm" className="group -ml-2 h-8 gap-1.5 px-2 text-sm font-medium text-foreground" data-testid="swarm-activity-toggle">
             <ChevronRight className="h-4 w-4 transition-transform group-data-[state=open]:rotate-90" />
@@ -1262,7 +1306,7 @@ function ActivityPanel({ open, onOpenChange, events, workers, f }: {
         )}
       </div>
       <CollapsibleContent>
-        <ScrollArea className="h-[30vh] border-t border-border">
+        <ScrollArea className={cn("h-[30vh] min-w-0 border-t border-border", SCROLL_Y)} data-testid="swarm-activity-scroll">
           {shown.length === 0 ? (
             <p className="p-5 text-sm text-muted-foreground">{t("activityPanel.empty")}</p>
           ) : all ? (
@@ -1271,8 +1315,8 @@ function ActivityPanel({ open, onOpenChange, events, workers, f }: {
                 const detail = eventLine(t, event.payload);
                 const worker = event.workerUuid ? indexOf.get(event.workerUuid) : undefined;
                 return (
-                  <li key={event.seq} className="flex flex-col gap-1 px-2 py-2 text-xs" data-seq={event.seq} data-testid="swarm-event">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <li key={event.seq} className="flex min-w-0 flex-col gap-1 px-2 py-2 text-xs" data-seq={event.seq} data-testid="swarm-event">
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <Badge className={eventToneClass(event.type)}>{enumLabel(t, "eventType", event.type)}</Badge>
                       {worker !== undefined && (
                         <span className="text-muted-foreground">
@@ -1281,10 +1325,10 @@ function ActivityPanel({ open, onOpenChange, events, workers, f }: {
                             : t("workerLabel", { index: worker })}
                         </span>
                       )}
-                      <span className="text-foreground">{event.actorLabel}</span>
-                      <span className="ml-auto text-muted-foreground tabular-nums">{f.dateTime(event.createdAt)}</span>
+                      <span className="min-w-0 max-w-full truncate text-foreground" title={event.actorLabel}>{event.actorLabel}</span>
+                      <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">{f.dateTime(event.createdAt)}</span>
                     </div>
-                    {detail && <p className="whitespace-pre-wrap break-words text-muted-foreground">{detail}</p>}
+                    {detail && <p className={cn("line-clamp-4 whitespace-pre-wrap text-muted-foreground", WRAP)} title={detail}>{detail}</p>}
                   </li>
                 );
               })}
@@ -1292,9 +1336,9 @@ function ActivityPanel({ open, onOpenChange, events, workers, f }: {
           ) : (
             <ol className="flex flex-col px-5 py-2" data-testid="swarm-activity">
               {shown.map((event) => (
-                <li key={event.seq} className="flex items-start gap-3 py-1.5 text-xs" data-seq={event.seq} data-testid="swarm-activity-item">
+                <li key={event.seq} className="flex min-w-0 items-start gap-3 py-1.5 text-xs" data-seq={event.seq} data-testid="swarm-activity-item">
                   <span className={cn("mt-1 h-2 w-2 shrink-0 rounded-full", eventDotClass(event.type))} aria-hidden="true" />
-                  <span className="min-w-0 flex-1 text-foreground">{activitySentence(t, event, event.workerUuid ? indexOf.get(event.workerUuid) : undefined)}</span>
+                  <span className={cn("flex-1 text-foreground", WRAP)}>{activitySentence(t, event, event.workerUuid ? indexOf.get(event.workerUuid) : undefined)}</span>
                   <span className="shrink-0 text-muted-foreground tabular-nums" title={f.dateTime(event.createdAt)}>{f.time(event.createdAt)}</span>
                 </li>
               ))}

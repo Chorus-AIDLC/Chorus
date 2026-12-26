@@ -67,11 +67,12 @@ function BackLink({ sessionId, directIdeaUuid, swarm }: {
   const resolved = run && run.key === workerUuid ? run.value : null;
   if (!workerUuid || !resolved) return null;
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-border bg-secondary/60 px-4 py-1.5 text-xs" data-testid="swarm-session-backlink">
+    <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border bg-secondary/60 px-4 py-1.5 text-xs" data-testid="swarm-session-backlink">
       <Network className="h-3.5 w-3.5 shrink-0 text-primary" />
       <Button
         variant="link"
-        className="h-auto min-w-0 truncate p-0 text-xs text-foreground"
+        className="h-auto min-w-0 shrink justify-start p-0 text-xs text-foreground"
+        title={t("sessionLink.partOf", { goal: resolved.goal })}
         onClick={() => {
           presence?.setModalOpen(false);
           swarm.openSwarmRun(resolved.runUuid, { workerUuid });
