@@ -700,6 +700,45 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(retrying.dispatchWaitStartedAt).not.toBeNull();
     });
 
+    it("dispatch-wait timeout re-checks the CURRENT wait under the run lock (PR #667 review: selection -> dispatch / clock reset -> timeout)", async () => {
+      // Waiting workers: no capable daemon, so the user start leaves both pending with a wait clock.
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: [] } });
+      const run = await startRun();
+      const [w1, w2] = await db.swarmWorker.findMany({ where: { runUuid: run.uuid }, orderBy: { index: "asc" } });
+      expect(w1.status).toBe("pending");
+      expect(w1.dispatchWaitStartedAt).not.toBeNull();
+      // The sweep "selected" both workers at this instant: their waits had elapsed.
+      const selectedAt = new Date(w1.dispatchWaitStartedAt!.getTime() + 1801_000);
+      const timeout = (workerUuid: string) =>
+        svc.failWorker(companyUuid, workerUuid, "no_capable_daemon_timeout", svc.SYSTEM_ACTOR, { dispatchWaitExpiredAt: selectedAt });
+
+      // Race 1: a daemon connects and W1 is dispatched between selection and the handler's lock.
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker"] } });
+      await dsp.dispatchPending(companyUuid, run.uuid);
+      const dispatched = await db.swarmWorker.findUniqueOrThrow({ where: { uuid: w1.uuid } });
+      expect(dispatched.status).toBe("dispatched");
+      controls = [];
+      expect(await timeout(w1.uuid)).toEqual({ changed: false, completed: false });
+      expect((await db.swarmWorker.findUniqueOrThrow({ where: { uuid: w1.uuid } })).status).toBe("dispatched");
+      const live = await db.swarmAttempt.findFirstOrThrow({ where: { workerUuid: w1.uuid, attempt: 1 } });
+      expect(live.status).toBe("dispatched");
+      expect((await db.swarmWorkerCredential.findFirstOrThrow({ where: { workerUuid: w1.uuid, attempt: 1 } })).revokedAt).toBeNull();
+      expect(controls).toEqual([]);
+
+      // Race 2: W2 entered a NEW wait (retry clock reset) after selection: its current wait has not elapsed.
+      await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { status: "retrying", dispatchWaitStartedAt: new Date(selectedAt.getTime() - 5_000) } });
+      expect(await timeout(w2.uuid)).toEqual({ changed: false, completed: false });
+      expect((await db.swarmWorker.findUniqueOrThrow({ where: { uuid: w2.uuid } })).status).toBe("retrying");
+      expect(controls).toEqual([]);
+
+      // A genuinely expired wait still fails.
+      await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { dispatchWaitStartedAt: new Date(selectedAt.getTime() - 1801_000) } });
+      expect((await timeout(w2.uuid)).changed).toBe(true);
+      const failed = await db.swarmWorker.findUniqueOrThrow({ where: { uuid: w2.uuid } });
+      expect(failed.status).toBe("failed");
+      expect(failed.failureReason).toBe("no_capable_daemon_timeout");
+    });
+
     it("an advisory budget overrun warns, stops dispatch and fails pending / retrying workers (ending their live attempts)", async () => {
       const run = await startRun({ ...PLAN, budgetTokens: 100 });
       const a1 = await attemptOf(run.uuid, 1);

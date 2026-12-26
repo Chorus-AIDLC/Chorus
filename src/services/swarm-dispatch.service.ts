@@ -1105,7 +1105,7 @@ async function sweepDispatchWaits(now: Date, result: SweepResult): Promise<void>
     LIMIT ${SWEEP_BATCH_LIMIT}`;
   for (const worker of workers) {
     try {
-      if ((await failWorker(worker.companyUuid, worker.uuid, "no_capable_daemon_timeout")).changed) result.waitTimeouts++;
+      if ((await failWorker(worker.companyUuid, worker.uuid, "no_capable_daemon_timeout", SYSTEM_ACTOR, { dispatchWaitExpiredAt: now })).changed) result.waitTimeouts++;
     } catch (error) {
       dispatchLogger.error({ err: error, workerUuid: worker.uuid }, "Swarm dispatch-wait timeout failed");
     }

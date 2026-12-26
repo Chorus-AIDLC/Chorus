@@ -1368,6 +1368,15 @@ export async function failWorker(
   workerUuid: string,
   reason: string,
   actor: EventActor = SYSTEM_ACTOR,
+  options: {
+    /**
+     * Dispatch-wait timeout guard: fail only if, re-read UNDER the run lock, the worker is still
+     * waiting (`pending` / `retrying`) and its CURRENT wait (dispatchWaitStartedAt +
+     * dispatchWaitSec) has elapsed at `now`. The sweep selects candidates outside the lock, so a
+     * worker dispatched — or whose retry clock was reset — in between must be left untouched.
+     */
+    dispatchWaitExpiredAt?: Date;
+  } = {},
 ): Promise<{ changed: boolean; completed: boolean }> {
   const worker = await prisma.swarmWorker.findFirst({ where: { uuid: workerUuid, companyUuid } });
   if (!worker) throw new SwarmError("not_found", "Swarm worker not found");
@@ -1375,6 +1384,12 @@ export async function failWorker(
     const run = await lockRun(tx, companyUuid, worker.runUuid);
     const current = await tx.swarmWorker.findFirstOrThrow({ where: { uuid: workerUuid, companyUuid } });
     if (isTerminalWorker(current.status) || run.status !== "running") return { run, changed: false, completed: false, attempts: [] };
+    if (options.dispatchWaitExpiredAt) {
+      const waiting = current.status === "pending" || current.status === "retrying";
+      const startedAt = current.dispatchWaitStartedAt;
+      const expired = !!startedAt && startedAt.getTime() + run.dispatchWaitSec * 1000 < options.dispatchWaitExpiredAt.getTime();
+      if (!waiting || !expired) return { run, changed: false, completed: false, attempts: [] };
+    }
     await transitionWorker(tx, run, current, "failed", { actor, reason });
     const attempts = await endActiveAttempts(tx, run, "failed", workerUuid, reason);
     await hooks.revokeCredentials(tx, { companyUuid, runUuid: run.uuid, workerUuid });
