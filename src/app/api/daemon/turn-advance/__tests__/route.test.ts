@@ -25,6 +25,11 @@ vi.mock("@/services/daemon-session.service", () => ({
   advanceTurnForWake: (...args: unknown[]) => mockAdvanceTurnForWake(...args),
 }));
 
+const mockEmitSwarmSessionUsageChanged = vi.fn();
+vi.mock("@/services/swarm-run.service", () => ({
+  emitSwarmSessionUsageChanged: (...args: unknown[]) => mockEmitSwarmSessionUsageChanged(...args),
+}));
+
 import { POST } from "@/app/api/daemon/turn-advance/route";
 
 // ===== Helpers =====
@@ -447,5 +452,46 @@ describe("POST /api/daemon/turn-advance", () => {
     });
     const res = await POST(req, emptyCtx);
     expect(res.status).toBe(400);
+  });
+
+  it("retries a write conflict (P2034) server-side and answers 200 once the advance commits", async () => {
+    mockGetAuthContext.mockResolvedValue(agentAuth);
+    mockConnectionBelongsToAgent.mockResolvedValue(true);
+    mockAdvanceTurnForWake
+      .mockRejectedValueOnce({ code: "P2034" })
+      .mockRejectedValueOnce({ code: "P2034" })
+      .mockResolvedValueOnce({ ok: true, turn: turnView });
+    const res = await POST(postRequest({ ...runningBody, turnUuid: "turn-1" }), emptyCtx);
+    expect(res.status).toBe(200);
+    expect(mockAdvanceTurnForWake).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry a write conflict on the legacy no-turnUuid path (it could advance a different turn)", async () => {
+    mockGetAuthContext.mockResolvedValue(agentAuth);
+    mockConnectionBelongsToAgent.mockResolvedValue(true);
+    mockAdvanceTurnForWake.mockRejectedValue({ code: "P2034" });
+    expect((await POST(postRequest(runningBody), emptyCtx)).status).toBe(500);
+    expect(mockAdvanceTurnForWake).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up after the bounded retries and does not retry other errors", async () => {
+    mockGetAuthContext.mockResolvedValue(agentAuth);
+    mockConnectionBelongsToAgent.mockResolvedValue(true);
+    mockAdvanceTurnForWake.mockRejectedValue({ code: "P2034" });
+    expect((await POST(postRequest({ ...runningBody, turnUuid: "turn-1" }), emptyCtx)).status).toBe(500);
+    expect(mockAdvanceTurnForWake).toHaveBeenCalledTimes(4);
+    mockAdvanceTurnForWake.mockReset().mockRejectedValue(new Error("boom"));
+    expect((await POST(postRequest({ ...runningBody, turnUuid: "turn-1" }), emptyCtx)).status).toBe(500);
+    expect(mockAdvanceTurnForWake).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces usage on a terminal advance only (swarm drawer / modal refresh)", async () => {
+    mockGetAuthContext.mockResolvedValue(agentAuth);
+    mockConnectionBelongsToAgent.mockResolvedValue(true);
+    mockAdvanceTurnForWake.mockResolvedValue({ ok: true, turn: turnView });
+    await POST(postRequest(runningBody), emptyCtx);
+    expect(mockEmitSwarmSessionUsageChanged).not.toHaveBeenCalled();
+    await POST(postRequest({ connectionUuid, sessionId, status: "ended" }), emptyCtx);
+    expect(mockEmitSwarmSessionUsageChanged).toHaveBeenCalledWith(companyUuid, sessionId);
   });
 });

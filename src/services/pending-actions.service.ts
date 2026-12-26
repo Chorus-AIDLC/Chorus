@@ -14,6 +14,9 @@
 //                       idea closed or derivedStatus done; documents never)
 //   agent_offline       agent has connection history, none effectively online,
 //                       and unfinished assigned work (agent OR agent_instance)
+//   swarm_plan_pending  SwarmRun.status = pending_confirmation (an agent-proposed
+//                       plan card; add-swarm-run-single-agent §4). Handlers: the
+//                       root Idea's requesters plus the main agent's owner.
 //
 // Handlers (D2): human-wait items go to the source Idea's requesters (creator
 // when the uuid is a User — Idea has no createdByType — and the assigner when
@@ -24,6 +27,7 @@
 // Query budget: a fixed number of batched queries regardless of item count
 // (plus one memoised access lookup per distinct project for action gating).
 
+import { parseSessionAnchor } from "@/lib/session-anchor";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@/generated/prisma/client";
 import type { AuthContext } from "@/types/auth";
@@ -36,6 +40,11 @@ import { isEffectivelyOnline } from "@/services/daemon-connection.service";
 import { loadIdeaTaskContexts } from "@/services/idea-task-context.service";
 import { computeIdeaDerivedStatus } from "@/services/idea.service";
 
+/** A `swarm:<workerUuid>:<attempt>` worker attempt session (shared anchor parser). */
+function isSwarmAttemptSession(sessionId: string | null | undefined): boolean {
+  return !!sessionId && parseSessionAnchor(sessionId).kind === "swarm";
+}
+
 // ===== Module Contract (D3) =====
 
 export type PendingItemType =
@@ -44,7 +53,8 @@ export type PendingItemType =
   | "elaboration_pending"
   | "exec_interrupted"
   | "exec_failed_turn"
-  | "agent_offline";
+  | "agent_offline"
+  | "swarm_plan_pending";
 
 export type PendingCategory = "human_wait" | "execution";
 
@@ -55,6 +65,8 @@ export type PendingActionKind =
   | "reopen_task"
   | "answer_elaboration"
   | "open_session"
+  | "confirm_swarm_plan"
+  | "cancel_swarm_plan"
   | "open";
 
 export interface PendingImpact {
@@ -63,6 +75,7 @@ export interface PendingImpact {
   unblockedTasks?: number;
   stalledItems?: number;
   ideaCanProceed?: boolean;
+  workers?: number;
 }
 
 export interface PendingItem {
@@ -80,6 +93,8 @@ export interface PendingItem {
   evidence: Array<{ label: string; href: string }>;
   impact: PendingImpact;
   actions: PendingActionKind[];
+  /** swarm_plan_pending only: the run to confirm / cancel. */
+  swarmRun?: { uuid: string; planVersion: number; mode: string; goal: string };
 }
 
 export interface PendingCounts {
@@ -95,10 +110,11 @@ export const PENDING_ITEM_TYPES: readonly PendingItemType[] = [
   "exec_interrupted",
   "exec_failed_turn",
   "agent_offline",
+  "swarm_plan_pending",
 ];
 
 export const PENDING_TYPE_GROUPS: Record<"approvals" | "elaboration" | "execution", PendingItemType[]> = {
-  approvals: ["proposal_pending", "task_to_verify"],
+  approvals: ["proposal_pending", "task_to_verify", "swarm_plan_pending"],
   elaboration: ["elaboration_pending"],
   execution: ["exec_interrupted", "exec_failed_turn", "agent_offline"],
 };
@@ -110,6 +126,7 @@ const CATEGORY: Record<PendingItemType, PendingCategory> = {
   exec_interrupted: "execution",
   exec_failed_turn: "execution",
   agent_offline: "execution",
+  swarm_plan_pending: "human_wait",
 };
 
 export function isPendingItemType(value: string): value is PendingItemType {
@@ -169,7 +186,8 @@ function impactWeight(impact: PendingImpact): number {
     + (impact.documents ?? 0)
     + (impact.unblockedTasks ?? 0)
     + (impact.stalledItems ?? 0)
-    + (impact.ideaCanProceed ? 1 : 0);
+    + (impact.ideaCanProceed ? 1 : 0)
+    + (impact.workers ?? 0);
 }
 
 /** Oldest first; ties broken by total impact desc, then key for determinism. */
@@ -307,9 +325,10 @@ export async function buildPendingItems(
   const projectSet = new Set(projects);
   const inProjects = { in: projects };
   const wantExec = want.has("exec_interrupted") || want.has("exec_failed_turn") || want.has("agent_offline");
+  const wantSwarm = want.has("swarm_plan_pending");
 
   // ---- Phase 1: waiting source rows ----
-  const [proposals, tasks, pendingRounds, ownedAgents] = await Promise.all([
+  const [proposals, tasks, pendingRounds, ownedAgents, swarmRuns] = await Promise.all([
     want.has("proposal_pending")
       ? prisma.proposal.findMany({
           where: { companyUuid, projectUuid: inProjects, status: "pending" },
@@ -335,10 +354,20 @@ export async function buildPendingItems(
           select: { ideaUuid: true },
         })
       : Promise.resolve([]),
-    wantExec
+    wantExec || wantSwarm
       ? prisma.agent.findMany({
           where: { companyUuid, ownerUuid: viewer },
           select: { uuid: true, name: true },
+        })
+      : Promise.resolve([]),
+    wantSwarm
+      ? prisma.swarmRun.findMany({
+          where: { companyUuid, projectUuid: inProjects, status: "pending_confirmation" },
+          select: {
+            uuid: true, projectUuid: true, targetType: true, targetUuid: true, rootIdeaUuid: true,
+            mainAgentUuid: true, mode: true, goal: true, planVersion: true, createdAt: true, updatedAt: true,
+            workers: { select: { uuid: true } },
+          },
         })
       : Promise.resolve([]),
   ]);
@@ -371,7 +400,7 @@ export async function buildPendingItems(
           where: { companyUuid, agentUuid: { in: ownedAgentUuids }, status: "interrupted" },
           select: {
             uuid: true, agentUuid: true, entityType: true, entityUuid: true, directIdeaUuid: true,
-            interruptedReason: true, updatedAt: true,
+            interruptedReason: true, updatedAt: true, sessionId: true,
           },
         })
       : Promise.resolve([]),
@@ -383,7 +412,7 @@ export async function buildPendingItems(
             turns: { some: { wakeError: { not: Prisma.DbNull } } },
           },
           select: {
-            uuid: true, agentUuid: true, directIdeaUuid: true, title: true,
+            uuid: true, agentUuid: true, directIdeaUuid: true, title: true, sessionId: true,
             turns: {
               orderBy: { seq: "desc" },
               take: 1,
@@ -437,7 +466,10 @@ export async function buildPendingItems(
     .filter(({ latest }) => latest.status === "pending_answers");
 
   // Turn sessions: keep only those whose LATEST turn carries a wakeError.
+  // Swarm attempt sessions are excluded: their health lives in the swarm run modal
+  // and the sweeper retries them automatically, so no human is waiting on them.
   const failedTurns = failedSessions
+    .filter((s) => !isSwarmAttemptSession(s.sessionId))
     .map((s) => ({ session: s, turn: s.turns[0] }))
     .filter((x) => x.turn && x.turn.wakeError !== null && x.turn.wakeError !== undefined);
 
@@ -459,6 +491,7 @@ export async function buildPendingItems(
   const taskProposalDocUuids = taskProposals.filter((p) => p.inputType === "document").flatMap((p) => stringArray(p.inputUuids));
   for (const t of tasks) if (!t.proposalUuid && t.ideaUuid) ideaUuids.add(t.ideaUuid);
   for (const { latest } of latestPendingRounds) ideaUuids.add(latest.ideaUuid);
+  for (const r of swarmRuns) ideaUuids.add(r.rootIdeaUuid);
   const docUuids = [...new Set([...documentInputUuids, ...taskProposalDocUuids, ...execDocumentUuids])];
   const dependencyRoots = [...new Set([...tasks.map((t) => t.uuid), ...execTaskUuids])];
   const proposalTaskUuids = tasks.map((t) => t.uuid);
@@ -573,6 +606,7 @@ export async function buildPendingItems(
   for (const p of proposals) noteActor(p.createdByType, p.createdByUuid);
   for (const t of tasks) noteActor(t.assigneeType, t.assigneeUuid);
   for (const { latest } of latestPendingRounds) noteActor(latest.createdByType, latest.createdByUuid);
+  for (const r of swarmRuns) actorAgentUuids.add(r.mainAgentUuid);
   for (const a of ownedAgents) actorAgentUuids.delete(a.uuid); // names already known
 
   // Stalled ideas need derived status ≠ done; so do the ideas execution items
@@ -761,6 +795,33 @@ export async function buildPendingItems(
     });
   }
 
+  // Agent-proposed swarm plans (pending_confirmation). The item links to the root
+  // Idea, whose drawer lists the run; confirm / cancel run through pending actions.
+  const ownedAgentSet = new Set(ownedAgentUuids);
+  for (const r of swarmRuns) {
+    const idea = ideaByUuid.get(r.rootIdeaUuid);
+    if (!idea || !projectSet.has(idea.projectUuid)) continue;
+    if (!ownedAgentSet.has(r.mainAgentUuid) && !ideaRequesters(idea.uuid).includes(viewer)) continue;
+    const href = ideaHref(idea.projectUuid, idea.uuid);
+    const name = agentName.get(r.mainAgentUuid) ?? "";
+    drafts.push({
+      key: `swarm_plan_pending:${r.uuid}`,
+      type: "swarm_plan_pending",
+      projectUuid: r.projectUuid,
+      entity: { type: "idea", uuid: idea.uuid, title: idea.title, href },
+      reason: "pending.reason.swarmPlanPending",
+      reasonParams: { agentName: name, mode: r.mode, workers: r.workers.length, goal: r.goal },
+      waitingSince: r.createdAt.toISOString(),
+      version: String(r.planVersion),
+      actor: { type: "agent", uuid: r.mainAgentUuid, name },
+      evidence: [{ label: "pending.evidence.swarmPlan", href }],
+      impact: { workers: r.workers.length },
+      mutating: ["confirm_swarm_plan", "cancel_swarm_plan"],
+      passive: ["open"],
+      swarmRun: { uuid: r.uuid, planVersion: r.planVersion, mode: r.mode, goal: r.goal },
+    });
+  }
+
   // Execution entity resolution (task / idea / proposal; document → its direct idea).
   const execEntity = new Map<string, { type: "task" | "idea" | "proposal"; uuid: string; projectUuid: string; title: string; href: string }>();
   for (const t of execTasks) execEntity.set(`task:${t.uuid}`, { type: "task", uuid: t.uuid, projectUuid: t.projectUuid, title: t.title, href: taskHref(t.projectUuid, t.uuid) });
@@ -794,6 +855,7 @@ export async function buildPendingItems(
   };
 
   for (const e of executions) {
+    if (isSwarmAttemptSession(e.sessionId)) continue; // see failedTurns: swarm attempts self-heal
     if (execTargetIsTerminal(e.entityType, e.entityUuid)) continue;
     const entity = execEntity.get(`${e.entityType}:${e.entityUuid}`)
       ?? (e.directIdeaUuid ? execEntity.get(`idea:${e.directIdeaUuid}`) : undefined);

@@ -99,6 +99,21 @@ export const TOOL_PERMISSIONS = {
   // for these delete operations.
   chorus_admin_delete_idea: "idea:admin",
   chorus_admin_delete_document: "document:admin",
+
+  // ===== swarm.ts (add-swarm-run-single-agent §3.4) =====
+  // Main-agent swarm tools. The service further requires the caller to be the run's /
+  // target's main agent (writes) or a project reader (reads). No start / confirm tool
+  // exists for agents; `chorus_swarm_launch` only launches a `requested` goal request a
+  // human already authorised (simplify-swarm-goal-entry). Worker tools are NOT here: they are authorised by the `chw_`
+  // attempt binding (src/lib/swarm-worker-guard.ts allow-list), not a permission bit.
+  chorus_swarm_propose_plan: "task:write",
+  chorus_swarm_update_plan: "task:write",
+  chorus_swarm_launch: "task:write",
+  chorus_swarm_get_run: "task:read",
+  chorus_swarm_list_events: "task:read",
+  chorus_swarm_get_deliveries: "task:read",
+  chorus_swarm_cancel: "task:write",
+  chorus_swarm_finalize: "task:write",
 } as const satisfies Record<string, Permission>;
 
 export type ManagedToolName = keyof typeof TOOL_PERMISSIONS;
@@ -178,6 +193,21 @@ export const TOOL_PROJECT_ACCESS_OVERRIDES = {
   chorus_get_project_groups: { scope: "filtered" },
   chorus_get_project_group: { scope: "filtered" },
   chorus_get_group_dashboard: { scope: "filtered" },
+
+  // Swarm tools take a run / target uuid the service access-checks itself
+  // (requireEntityAccess / requireProjectAccess; workers: the attempt binding).
+  chorus_swarm_propose_plan: { scope: "filtered" },
+  chorus_swarm_update_plan: { scope: "filtered" },
+  chorus_swarm_launch: { scope: "filtered" },
+  chorus_swarm_get_run: { scope: "filtered" },
+  chorus_swarm_list_events: { scope: "filtered" },
+  chorus_swarm_get_deliveries: { scope: "filtered" },
+  chorus_swarm_cancel: { scope: "filtered" },
+  chorus_swarm_finalize: { scope: "filtered" },
+  chorus_swarm_worker_context: { scope: "filtered" },
+  chorus_swarm_heartbeat: { scope: "filtered" },
+  chorus_swarm_progress: { scope: "filtered" },
+  chorus_swarm_deliver: { scope: "filtered" },
 
   chorus_get_notifications: { scope: "company" },
   chorus_mark_notification_read: { scope: "company" },

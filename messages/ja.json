@@ -949,10 +949,22 @@
         "invalid": "チームを保存できませんでした。名前、説明、メンバーの権限を確認して、もう一度お試しください。入力内容は保持されています。"
       },
       "roles": {
-        "product": { "name": "プロダクト", "description": "アイデアを具体化し、提案や文書を作成します。管理者による確定はリードが担当します。" },
-        "development": { "name": "開発", "description": "タスクを実行し、検証に提出します。" },
-        "review": { "name": "レビュー", "description": "独立したレビュー結果をコメントします。実際にコメントするには、プロジェクトの編集者権限が必要です。" },
-        "lead": { "name": "リード", "description": "アイデアの割り当てと確定、タスクの委任、提案とタスクの承認判断、完了レポートの作成を担当します。" }
+        "product": {
+          "name": "プロダクト",
+          "description": "アイデアを具体化し、提案や文書を作成します。管理者による確定はリードが担当します。"
+        },
+        "development": {
+          "name": "開発",
+          "description": "タスクを実行し、検証に提出します。"
+        },
+        "review": {
+          "name": "レビュー",
+          "description": "独立したレビュー結果をコメントします。実際にコメントするには、プロジェクトの編集者権限が必要です。"
+        },
+        "lead": {
+          "name": "リード",
+          "description": "アイデアの割り当てと確定、タスクの委任、提案とタスクの承認判断、完了レポートの作成を担当します。"
+        }
       }
     },
     "displayName": {
@@ -1191,7 +1203,10 @@
       "mentioned": "あなたがメンションされました",
       "agent_checkin": "エージェントが正常に接続しました",
       "report_created": "新しいレポート",
-      "pending_digest": "毎日の保留中ダイジェスト"
+      "pending_digest": "毎日の保留中ダイジェスト",
+      "swarm_run_completed": "Swarm 実行が終了",
+      "swarm_request_cancelled": "スウォームリクエストがキャンセルされました",
+      "swarm_run_auto_finalized": "スウォーム実行が自動的に完了しました"
     },
     "preferences": {
       "title": "通知設定",
@@ -1988,7 +2003,9 @@
     "childSession": {
       "task": "タスク: {title}",
       "review": "レビュー: {title}",
-      "instructionNote": "指示は着想の会話から送信してください。この子会話はタスク作業またはレビュー用です。"
+      "swarm": "ワーカー {worker} · 試行 {attempt}",
+      "instructionNote": "指示は着想の会話から送信してください。この子会話はタスク作業またはレビュー用です。",
+      "swarmNoIndex": "ワーカー · 試行 {attempt}"
     },
     "badgeIdea": "着想",
     "running": "実行中",
@@ -2012,6 +2029,9 @@
     "triggerElaborationVerified": "確認済み",
     "triggerStartDevelopment": "開発",
     "triggerYoloRequested": "Yolo",
+    "triggerSwarmWorker": "Swarm ワーカー",
+    "triggerSwarmRunCompleted": "Swarm 完了",
+    "triggerSwarmRequested": "Swarm リクエスト",
     "triggerUnknown": "ターン",
     "turnLabel": "ターン {seq}",
     "usageBadgeLabel": "{total} tok",
@@ -2508,7 +2528,8 @@
       "elaboration_pending": "要件整理",
       "exec_interrupted": "実行中断",
       "exec_failed_turn": "起動失敗",
-      "agent_offline": "エージェントオフライン"
+      "agent_offline": "エージェントオフライン",
+      "swarm_plan_pending": "Swarm プラン"
     },
     "waiting": {
       "justNow": "待機 1 分未満",
@@ -2522,7 +2543,8 @@
       "elaborationPending": "第 {roundNumber} ラウンドの要件整理の質問があなたの回答を待っています",
       "execInterrupted": "{agentName} の実行が中断されました（{interruptedReason, select, user {ユーザーが停止} crash {エージェントがクラッシュ} other {原因不明}}）",
       "execFailedTurn": "{agentName} の起動に失敗しました{errorCode, select, none {} other {（{errorCode}）}}",
-      "agentOffline": "{agentName} はオフラインで、割り当て済みの未完了作業が {stalledItems} 件あります"
+      "agentOffline": "{agentName} はオフラインで、割り当て済みの未完了作業が {stalledItems} 件あります",
+      "swarmPlanPending": "{agentName} が{mode, select, writable {書き込み可} other {読み取り専用}}の Swarm（ワーカー {workers} 個）を提案しました: {goal}"
     },
     "evidence": {
       "drafts": "下書き",
@@ -2532,7 +2554,8 @@
       "elaboration": "要件整理",
       "execution": "実行",
       "session": "セッション",
-      "agent": "エージェント"
+      "agent": "エージェント",
+      "swarmPlan": "Swarm プラン"
     },
     "actor": "{name} から",
     "unknownActor": "不明",
@@ -2543,7 +2566,8 @@
       "documents": "ドキュメント {count} 件",
       "unblockedTasks": "{count} 件のタスクのブロックを解除",
       "stalledItems": "停滞中 {count} 件",
-      "ideaCanProceed": "アイデアを進められます"
+      "ideaCanProceed": "アイデアを進められます",
+      "workers": "ワーカー {count} 個"
     },
     "actions": {
       "approve": "承認",
@@ -2552,7 +2576,10 @@
       "reopen": "再オープン",
       "answerElaboration": "質問に回答",
       "openSession": "セッションを開く",
-      "open": "開く"
+      "open": "開く",
+      "confirmSwarm": "Swarm を確認",
+      "cancelSwarm": "プランをキャンセル",
+      "openSwarm": "Swarm を開く"
     },
     "dialog": {
       "approveTitle": "提案を承認",
@@ -2569,14 +2596,20 @@
       "reasonPlaceholder": "変更が必要な点を説明してください…",
       "notePlaceholder": "メモを追加…",
       "cancel": "キャンセル",
-      "processing": "処理中…"
+      "processing": "処理中…",
+      "swarmConfirmTitle": "Swarm プランを確認",
+      "swarmConfirmDescription": "「{title}」に提案された Swarm を開始しますか？開始前にサーバーがプランのバージョンと対象を再確認します。",
+      "swarmCancelTitle": "Swarm プランをキャンセル",
+      "swarmCancelDescription": "「{title}」に提案された Swarm をキャンセルしますか？ワーカーは実行されません。"
     },
     "toast": {
       "approve_proposal": "提案を承認しました",
       "reject_proposal": "提案を却下しました",
       "verify_task": "タスクを検収しました",
       "reopen_task": "タスクを再オープンしました",
-      "noteFailed": "タスクは再オープンされましたが、メモを投稿できませんでした。"
+      "noteFailed": "タスクは再オープンされましたが、メモを投稿できませんでした。",
+      "confirm_swarm_plan": "Swarm プランを確認しました。実行を開始します",
+      "cancel_swarm_plan": "Swarm プランをキャンセルしました"
     },
     "stale": "この項目は開いた後に変更されました。一覧を更新しましたので、もう一度確認してください。",
     "actionFailed": "操作に失敗しました。もう一度お試しください。",
@@ -2615,5 +2648,456 @@
       "medium": "中",
       "high": "高"
     }
+  },
+  "swarm": {
+    "useSwarm": "Swarm を使う",
+    "loading": "読み込み中…",
+    "none": "—",
+    "sep": " · ",
+    "theAgent": "エージェント",
+    "aWorker": "あるワーカー",
+    "workerLabel": "ワーカー {index}",
+    "targetType": {
+      "task": "タスク",
+      "proposal": "プロポーザル",
+      "idea": "アイデア"
+    },
+    "mode": {
+      "readonly": "読み取り専用",
+      "writable": "書き込み可"
+    },
+    "health": {
+      "waiting_agent": "エージェント待ち",
+      "needs_confirmation": "確認が必要です",
+      "running": "実行中",
+      "attention": "要対応",
+      "finishing": "仕上げ中",
+      "done": "完了",
+      "done_with_failures": "一部失敗して完了",
+      "failed": "失敗",
+      "cancelled": "キャンセル済み"
+    },
+    "workerState": {
+      "queued": "待機中",
+      "running": "実行中",
+      "attention": "要対応",
+      "done": "完了",
+      "failed": "失敗",
+      "cancelled": "キャンセル済み"
+    },
+    "attention": {
+      "stalled": "応答が止まりました。回復しない場合、Chorus が自動で再試行します。",
+      "offline": "担当のコンピューターがオフラインです。再接続すると作業が再開します。",
+      "waiting_daemon": "空いているエージェントのコンピューターが引き受けるのを待っています。",
+      "retrying": "前回の試行が途中で終わったため、再試行しています。"
+    },
+    "attemptStatus": {
+      "dispatched": "ディスパッチ済み",
+      "received": "デーモンでキュー待ち",
+      "running": "実行中",
+      "succeeded": "成功",
+      "failed": "失敗",
+      "timed_out": "タイムアウト",
+      "lost": "消失",
+      "cancelled": "キャンセル済み",
+      "superseded": "置き換え済み"
+    },
+    "eventType": {
+      "plan_created": "プラン作成",
+      "plan_updated": "プラン更新",
+      "confirmed": "確認済み",
+      "dispatched": "ディスパッチ",
+      "received": "デーモンが受信",
+      "ack": "実行開始",
+      "heartbeat_stalled": "ハートビート停止",
+      "progress": "進捗",
+      "delivery_accepted": "成果物を受理",
+      "delivery_late": "遅延した成果物",
+      "delivery_verified": "コミット検証済み",
+      "delivery_unverified": "コミット未検証",
+      "worker_failed": "ワーカー失敗",
+      "worker_cancelled": "ワーカーキャンセル",
+      "retry": "再試行",
+      "no_capable_daemon": "対応デーモンなし",
+      "budget_warning": "予算警告",
+      "conflict": "競合",
+      "delivery_rejected_stale": "失効トークンを拒否",
+      "late_exit": "遅延終了",
+      "worktree_busy": "ワークツリー使用中",
+      "completed": "全ワーカー終了",
+      "finalized": "確定",
+      "worktree_retained": "ワークツリー保持",
+      "cancelled": "実行キャンセル",
+      "worker_succeeded": "ワーカー成功",
+      "attempt_exited": "試行終了",
+      "attempt_lost": "試行消失",
+      "attempt_timed_out": "試行タイムアウト",
+      "request_created": "目標をリクエスト",
+      "launched": "エージェントが起動"
+    },
+    "eligibility": {
+      "checking": "Swarm が利用できるか確認しています…",
+      "unavailable": "Swarm の利用可否を確認できませんでした",
+      "not_found": "この項目は利用できません",
+      "forbidden": "Swarm を開始するには編集権限が必要です",
+      "no_agent_owner": "先にこの項目をエージェントに割り当ててください — Swarm はそのメインエージェントで実行されます",
+      "no_root_idea": "この項目はアイデアに紐付いていません",
+      "not_main_agent": "ここで Swarm を提案できるのは割り当てられたメインエージェントだけです",
+      "target_not_actionable": "この項目はクローズ済みまたは完了済みです"
+    },
+    "serverError": {
+      "generic": "Swarm リクエストに失敗しました",
+      "stale_plan_version": "開いた後にプランが変更されました",
+      "target_not_actionable": "対象はクローズ済みまたは完了済みです",
+      "no_agent_owner": "対象にエージェントのオーナーがいません",
+      "invalid_plan": "プランが無効です",
+      "idempotency_conflict": "このリクエストは別の実行で使用済みです",
+      "forbidden": "この操作は許可されていません",
+      "user_only": "この操作は人間のユーザーのみ可能です",
+      "invalid_transition": "実行は現在この操作を許可しない状態です",
+      "writable_requires_yolo": "書き込み可能な実行は利用できません：メインエージェントのデーモンが chorus モード（読み取り専用ワーカーのみ）で動作しています。読み取り専用を使うか、デーモンを yolo モードで再起動してください。",
+      "not_found": "Swarm 実行またはその対象が見つかりません",
+      "not_main_agent": "この操作はメインエージェントのみ実行できます",
+      "no_capable_daemon": "メインエージェントに Swarm 対応のオンラインデーモンがありません",
+      "no_root_idea": "対象が Idea に紐づいていません",
+      "unauthorized": "セッションの有効期限が切れました。再度サインインしてください"
+    },
+    "entry": {
+      "active": "Swarm · {health}",
+      "activeProgress": "Swarm · {health} {done}/{total}",
+      "startAnother": "別の Swarm を開始",
+      "more": "その他の Swarm 操作",
+      "disabledSuffix": " — {reason}"
+    },
+    "section": {
+      "title": "Swarm",
+      "done": "{done}/{total}",
+      "tokens": "{tokens} トークン",
+      "more": "Swarm の操作",
+      "showAll": "すべて表示（{count}）",
+      "showFewer": "折りたたむ"
+    },
+    "request": {
+      "goal": "Swarm に何をさせますか？",
+      "goalLabel": "目標",
+      "goalPlaceholder": "望む結果を書いてください。エージェントが並列の作業に分割します。",
+      "tier": "予算",
+      "usd": "${usd}",
+      "noCap": "上限なし",
+      "tierWithAmount": "{tier} · {amount}",
+      "hint": "作業の分け方、ワーカー数（最大 {maxWorkers}）、コードを編集するかどうかはエージェントが決めます。いつでもキャンセルできます。",
+      "planYourself": "自分で計画する",
+      "submitted": "Swarm リクエストをエージェントに送信しました",
+      "waitingHint": "エージェントが目標を並列の作業に分割し、予算内で開始します。",
+      "tiers": {
+        "small": "小",
+        "medium": "中",
+        "large": "大",
+        "unlimited": "無制限"
+      }
+    },
+    "plan": {
+      "title": "Swarm を開始",
+      "description": "{target}「{title}」",
+      "confirmTitle": "Swarm の計画を確認",
+      "confirmDescription": "エージェントがこの計画を提案しました。確認すると開始します。",
+      "noCapableDaemon": "現在、Swarm を実行できるエージェントのコンピューターがオンラインではありません。開始はできます。ワーカーは接続されるまで待機します。",
+      "writableUnavailable": "現在は読み取り専用の Swarm のみ可能です。エージェントのコンピューターがワーカーによるコード変更を許可していません。",
+      "mode": "ワーカーの権限",
+      "modeHint": {
+        "readonly": "ワーカーはリポジトリを読み、結果を報告します。ファイルは変更しません。",
+        "writable": "各ワーカーは自分のブランチで、許可されたファイルの範囲内でコードを編集します。"
+      },
+      "workers": "ワーカー {count} 人",
+      "addWorker": "ワーカーを追加",
+      "removeWorker": "ワーカー {index} を削除",
+      "workerGoal": "このワーカーの作業",
+      "expectedOutput": "返してほしいもの",
+      "writeScope": "変更してよいファイル",
+      "writeScopePlaceholder": "1 行に 1 つのパスまたは glob（例: src/lib/**）",
+      "baseSha": "開始するコミット",
+      "baseShaPlaceholder": "例: 3f2c9ab",
+      "baseShaHint": "7〜40 文字の小文字の 16 進数。",
+      "limits": "制限",
+      "limitsSummary": "1 回 {timeout} 分 · {attempts} 回まで · コンピューターを {wait} 分待機",
+      "timeoutMin": "1 回の時間（分）",
+      "maxAttempts": "ワーカーごとの試行回数",
+      "daemonWaitMin": "コンピューターの待機（分）",
+      "problem": {
+        "goal": "Swarm にさせることを書いてください。",
+        "workers": "ワーカーを 1 人以上追加してください。",
+        "tooManyWorkers": "Swarm のワーカーは最大 8 人です。",
+        "workerFields": "各ワーカーには作業内容と返してほしいものが必要です。",
+        "timeout": "1 回の時間は 1〜240 分にしてください。",
+        "attempts": "試行回数は 1〜5 回にしてください。",
+        "wait": "コンピューターの待機時間は 1〜1440 分にしてください。",
+        "baseSha": "開始するコミットを入力してください（7〜40 文字の小文字 16 進数）。",
+        "writeScope": "コードを変更するワーカーには、変更してよいファイルが必要です。"
+      },
+      "version": "計画 v{version}",
+      "notPending": "この計画はもう確認待ちではありません。",
+      "start": "Swarm を開始",
+      "confirm": "確認して開始",
+      "cancelPlan": "計画をキャンセル",
+      "close": "閉じる",
+      "started": "Swarm を開始しました",
+      "confirmed": "Swarm の計画を確認しました",
+      "cancelled": "Swarm の計画をキャンセルしました"
+    },
+    "planSummary": {
+      "workerCount": "ワーカー {count} 人",
+      "expects": "返すもの: {output}",
+      "scope": "変更可: {scope}",
+      "estimateBoth": "最大 {usd} · {tokens} トークン",
+      "estimateUsd": "最大 {usd}",
+      "estimateTokens": "最大 {tokens} トークン",
+      "estimateUnbounded": "予算の上限なし — 時間と試行回数の制限のみ適用",
+      "usdEnforced": "強制",
+      "usdEstimate": "見積もり",
+      "usdEnforcedHint": "費用上限は強制されます。1 回の試行につき最大 1 回のモデル呼び出し分を超えることがあります。",
+      "usdEstimateHint": "このエージェントは費用上限を強制できないため、金額は見積もりです。",
+      "limits": "1 回 {timeout} · ワーカーごとに {attempts} 回 · コンピューターを最大 {wait} 待機",
+      "baseSha": "開始コミット"
+    },
+    "modal": {
+      "title": "Swarm",
+      "subtitle": "Swarm の結果、ワーカー、アクティビティ",
+      "refresh": "更新",
+      "back": "戻る",
+      "listLabel": "Swarm の結果とワーカー",
+      "reviewPlan": "計画を確認",
+      "openAgentSession": "{agent} のセッションを開く"
+    },
+    "header": {
+      "progress": "{total} 件中 {done} 件完了",
+      "waitingFor": "{duration} 待機中",
+      "budgetPct": "予算の {pct}%",
+      "tokens": "{tokens} トークン",
+      "openTarget": "対象を開く"
+    },
+    "callout": {
+      "attention": {
+        "stalled": "{worker} の応答が止まりました。Chorus が自動で再試行します。",
+        "offline": "{worker} のコンピューターがオフラインです。再接続すると再開します。",
+        "waiting_daemon": "{worker} は空いているエージェントのコンピューターを待っています。",
+        "retrying": "{worker} は途中で終わったため、再試行しています。"
+      },
+      "needsConfirmation": "{agent} がワーカー {count} 人の計画を提案しました。確認すると Swarm が始まります。",
+      "doneWithFailures": "ワーカー {count} 人が完了しませんでした。ほかの結果は下にあります。",
+      "showWorker": "ワーカーを表示",
+      "showFailed": "失敗したワーカーを表示"
+    },
+    "nav": {
+      "result": "結果",
+      "progress": "進捗",
+      "workers": "ワーカー（{count}）"
+    },
+    "result": {
+      "summary": "まとめ",
+      "noSummary": "エージェントはこの Swarm のまとめを書いていません。",
+      "copy": "まとめをコピー",
+      "copied": "まとめをコピーしました",
+      "copyFailed": "まとめをコピーできませんでした",
+      "fromWorker": "ワーカー {index} から",
+      "changes": "コードの変更",
+      "merged": "マージ済み",
+      "conflict": "{worker} はマージできませんでした",
+      "retained": "ワーカーのブランチ {count} 件をレビュー用に残しました",
+      "outputs": "ワーカーの出力",
+      "cancelled": "この Swarm はキャンセルされました。",
+      "cancelledBecause": "キャンセル: {reason}"
+    },
+    "progress": {
+      "waiting": "{agent} の計画を待っています",
+      "expires": "有効期限",
+      "expiresIn": "あと {duration}",
+      "planExpiresIn": "誰も確認しない場合、計画はあと {duration} で期限切れになります。",
+      "finishing": "{agent} が結果を確認しています",
+      "autoFinalizeIn": "あと {duration} で自動的に完了します",
+      "latest": "各ワーカーの最新状況",
+      "queued": "開始を待っています。",
+      "working": "作業中…",
+      "plan": "計画"
+    },
+    "worker": {
+      "output": "出力",
+      "openSession": "セッションを開く",
+      "noSession": "セッションはまだありません",
+      "stillWorking": "作業中です。ワーカーが出力を返すとここに表示されます。",
+      "noOutput": "出力はありません。",
+      "reportedFailure": "失敗を報告",
+      "failedBecause": "完了しませんでした: {reason}",
+      "retried": "{count} 回再試行",
+      "noAttempts": "まだ開始していません。",
+      "attempt": "試行 {attempt}",
+      "current": "現在",
+      "latestProgress": "最新（{ago}）: {text}"
+    },
+    "details": {
+      "title": "詳細",
+      "tokens": "トークン",
+      "budgetCounted": "予算に計上されたトークン: {tokens}",
+      "usageBreakdown": "入力 {input} · 出力 {output} · キャッシュ読み取り {cacheRead} · キャッシュ書き込み {cacheWrite}",
+      "unreportedNote": "{count} ターンの使用量がまだ報告されていません",
+      "noUsage": "使用量はまだ報告されていません。",
+      "caps": "1 回あたりの上限: {tokens} トークン · {usd}",
+      "git": "ブランチとコミット",
+      "branch": "ブランチ",
+      "commit": "コミット",
+      "shaCheck": "コミットの検証",
+      "worktree": "ワークツリー",
+      "path": "パス",
+      "receivedAt": "受信",
+      "startedAt": "開始（ack）",
+      "lastHeartbeatAt": "最後のハートビート",
+      "deadlineAt": "期限",
+      "endedAt": "終了",
+      "readonlyEnforcement": "読み取り専用の強制",
+      "budgetEnforcement": "予算の強制",
+      "credentialIsolation": "認証情報の分離"
+    },
+    "signal": {
+      "connection": "デーモン接続",
+      "connectionNone": "未割り当て",
+      "connectionUnknown": "この状態は表示できません",
+      "online": "オンライン",
+      "offline": "接続オフライン",
+      "lastSeen": "最終確認 {ago}",
+      "liveness": "試行の生存状態",
+      "lastHeartbeat": "ハートビート {ago}",
+      "delivery": "成果物"
+    },
+    "liveness": {
+      "awaiting_receipt": "未受信",
+      "awaiting_ack": "受信済み、未開始",
+      "alive": "稼働中",
+      "stalled": "停止",
+      "ended": "終了"
+    },
+    "delivery": {
+      "none": "受理された成果物なし",
+      "accepted_succeeded": "受理 · 成功",
+      "accepted_failed": "受理 · 失敗",
+      "late": "遅延した成果物 {count} 件",
+      "lateOne": "遅延（未受理）"
+    },
+    "activityPanel": {
+      "title": "アクティビティ（{count}）",
+      "showAll": "すべてのイベントを表示",
+      "empty": "まだ何も起きていません。",
+      "workerAttempt": "ワーカー {index} · 試行 {attempt}"
+    },
+    "activity": {
+      "request_created": "Swarm がリクエストされました",
+      "launched": "エージェントが作業を計画し、Swarm を開始しました",
+      "confirmed": "計画が確認されました",
+      "retry": "{worker} を再試行しています",
+      "heartbeat_stalled": "{worker} の応答が止まりました",
+      "no_capable_daemon": "作業を引き受けられるエージェントのコンピューターがまだありません",
+      "budget_warning": "Swarm が予算の上限に近づいています",
+      "worker_succeeded": "{worker} が完了しました",
+      "worker_failed": "{worker} は完了しませんでした",
+      "worker_cancelled": "{worker} はキャンセルされました",
+      "attempt_lost": "{worker} のコンピューターとの接続が失われました",
+      "attempt_timed_out": "{worker} は時間切れになりました",
+      "conflict": "{worker} の変更はマージできませんでした",
+      "worktree_retained": "{worker} のブランチをレビュー用に残しました",
+      "completed": "全ワーカーが完了し、エージェントが結果を確認しています",
+      "finalized": "エージェントが最終結果を書きました",
+      "cancelled": "Swarm はキャンセルされました",
+      "withReason": "{text}: {reason}"
+    },
+    "cancel": {
+      "run": "実行をキャンセル",
+      "worker": "このワーカーをキャンセル",
+      "runTitle": "この Swarm 実行をキャンセルしますか？",
+      "runDescription": "未完了のワーカーはすべて停止され、認証情報は失効します。",
+      "workerTitle": "このワーカーをキャンセルしますか？",
+      "workerDescription": "ワーカーの実行中の試行は中断され、認証情報は失効します。",
+      "keep": "実行を続ける",
+      "confirm": "キャンセル",
+      "runDone": "Swarm 実行をキャンセルしました",
+      "workerDone": "ワーカーをキャンセルしました",
+      "request": "リクエストをキャンセル",
+      "requestTitle": "このスウォームリクエストをキャンセルしますか？",
+      "requestDescription": "メインエージェントは計画も起動もしません。まだ何も実行されていません。",
+      "requestDone": "スウォームリクエストをキャンセルしました"
+    },
+    "time": {
+      "never": "なし",
+      "secondsAgo": "{count} 秒前",
+      "minutesAgo": "{count} 分前",
+      "hoursAgo": "{count} 時間前",
+      "seconds": "{count} 秒",
+      "minutes": "{count} 分",
+      "hoursMinutes": "{hours} 時間 {minutes} 分",
+      "daysAgo": "{count} 日前",
+      "daysHours": "{days} 日 {hours} 時間"
+    },
+    "codes": {
+      "reason": {
+        "budget_exhausted": "予算を使い切りました",
+        "budget_exceeded": "予算を超過しました",
+        "attempts_exhausted": "試行回数を使い切りました",
+        "no_capable_daemon_timeout": "時間内に利用可能な daemon がオンラインになりませんでした",
+        "run_cancelled": "run がキャンセルされました",
+        "worker_cancelled": "worker がキャンセルされました",
+        "cancelled_from_pending": "確認前にキャンセルされました",
+        "target_not_actionable": "対象はもう操作できません",
+        "deadline_exceeded": "期限を過ぎました",
+        "heartbeat_stalled": "ハートビートが途絶えました",
+        "not_received": "daemon が受信しませんでした",
+        "connection_unreachable": "daemon との接続が切れました",
+        "daemon_restart": "daemon が再起動しました",
+        "superseded": "新しい attempt に置き換えられました",
+        "worktree_busy": "worktree が使用中です",
+        "not_a_git_repo": "作業ディレクトリが git リポジトリではありません",
+        "worktree_conflict": "worktree が既存のものと競合しています",
+        "base_sha_unavailable": "ベースコミットが利用できません",
+        "sha_not_verified": "納品されたコミットを検証できませんでした",
+        "user": "ユーザーが停止しました",
+        "crash": "プロセスがクラッシュしました",
+        "user_cancelled": "ユーザーがキャンセルしました",
+        "agent_cancelled": "エージェントがキャンセルしました",
+        "declined_by_agent": "エージェントがリクエストを辞退しました",
+        "request_expired": "24 時間以内に起動されませんでした",
+        "plan_expired": "計画が 7 日以内に確認されませんでした",
+        "queue_stalled": "デーモンが受信しましたが開始されませんでした",
+        "aggregation_timeout": "メインエージェントが 24 時間以内に完了処理をしませんでした",
+        "worktree_dirty": "ワークツリーに未コミットの変更があります",
+        "start_head_diverged": "ワークツリーの HEAD がベースコミットから派生していません",
+        "writable_requires_yolo": "デーモンが chorus モード（読み取り専用）で動作しています。書き込み可能な実行には yolo モードのデーモンが必要です"
+      },
+      "worktree": {
+        "active": "使用中",
+        "merged": "マージ済み",
+        "retained": "保持",
+        "removed": "削除済み"
+      },
+      "readonly": {
+        "harness_sandbox": "ハーネスのサンドボックス",
+        "tool_denylist": "ツール拒否リスト",
+        "credential_only": "認証情報のみ"
+      },
+      "budget": {
+        "harness_native": "ネイティブ上限",
+        "probe": "使用量プローブ",
+        "advisory": "警告のみ"
+      },
+      "isolation": {
+        "full": "完全",
+        "best_effort": "ベストエフォート"
+      },
+      "unknown": "コード {code}",
+      "shaVerification": {
+        "pending": "検証待ち",
+        "verified": "検証済み",
+        "unverified": "未検証"
+      }
+    },
+    "sessionLink": {
+      "partOf": "所属する Swarm: {goal}"
+    },
+    "theAgentSubject": "エージェント"
   }
 }

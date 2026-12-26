@@ -44,6 +44,9 @@ type SessionTransactionClient = Omit<typeof prisma, "$connect" | "$disconnect" |
 const OPERATION_LAUNCH_ABORT = Symbol("operationLaunchAbort");
 import { eventBus } from "@/lib/event-bus";
 import { parseSessionAnchor } from "@/lib/session-anchor";
+import {
+  SWARM_WORKER_TRIGGER, redactSwarmTurnPayload, validateSwarmTurnPayload, type SwarmTurnPayload,
+} from "@/services/swarm-turn-payload";
 import { dispatchControl } from "@/services/daemon-control.service";
 import {
   CLI_SESSION_TRIGGER, DAEMON_OWNED_TURN, hasExpiredCliLease, isCliLeased, isDaemonOwnedTurn,
@@ -84,6 +87,15 @@ export const TURN_TRIGGERS = [
   "human_instruction",
   "idea_creation_requested",
   "research_requested",
+  // add-swarm-run-single-agent: ONE completion wake per SwarmRun, delivered to the
+  // main agent in the run's resolved anchor (task:<uuid> | <ideaUuid>).
+  "swarm_run_completed",
+  // simplify-swarm-goal-entry: ONE goal-request wake per requested SwarmRun, delivered to
+  // the main agent in the run's resolved anchor to plan + launch (or decline) it.
+  "swarm_requested",
+  // add-swarm-run-single-agent §3.2: one swarm worker attempt in its own top-level
+  // session `swarm:<workerUuid>:<attempt>`; carries `operationPayload.swarm`.
+  "swarm_worker",
 ] as const;
 export type TurnTrigger = (typeof TURN_TRIGGERS)[number];
 
@@ -397,7 +409,7 @@ function sessionTokenIncrement(usage: TokenUsage | null | undefined) {
 
 function executionSessionId(sessionId: string): string {
   const anchor = parseSessionAnchor(sessionId);
-  return anchor.kind === "task" || anchor.kind === "review" ? sessionId : "";
+  return anchor.kind === "task" || anchor.kind === "review" || anchor.kind === "swarm" ? sessionId : "";
 }
 
 const CURRENT_BACKEND_INCLUDE = {
@@ -446,7 +458,10 @@ function toTurnView(row: DaemonSessionTurnRow): TurnView {
     seq: row.seq,
     trigger: row.trigger,
     promptText: row.promptText,
-    operationPayload: row.operationPayload ?? null,
+    // Every turn view is a READ surface (session detail, transcripts, SSE, report replies):
+    // a swarm attempt's raw chw_ token never leaves through it. The daemon receives the
+    // payload only through its own pending-turns read.
+    operationPayload: redactSwarmTurnPayload(row.operationPayload ?? null),
     status: row.status,
     interruptedReason: row.interruptedReason,
     relayError: row.relayError,
@@ -606,7 +621,7 @@ export async function createPendingTurn(params: {
   sessionUuid: string;
   trigger: TurnTrigger;
   promptText?: string | null;
-  operationPayload?: OperationPayload;
+  operationPayload?: OperationPayload | SwarmTurnPayload;
   wakeContext?: WakeContext;
   wakeTargetConnectionUuid?: string;
   wakeRuntimeCwd?: string | null;
@@ -616,7 +631,7 @@ export async function createPendingTurn(params: {
   // caller — the notification chokepoint — has just resolved/created it.)
   const session = await db.daemonSession.findUnique({
     where: { uuid: params.sessionUuid },
-    select: { uuid: true, companyUuid: true, directIdeaUuid: true },
+    select: { uuid: true, companyUuid: true, directIdeaUuid: true, sessionId: true },
   });
   if (!session) {
     throw new Error(`DaemonSession ${params.sessionUuid} not found`);
@@ -630,6 +645,8 @@ export async function createPendingTurn(params: {
     validateOperationPayload(params.trigger, params.operationPayload, {
       directIdeaUuid: session.directIdeaUuid, projectUuid: idea?.projectUuid ?? null,
     });
+  } else if (params.trigger === SWARM_WORKER_TRIGGER) {
+    validateSwarmTurnPayload(params.operationPayload, { sessionId: session.sessionId, directIdeaUuid: session.directIdeaUuid });
   } else if (params.operationPayload != null) {
     throw new Error("Only dedicated turns may carry an operation payload");
   }
@@ -3330,6 +3347,10 @@ export async function getPendingTurnsForConnection(params: {
         continuable: true,
       },
       ...wakeTargetFilter(params.connectionUuid),
+      // A swarm attempt is useless (and its credential unavailable) to a client that
+      // does not speak the payload protocol: never hand it out without it.
+      // (AND: DAEMON_OWNED_TURN already constrains `trigger`.)
+      ...(params.operationProtocol ? {} : { AND: [{ trigger: { not: SWARM_WORKER_TRIGGER } }] }),
     },
     orderBy: [{ session: { createdAt: "asc" } }, { seq: "asc" }],
     select: {

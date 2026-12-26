@@ -92,6 +92,23 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/daemon/execution-state/route.ts": "daemon transport",
   "src/app/api/daemon/executions/route.ts": "daemon transport",
   "src/app/api/daemon/pending-turns/route.ts": "daemon transport",
+  // add-swarm-run-single-agent: project access is enforced in swarm-run.service
+  // (requireEntityAccess on the target / requireProjectAccess on the run's project).
+  "src/app/api/swarm-runs/route.ts": "swarm run create / list; target and Idea access checked in swarm-run.service",
+  "src/app/api/swarm-runs/eligibility/route.ts": "swarm eligibility; target viewer + editor access checked in swarm-run.service",
+  "src/app/api/swarm-runs/[uuid]/route.ts": "swarm run read / plan edit; run project access checked in swarm-run.service",
+  "src/app/api/swarm-runs/[uuid]/events/route.ts": "swarm event log; run project viewer access checked in swarm-run.service",
+  "src/app/api/swarm-runs/[uuid]/confirm/route.ts": "swarm confirm; user editor access on project and target checked in swarm-run.service",
+  "src/app/api/swarm-runs/[uuid]/cancel/route.ts": "swarm cancel; main agent / project editor checked in swarm-run.service",
+  "src/app/api/daemon/swarm-attempts/[uuid]/received/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-attempts/[uuid]/ack/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-attempts/[uuid]/exit/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-attempts/[uuid]/verify/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-workers/[uuid]/worktree/route.ts": "daemon transport; only the run's main agent (the caller's own key) may report its worker worktrees (swarm-dispatch.service)",
+  "src/app/api/swarm-worker/context/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
+  "src/app/api/swarm-worker/heartbeat/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
+  "src/app/api/swarm-worker/progress/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
+  "src/app/api/swarm-worker/deliver/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
   "src/app/api/daemon/report-interrupt/route.ts": "daemon transport",
   "src/app/api/daemon/resume/route.ts": "daemon transport",
   "src/app/api/daemon/transcript/route.ts": "daemon transport",
@@ -176,6 +193,10 @@ const NON_PROJECT_ACTIONS: Record<string, string> = {
     "viewer check in guardProposal/guardTask, then delegates to the detail-page action which enforces editor access",
   "src/app/(dashboard)/pending/actions.ts#reopenTaskFromPending":
     "viewer check in guardProposal/guardTask, then delegates to the detail-page action which enforces editor access",
+  "src/app/(dashboard)/pending/actions.ts#confirmSwarmPlanFromPending":
+    "guardSwarmRun reads through getRun (project viewer check); confirmPlan re-checks editor access on the project and target",
+  "src/app/(dashboard)/pending/actions.ts#cancelSwarmPlanFromPending":
+    "guardSwarmRun reads through getRun (project viewer check); cancelRun enforces project editor access",
 };
 
 // Whole files of server actions that are not project-scoped.

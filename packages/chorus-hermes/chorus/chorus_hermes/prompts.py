@@ -421,6 +421,35 @@ def build_prompt_body(n: Mapping[str, Any]) -> Optional[str]:
             f'projectUuid: {project}). Use chorus_get_unblocked_tasks (projectUuid: "{project}") '
             "to see whether this unblocked any tasks that are now ready to start."
         )
+    if action == "swarm_run_completed":
+        # add-swarm-run-single-agent §3.8 — mirrors cli/prompts.mjs (Hermes does not run swarm
+        # workers itself, but must render the main-agent completion wake identically).
+        return (
+            f"[Chorus] A swarm run you own on {_f(n, 'entityType')} '{title}' finished "
+            f"(entityUuid: {uuid}, projectUuid: {project}): {_f(n, 'message')}\n"
+            "Read the results with chorus_swarm_get_deliveries (and chorus_swarm_get_run), merge each writable "
+            "worker's verified commit into your working branch with git merge --no-ff <verifiedSha> (the delivery's "
+            "verifiedSha, never the branch tip; stop and report any conflict), then call chorus_swarm_finalize with a "
+            "summary whose every item links its delivery + attempt (+ sha) and merged: [{ workerUuid, sha }] naming "
+            "the SHAs you merged, and continue the normal flow (report work, submit for verify). Finalize within 24 "
+            "hours, or Chorus finalizes the run as partially_failed for you."
+        )
+    if action == "swarm_requested":
+        # simplify-swarm-goal-entry — mirrors cli/prompts.mjs byte for byte.
+        return (
+            f"[Chorus] {_f(n, 'actorName')} requested a swarm run on {etype} '{title}' "
+            f"(entityUuid: {uuid}, projectUuid: {project}): {_f(n, 'message')}\n"
+            f"Read the {etype} first (chorus_get_{etype} plus chorus_get_comments). Split the goal "
+            "into parallel workers only when every shard has a clear input, a clear expected output and you can "
+            "aggregate the results. Size the worker count to the tier budget: its tokens and dollars are split evenly "
+            "across the workers, so on a small budget use fewer, fuller workers (often 2-3) rather than many thin "
+            "ones. Choose mode readonly for research or review; for code choose writable with "
+            "baseSha set to your current HEAD (git rev-parse HEAD) and non-overlapping writeScopes. Then call "
+            "chorus_swarm_launch with the runUuid and your plan (the budget comes from the requested tier; any "
+            "budget you set is ignored) and end your turn: you are woken again with swarm_run_completed when the "
+            "workers finish. If the goal should not be parallelised, call chorus_swarm_cancel with the runUuid and "
+            "a short reason instead. Never merge into the main branch yourself."
+        )
     if action == "human_instruction":
         raw = _g(n, "instructionText")
         instruction = _js_trim(raw) if isinstance(raw, str) else ""
@@ -537,4 +566,6 @@ WAKE_ACTIONS = frozenset({
     "human_instruction",
     "idea_creation_requested",
     "research_requested",
+    "swarm_run_completed",
+    "swarm_requested",
 })

@@ -50,6 +50,20 @@ export interface SelfReport {
   // "unknown cwd" has a single consistent representation end to end.
   cwd?: string | null;
   startedAt?: Date | null;
+  // Self-declared capabilities (comma-separated `capabilities` query param), e.g.
+  // `swarmWorker` (add-swarm-run-single-agent). Persisted on every (re)registration,
+  // so a downgraded daemon that stops declaring one loses it.
+  capabilities?: string[];
+}
+
+const CAPABILITY_RE = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
+const MAX_CAPABILITIES = 16;
+
+/** Parse the comma-separated capability list; malformed entries are dropped, duplicates collapsed. */
+export function parseCapabilities(raw: string | null): string[] {
+  if (!raw) return [];
+  const unique = new Set(raw.split(",").map((item) => item.trim()).filter((item) => CAPABILITY_RE.test(item)));
+  return [...unique].slice(0, MAX_CAPABILITIES);
 }
 
 /**
@@ -332,6 +346,7 @@ export function parseSelfReport(searchParams: URLSearchParams): SelfReport {
     host: host ?? null,
     cwd: cwd ?? null,
     startedAt,
+    capabilities: parseCapabilities(searchParams.get("capabilities")),
   };
 }
 
@@ -635,6 +650,7 @@ export async function registerConnection(
       // Link to the durable instance materialized above (null if it could not be
       // resolved — the link is additive and never blocks registration).
       agentInstanceUuid,
+      capabilities: report.capabilities ?? [],
     };
     const refreshData = {
       // Multi-tenancy: re-affirm companyUuid from the authenticated context.
@@ -649,6 +665,7 @@ export async function registerConnection(
       // AgentInstance migration (agentInstanceUuid=null) gets linked on this
       // handshake, and a row whose instance was resolved stays linked.
       agentInstanceUuid,
+      capabilities: report.capabilities ?? [],
     };
 
     if (cwd === null) {

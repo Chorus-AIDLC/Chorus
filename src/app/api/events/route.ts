@@ -4,6 +4,7 @@
 // cookie, since EventSource sends cookies automatically but cannot set headers.
 
 import { getAuthContext } from "@/lib/auth";
+import { swarmWorkerForbiddenResponse } from "@/lib/swarm-worker-guard";
 import { createSseAuthGate } from "@/lib/sse-auth";
 import {
   eventBus,
@@ -54,7 +55,15 @@ export const dynamic = "force-dynamic";
 const sseLogger = logger.child({ module: "sse-events" });
 
 export async function GET(request: NextRequest) {
-  const auth = await getAuthContext(request);
+  let auth;
+  try {
+    auth = await getAuthContext(request);
+  } catch (error) {
+    // Not wrapped by withErrorHandler: map the swarm-worker denial to its 403 here.
+    const denied = swarmWorkerForbiddenResponse(error);
+    if (denied) return denied;
+    throw error;
+  }
   if (!auth) {
     return new Response("Unauthorized", { status: 401 });
   }
@@ -330,7 +339,11 @@ export async function GET(request: NextRequest) {
           entityType: "project_group",
           entityUuid: event.entityUuid,
           action: event.action,
-        } : event;
+        } : event.entityType === "swarm_run"
+          // add-swarm-run-single-agent §4: a typed signal for the run modal / drawer,
+          // which then replays `events?afterSeq=` (the log is the source of truth).
+          ? { ...event, type: "swarm_run_changed", runUuid: event.entityUuid }
+          : event;
         gateDeliver(event, (allowed) => { void send(`data: ${JSON.stringify(payload)}\n\n`, undefined, allowed); });
       };
 

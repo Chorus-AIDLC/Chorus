@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import { Bot, User, Inbox, Clock, ExternalLink, Check, X, RotateCcw, MessageSquareMore, MonitorPlay, Loader2 } from "lucide-react";
+import { Bot, User, Inbox, Clock, ExternalLink, Check, X, RotateCcw, MessageSquareMore, MonitorPlay, Loader2, Network } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,15 +42,22 @@ import {
   reopenTaskFromPending,
   getProposalScopeAction,
   getTaskAcceptanceScopeAction,
+  confirmSwarmPlanFromPending,
+  cancelSwarmPlanFromPending,
   type PendingActionResult,
 } from "./actions";
+import { fetchSwarmEligibility, fetchSwarmRun, newIdempotencyKey, swarmErrorText } from "@/components/swarm/swarm-client";
+import { useSwarmModalOptional } from "@/components/swarm/swarm-modal-context";
+import { PlanSummary, planSummaryFromRun } from "@/components/swarm/plan-summary";
+import { SWARM_CONFIRM_BUTTON } from "@/components/swarm/swarm-status";
+import type { SwarmRunDetailDTO, SwarmTargetType } from "@/services/swarm-run.types";
 
 export type PendingTab = "all" | "approvals" | "elaboration" | "execution";
 
 // Mirrors PENDING_TYPE_GROUPS in the service (value import would pull prisma
 // into the client bundle).
 const TAB_TYPES: Record<Exclude<PendingTab, "all">, PendingItemType[]> = {
-  approvals: ["proposal_pending", "task_to_verify"],
+  approvals: ["proposal_pending", "task_to_verify", "swarm_plan_pending"],
   elaboration: ["elaboration_pending"],
   execution: ["exec_interrupted", "exec_failed_turn", "agent_offline"],
 };
@@ -65,6 +72,7 @@ const TYPE_BADGE_CLASS: Record<PendingItemType, string> = {
   exec_interrupted: "bg-[#FFEBEE] text-[#C62828] dark:bg-[#331619] dark:text-[#F08078]",
   exec_failed_turn: "bg-[#FFEBEE] text-[#C62828] dark:bg-[#331619] dark:text-[#F08078]",
   agent_offline: "bg-[#ECEFF1] text-[#546E7A] dark:bg-[#22282b] dark:text-[#A7B6BE]",
+  swarm_plan_pending: "bg-[#F1ECFA] text-[#6A4FB6] dark:bg-[#2A2040] dark:text-[#B39DDB]",
 };
 
 // Optional ICU params get a sentinel so the select clause always resolves.
@@ -73,10 +81,13 @@ const REASON_DEFAULTS: Record<string, Record<string, string | number>> = {
   "pending.reason.execInterrupted": { interruptedReason: "unknown", agentName: "" },
 };
 
-type DialogKind = "approve_proposal" | "reject_proposal" | "verify_task" | "reopen_task";
-// verify_task uses the shared VerifyTaskDialog; the rest use PendingActionDialog.
-type NoteDialogKind = Exclude<DialogKind, "verify_task">;
-const DIALOG_KINDS = new Set<PendingActionKind>(["approve_proposal", "reject_proposal", "verify_task", "reopen_task"]);
+type DialogKind = "approve_proposal" | "reject_proposal" | "verify_task" | "reopen_task" | "confirm_swarm_plan" | "cancel_swarm_plan";
+type SwarmDialogKind = "confirm_swarm_plan" | "cancel_swarm_plan";
+// verify_task uses the shared VerifyTaskDialog, swarm plans use SwarmPlanPendingDialog;
+// the rest use PendingActionDialog.
+type NoteDialogKind = Exclude<DialogKind, "verify_task" | SwarmDialogKind>;
+const DIALOG_KINDS = new Set<PendingActionKind>(["approve_proposal", "reject_proposal", "verify_task", "reopen_task", "confirm_swarm_plan", "cancel_swarm_plan"]);
+const isSwarmKind = (kind: DialogKind): kind is SwarmDialogKind => kind === "confirm_swarm_plan" || kind === "cancel_swarm_plan";
 
 export function filterPendingItems(items: PendingItem[], projectUuid: string | null, tab: PendingTab): PendingItem[] {
   return items.filter(
@@ -227,7 +238,15 @@ export function PendingList({ initialItems, initialProjectUuid = null }: Pending
           }}
         />
       )}
-      {dialog && dialog.kind !== "verify_task" && (
+      {dialog && isSwarmKind(dialog.kind) && (
+        <SwarmPlanPendingDialog
+          item={dialog.item}
+          kind={dialog.kind}
+          onOpenChange={(open) => !open && setDialog(null)}
+          onDone={onDone}
+        />
+      )}
+      {dialog && dialog.kind !== "verify_task" && !isSwarmKind(dialog.kind) && (
         <PendingActionDialog
           item={dialog.item}
           kind={dialog.kind as NoteDialogKind}
@@ -245,6 +264,7 @@ export function PendingList({ initialItems, initialProjectUuid = null }: Pending
 function PendingRow({ item, now, onAction }: { item: PendingItem; now: number; onAction: (kind: DialogKind) => void }) {
   const t = useTranslations();
   const presence = useAgentPresenceOptional();
+  const swarmModal = useSwarmModalOptional();
   const waiting = elapsedBucket(item.waitingSince, now);
   const reasonParams = { ...(REASON_DEFAULTS[item.reason] ?? {}), ...(item.reasonParams ?? {}) };
   const ActorIcon = item.actor?.type === "agent" ? Bot : User;
@@ -252,11 +272,11 @@ function PendingRow({ item, now, onAction }: { item: PendingItem; now: number; o
 
   return (
     <Card data-testid="pending-item" data-type={item.type} className="gap-0 py-0">
-      <CardContent className="flex flex-col gap-2.5 p-4">
+      <CardContent className="flex min-w-0 flex-col gap-2.5 p-4 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Badge className={TYPE_BADGE_CLASS[item.type]}>{t(`pending.type.${item.type}`)}</Badge>
-          <span className="truncate text-muted-foreground">{item.projectName}</span>
-          <span className="ml-auto flex items-center gap-1 text-muted-foreground" title={item.waitingSince}>
+          <span className="min-w-0 truncate text-muted-foreground" title={item.projectName}>{item.projectName}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground" title={item.waitingSince}>
             <Clock className="h-3.5 w-3.5" />
             {t(`pending.waiting.${waiting.key}`, waiting.params)}
           </span>
@@ -338,6 +358,18 @@ function PendingRow({ item, now, onAction }: { item: PendingItem; now: number; o
             }
             return null;
           })}
+          {item.swarmRun && swarmModal && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="gap-1.5 text-muted-foreground"
+              onClick={() => swarmModal.openSwarmRun(item.swarmRun!.uuid)}
+              data-testid="pending-open-swarm"
+            >
+              <Network className="h-4 w-4" />
+              {t("pending.actions.openSwarm")}
+            </Button>
+          )}
         </div>
       </CardContent>
     </Card>
@@ -352,6 +384,7 @@ function impactChips(item: PendingItem, t: ReturnType<typeof useTranslations>): 
   if (impact.unblockedTasks) chips.push(t("pending.impact.unblockedTasks", { count: impact.unblockedTasks }));
   if (impact.stalledItems) chips.push(t("pending.impact.stalledItems", { count: impact.stalledItems }));
   if (impact.ideaCanProceed) chips.push(t("pending.impact.ideaCanProceed"));
+  if (impact.workers) chips.push(t("pending.impact.workers", { count: impact.workers }));
   return chips;
 }
 
@@ -360,6 +393,8 @@ const ACTION_STYLE: Record<DialogKind, { icon: typeof Check; className: string; 
   verify_task: { icon: Check, variant: "default", className: "bg-[#5A9E6F] hover:bg-[#4A8E5F] text-white dark:bg-[#3F7A52] dark:hover:bg-[#4A8E5F]" },
   reject_proposal: { icon: X, variant: "outline", className: "text-[#D32F2F] dark:text-[#F08078]" },
   reopen_task: { icon: RotateCcw, variant: "outline", className: "" },
+  confirm_swarm_plan: { icon: Network, variant: "default", className: SWARM_CONFIRM_BUTTON },
+  cancel_swarm_plan: { icon: X, variant: "outline", className: "text-[#D32F2F] dark:text-[#F08078]" },
 };
 
 const ACTION_LABEL: Record<DialogKind, string> = {
@@ -367,6 +402,8 @@ const ACTION_LABEL: Record<DialogKind, string> = {
   reject_proposal: "pending.actions.reject",
   verify_task: "pending.actions.verify",
   reopen_task: "pending.actions.reopen",
+  confirm_swarm_plan: "pending.actions.confirmSwarm",
+  cancel_swarm_plan: "pending.actions.cancelSwarm",
 };
 
 function ActionButton({ action, onClick }: { action: DialogKind; onClick: () => void }) {
@@ -514,6 +551,128 @@ export function PendingActionDialog({
             disabled={isPending || (noteRequired && !note.trim())}
             variant={kind === "reject_proposal" ? "destructive" : "default"}
             className={ACTION_STYLE[kind].variant === "default" ? ACTION_STYLE[kind].className : ""}
+            data-testid="pending-dialog-confirm"
+          >
+            {isPending ? t("pending.dialog.processing") : t(ACTION_LABEL[kind])}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ===== Swarm plan confirm / cancel (add-swarm-run-single-agent §4) =====
+
+export function SwarmPlanPendingDialog({
+  item,
+  kind,
+  onOpenChange,
+  onDone,
+}: {
+  item: PendingItem;
+  kind: SwarmDialogKind;
+  onOpenChange: (open: boolean) => void;
+  onDone: () => void;
+}) {
+  const t = useTranslations();
+  const [error, setError] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+  // Same idempotency contract as the plan-card dialog: one key per dialog lifetime.
+  const [idempotencyKey] = useState(newIdempotencyKey);
+  const runUuid = item.swarmRun?.uuid ?? item.key.replace(/^swarm_plan_pending:/, "");
+  const confirming = kind === "confirm_swarm_plan";
+  // Synchronous double-click guard (isPending only flips after the next render).
+  const inFlight = useRef(false);
+  const swarmModal = useSwarmModalOptional();
+  // The full plan (workers, budget, limits) — the user confirms what will run, not only the goal.
+  const [detail, setDetail] = useState<SwarmRunDetailDTO | null>(null);
+  const [clientType, setClientType] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void fetchSwarmRun(runUuid).then((r) => {
+      if (cancelled || !r.ok || !Array.isArray(r.data?.workers)) return;
+      setDetail(r.data);
+      void fetchSwarmEligibility(r.data.targetType as SwarmTargetType, r.data.targetUuid).then((e) => {
+        if (!cancelled && e.ok) setClientType(e.data.connection?.clientType ?? null);
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [runUuid]);
+
+  const run = () => {
+    if (isPending || inFlight.current) return;
+    inFlight.current = true;
+    setError(null);
+    startTransition(async () => {
+      const result = await (confirming
+        ? confirmSwarmPlanFromPending(runUuid, item.version, idempotencyKey)
+        : cancelSwarmPlanFromPending(runUuid, item.version)
+      ).finally(() => { inFlight.current = false; });
+      if (result.success) {
+        toast.success(t(`pending.toast.${kind}`));
+        onDone();
+        return;
+      }
+      if (result.code === "stale") {
+        toast.warning(t("pending.stale"));
+        onDone();
+        return;
+      }
+      setError(result.swarmCode ? swarmErrorText(t, result.swarmCode, "swarm.") : t("pending.actionFailed"));
+    });
+  };
+
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent className="flex max-h-[90vh] min-w-0 flex-col sm:max-w-xl" data-testid="pending-swarm-dialog">
+        <DialogHeader className="min-w-0 shrink-0 [overflow-wrap:anywhere]">
+          <DialogTitle>{t(confirming ? "pending.dialog.swarmConfirmTitle" : "pending.dialog.swarmCancelTitle")}</DialogTitle>
+          <DialogDescription className="line-clamp-3" title={item.entity.title}>
+            {t(confirming ? "pending.dialog.swarmConfirmDescription" : "pending.dialog.swarmCancelDescription", { title: item.entity.title })}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden [overflow-wrap:anywhere]" data-testid="pending-swarm-body">
+          {detail ? (
+            <PlanSummary plan={planSummaryFromRun(detail)} clientType={clientType} planVersion={detail.planVersion} />
+          ) : item.swarmRun ? (
+            <div className="flex flex-col gap-2">
+              <p className="whitespace-pre-wrap rounded-md bg-secondary px-3 py-2 text-sm text-foreground">{item.swarmRun.goal}</p>
+              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {t("swarm.loading")}
+              </p>
+            </div>
+          ) : null}
+        </div>
+        {error && (
+          <p role="alert" className="shrink-0 text-xs text-destructive [overflow-wrap:anywhere]">
+            {error}
+          </p>
+        )}
+        <DialogFooter className="shrink-0 gap-2">
+          <Button variant="outline" onClick={() => onOpenChange(false)} className="border-border text-muted-foreground">
+            {t("pending.dialog.cancel")}
+          </Button>
+          {swarmModal && (
+            <Button
+              variant="ghost"
+              className="text-muted-foreground"
+              onClick={() => {
+                onOpenChange(false);
+                swarmModal.openSwarmRun(runUuid);
+              }}
+              data-testid="pending-dialog-open-swarm"
+            >
+              {t("pending.actions.openSwarm")}
+            </Button>
+          )}
+          <Button
+            onClick={run}
+            disabled={isPending}
+            variant={confirming ? "default" : "destructive"}
+            className={confirming ? ACTION_STYLE.confirm_swarm_plan.className : ""}
             data-testid="pending-dialog-confirm"
           >
             {isPending ? t("pending.dialog.processing") : t(ACTION_LABEL[kind])}

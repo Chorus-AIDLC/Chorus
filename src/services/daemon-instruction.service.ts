@@ -70,6 +70,7 @@ import {
 import { resolveProjectAgentCwdTarget } from "@/services/project-agent-cwd.service";
 import { CONVERSATIONAL_IDEA_DESCRIPTION_MAX_CHARS } from "@/lib/conversational-idea";
 import { toCliSessionView } from "@/services/daemon-cli-lease";
+import { redactSwarmTurnPayload } from "@/services/swarm-turn-payload";
 
 // ===== Constants =====
 
@@ -976,7 +977,7 @@ export async function createConversationalIdeaSession(
     seq: turnRow.seq,
     trigger: turnRow.trigger,
     promptText: turnRow.promptText,
-    operationPayload: turnRow.operationPayload ?? null,
+    operationPayload: redactSwarmTurnPayload(turnRow.operationPayload ?? null),
     status: turnRow.status,
     interruptedReason: turnRow.interruptedReason,
     relayError: turnRow.relayError,

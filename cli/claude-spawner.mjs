@@ -61,6 +61,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** Backend-neutral failure classification consumed by the wake orchestrator. */
 export const SESSION_CONFLICT_FAILURE = "session_conflict";
 
+/**
+ * Overlay a swarm worker's env onto a child env (add-swarm-run-single-agent): delete the
+ * `unsetEnv` keys case-insensitively (Windows env keys are), then set `env`.
+ * @param {Record<string, string|undefined>} childEnv
+ * @param {{ env?: Record<string,string>, unsetEnv?: string[] }} swarm
+ */
+export function applySwarmEnv(childEnv, swarm) {
+  const drop = new Set([...(swarm.unsetEnv ?? []), ...Object.keys(swarm.env ?? {})].map((k) => k.toUpperCase()));
+  for (const key of Object.keys(childEnv)) if (drop.has(key.toUpperCase())) delete childEnv[key];
+  Object.assign(childEnv, swarm.env ?? {});
+  return childEnv;
+}
+
 const STDERR_BUFFER_LIMIT = 64 * 1024;
 const SESSION_CONFLICT_RE = /\bsession id\b[^\r\n]{0,200}\bis already in use\b/i;
 export const DEFAULT_CLAUDE_BG_WAIT_CEILING_MS = 3_600_000;
@@ -318,11 +331,22 @@ export function describeToolEnforcement(initFrame, permissionMode) {
  * @param {{ sessionId: string, isNew: boolean, mcpConfigPath?: string, permissionMode?: PermissionMode }} o
  * @returns {string[]}
  */
-export function buildArgs({ sessionId, isNew, mcpConfigPath, permissionMode = "chorus" }) {
+export function buildArgs({ sessionId, isNew, mcpConfigPath, permissionMode = "chorus", swarm = null }) {
   const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
   if (isNew) args.push("--session-id", sessionId);
   else args.push("--resume", sessionId);
   if (mcpConfigPath) args.push("--mcp-config", mcpConfigPath);
+  // add-swarm-run-single-agent: a swarm worker attempt. `swarm.args` is a complete
+  // permission posture (the readonly ladder — never plan mode); without it the daemon's
+  // own posture applies, always with --strict-mcp-config so only the per-attempt Chorus
+  // server (the chw_ bearer) loads. `swarm.extraArgs` (budget flags) are single-value or
+  // boolean flags appended after the posture.
+  if (swarm) {
+    const extra = Array.isArray(swarm.extraArgs) ? swarm.extraArgs : [];
+    if (Array.isArray(swarm.args)) return [...args, ...swarm.args, ...extra];
+    const posture = buildArgs({ sessionId, isNew, permissionMode }).slice(args.length - (mcpConfigPath ? 2 : 0));
+    return [...args, ...posture, ...(posture.includes("--strict-mcp-config") ? [] : ["--strict-mcp-config"]), ...extra];
+  }
   // Headless wakes have no human to answer AskUserQuestion — block it at the tool
   // layer in every mode (daemon-headless-interaction-guard).
   args.push("--disallowedTools", "AskUserQuestion", ...(permissionMode === "yolo" ? [] : CHORUS_MODE_DENIED_TOOLS));
@@ -748,7 +772,7 @@ export class ClaudeSpawner {
     }
   }
 
-  async #wake({ prompt, sessionId, isNew, mcpConfigPath, cwd, onMessage, onChild }, diagnostics) {
+  async #wake({ prompt, sessionId, isNew, mcpConfigPath, cwd, onMessage, onChild, swarm = null }, diagnostics) {
     const id = isValidSessionId(sessionId) || parseScopedAnchor(sessionId)
       ? backendSessionKey(sessionId, this.creds?.agentUuid) : sessionId;
 
@@ -771,7 +795,7 @@ export class ClaudeSpawner {
     }
 
     assertConfiguredShimArgs(claudePath, this.cliConfig.args, this.platform);
-    const args = [...buildArgs({ sessionId: id, isNew, mcpConfigPath, permissionMode: this.permissionMode }), ...this.cliConfig.args];
+    const args = [...buildArgs({ sessionId: id, isNew, mcpConfigPath, permissionMode: this.permissionMode, swarm }), ...this.cliConfig.args];
     // On Windows, a .cmd/.bat shim must be run via cmd.exe /c (CreateProcess
     // can't exec a script directly). resolveSpawnCommand keeps shell:false and
     // passes argv as an array — no shell injection surface either way.
@@ -805,6 +829,9 @@ export class ClaudeSpawner {
       if (this.creds.agentUuid || this.creds.agentName)
         childEnv.CHORUS_AGENT_PROFILE = this.creds.agentUuid || this.creds.agentName;
     }
+    // A swarm worker gets ONLY its attempt credential: the daemon identity is removed
+    // and the chw_ token replaces CHORUS_API_KEY (applied last, so nothing re-adds it).
+    if (swarm) applySwarmEnv(childEnv, swarm);
 
     return new Promise((resolve) => {
       let child;
@@ -864,7 +891,7 @@ export class ClaudeSpawner {
       // latched no later frame is forwarded, so nothing the leaked tools do can
       // reach the daemon. Only "chorus" verifies; yolo has nothing to check.
       let enforcementViolated = false;
-      let enforcementChecked = this.permissionMode === "yolo";
+      let enforcementChecked = this.permissionMode === "yolo" || Array.isArray(swarm?.args);
 
       child.stdout?.setEncoding?.("utf8");
       child.stdout?.on("data", (chunk) => {

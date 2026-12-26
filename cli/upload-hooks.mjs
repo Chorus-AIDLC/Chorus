@@ -789,6 +789,9 @@ function createTurnTranscriptUploadHooks(opts) {
      * @param {{ rootIdeaKey: string, sessionId: string, message: any }} info
      */
     async onTranscriptMessage({ sessionId, message } = {}) {
+      // `--include-partial-messages` (swarm token probe) adds `stream_event` frames —
+      // per-token deltas, never transcript text or turn usage. Drop them first.
+      if (message?.type === "stream_event") return;
       // The stream stamps the authoritative session id on every line; prefer it so a
       // session resolved only from the stream (not onSessionStart) is still attributed.
       if (sessionId) currentSessionId = sessionId;

@@ -192,13 +192,16 @@
       "ip-address@10": "^10.7.3",
       "deepmerge-ts@7": "^8.0.2",
       "browserslist@4": "^4.29.3",
-      "mysql2@3": "^3.24.5",
+      "mysql2@3": "^3.27.0",
       "image-size@2": "^2.0.4",
       "body-parser@2": "^2.4.0",
       "zod@3": "^4.6.6",
       "devalue@5": "^5.8.1",
       "zod@4": "^4.6.6",
-      "effect@3": "^3.22.1"
+      "effect@3": "^3.22.1",
+      "parse5@8": "^8.1.1",
+      "hast-util-from-html@2": "^2.1.0",
+      "hast-util-raw@9": "^9.2.2"
     }
   }
 }

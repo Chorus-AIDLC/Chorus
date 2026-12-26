@@ -46,6 +46,7 @@ import { clientLogger } from "@/lib/logger-client";
 import { StartDevelopmentButton } from "@/components/start-development-button";
 import { YoloButton } from "@/components/yolo-button";
 import { ReferencesSection } from "@/components/references-section";
+import { SwarmRunsSection } from "@/components/swarm/swarm-runs-section";
 import { usePinThenWake } from "@/hooks/use-pin-then-wake";
 import { WakeCwdPickerDialog } from "@/components/agent-presence/wake-cwd-picker-dialog";
 import { FixedCwdAnchor } from "@/components/agent-presence/fixed-cwd-anchor";
@@ -635,6 +636,8 @@ export function IdeaDetailPanel({
                     )}
                   </div>
                 </div>
+
+                <SwarmRunsSection ideaUuid={idea.uuid} />
 
                 {/* References Section — external evidence linked to the idea. */}
                 <div className="mt-5">

@@ -32,7 +32,7 @@ export function executionMatchesSession(
   // the composer's stuck-turn control (see `sessionControlTarget`), so the entity the UI
   // sends and the entity the matcher accepts can never drift.
   const anchor = parseSessionAnchor(session.sessionId, session.directIdeaUuid);
-  if (anchor.kind === "task" || anchor.kind === "review") {
+  if (anchor.kind === "task" || anchor.kind === "review" || anchor.kind === "swarm") {
     return exec.sessionId === session.sessionId;
   }
   // Old snapshots omit the discriminator; both missing and empty mean the legacy lane.

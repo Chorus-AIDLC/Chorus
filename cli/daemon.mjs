@@ -59,6 +59,14 @@ import { createTurnReporter } from "./turn-reporter.mjs";
 import { createDaemonRestClient } from "./daemon-rest-client.mjs";
 import { createControlHandler } from "./control-handler.mjs";
 import {
+  createSwarmAttemptStore, createSwarmRestClient, createSwarmWorkerDispatcher, isSwarmBackend,
+  reconcileSwarmAttemptsOnStart, swarmCapabilities,
+} from "./swarm-worker.mjs";
+import { createClaudeReadonlyLadder, probeCliVersion } from "./swarm-selfcheck.mjs";
+import { createSwarmWorktreeManager, lockNames, verifyAfterExit } from "./swarm-worktree.mjs";
+import { resolveClaudePath } from "./claude-spawner.mjs";
+import { resolveCodexPath } from "./codex-spawner.mjs";
+import {
   resolveSigintTimeoutMs,
   resolveDaemonCwds,
   resolveBrowseRoots,
@@ -174,6 +182,44 @@ export function buildDaemon(creds, deps = {}) {
   });
   const maxConcurrency = deps.maxConcurrency ?? 4;
 
+  // ===== Swarm worker execution (add-swarm-run-single-agent §3.7) =====
+  // Only the claude-code and codex backends declare `swarmWorker` and run attempts. The
+  // started-attempt record and the Claude readonly self-check are process-wide.
+  const swarmEnabled = deps.swarmEnabled ?? isSwarmBackend(agentType);
+  const swarmStore = swarmEnabled ? deps.swarmAttemptStore ?? createSwarmAttemptStore({ logger }) : null;
+  const swarmCliPath = () => {
+    try {
+      if (agentType === "codex") return spawner.codexPath ?? resolveCodexPath({ env: spawner.env, platform: spawner.platform });
+      return spawner.claudePath ?? resolveClaudePath({ env: spawner.env, platform: spawner.platform });
+    } catch {
+      return null;
+    }
+  };
+  let swarmCliVersion;
+  const getSwarmCliVersion = deps.getSwarmCliVersion ?? (() => (swarmCliVersion ??= probeCliVersion(swarmCliPath(), { env: spawner.env })));
+  const resolveReadonlyLevel = !swarmEnabled ? undefined : deps.resolveSwarmReadonlyLevel ??
+    (agentType === "claude-code"
+      ? createClaudeReadonlyLadder({ getClaudePath: swarmCliPath, env: spawner.env, getVersion: getSwarmCliVersion, logger })
+      : async () => "harness_sandbox");
+  // Writable attempts: one git worktree per worker under the single-writer lock; removed
+  // only once the server marks it merged (and it is clean and idle).
+  const swarmWorktrees = swarmEnabled
+    ? deps.swarmWorktreeManager ?? createSwarmWorktreeManager({
+        store: swarmStore, agentUuid: creds.agentUuid ?? null, logger,
+        killTimeoutMs: sigintTimeoutMs + 5_000,
+      })
+    : null;
+  let swarmCleanupRest = null;
+  let swarmCleanupRunning = null;
+  const cleanupSwarmWorktrees = () => {
+    if (!swarmWorktrees || !swarmCleanupRest) return Promise.resolve([]);
+    // Coalesce overlapping triggers (startup + a completion wake) into one pass.
+    swarmCleanupRunning ??= Promise.resolve(swarmWorktrees.cleanup({ rest: swarmCleanupRest }))
+      .catch((err) => { logger.warn(`[Chorus] swarm worktree cleanup failed: ${err}`); return []; })
+      .finally(() => { swarmCleanupRunning = null; });
+    return swarmCleanupRunning;
+  };
+
   // ===== Multi-path: the SET of cwds this daemon serves (T3 — FR-5) =====
   // Each declared path becomes one INDEPENDENT connection (own SSE self-report + own
   // Waker bound to that cwd + own router/backfill/control). The daemon process's OWN
@@ -245,6 +291,12 @@ export function buildDaemon(creds, deps = {}) {
       logger,
       fetchImpl: deps.fetchImpl,
     });
+    const swarmRest = swarmEnabled
+      ? deps.swarmRest ?? createSwarmRestClient({
+          url: creds.url, apiKey: creds.apiKey,
+          getConnectionUuid: () => connectionState.connectionUuid, logger, fetchImpl: deps.fetchImpl,
+        })
+      : null;
 
     // Per-connection terminal-outcome bookkeeping (add-daemon-connection-conflict-skip).
     // `resolved` guards recordConnectionOutcome against double-counting a reconnect's
@@ -336,6 +388,13 @@ export function buildDaemon(creds, deps = {}) {
         validateRuntimeCwd: (runtimeCwd) => validateDirectory({ cwd: runtimeCwd, browseRoots }),
         killer: deps.killer,
         sigintTimeoutMs,
+        swarm: swarmEnabled ? {
+          rest: swarmRest, store: swarmStore, backend: agentType, permissionMode,
+          resolveReadonlyLevel, getCliVersion: getSwarmCliVersion, command: swarmCliPath(),
+          prepareWorktree: deps.prepareSwarmWorktree ?? swarmWorktrees?.prepareWorktree,
+          onRunCompletionWake: cleanupSwarmWorktrees,
+          ...(deps.swarmHeartbeatIntervalMs ? { heartbeatIntervalMs: deps.swarmHeartbeatIntervalMs } : {}),
+        } : null,
       });
     const startupKey = cwd ?? process.cwd();
     runtimeWakers.set(startupKey, makeWaker(cwd));
@@ -419,6 +478,15 @@ export function buildDaemon(creds, deps = {}) {
       seen,
       getConnectionUuid: () => connectionState.connectionUuid,
       logger,
+      // Swarm worker attempts: `received` at enqueue, then the per-attempt session lane.
+      ...(swarmEnabled ? {
+        dispatchSwarmWorker: createSwarmWorkerDispatcher({
+          rest: swarmRest,
+          enqueue: (queueKey, item) => queue.enqueue(queueKey, item),
+          markQueued: (notification, queueKey, attribution) => waker.markQueued(notification, queueKey, attribution),
+          logger,
+        }),
+      } : {}),
     });
 
     // Reverse control channel (子3) + resume re-dispatch + origin-only deliver_turn —
@@ -512,6 +580,10 @@ export function buildDaemon(creds, deps = {}) {
         // Self-report the SELECTED backend so the connection registry + presence UI
         // label a codex daemon as `codex` (not the hardcoded `claude_code`).
         clientType: backendClientType(agentType),
+        // `swarmWorker` only for the backends that run swarm attempts (claude_code, codex).
+        // A `chorus`-mode daemon adds `swarmReadonlyOnly` (see swarm-worker.mjs): its workers
+        // cannot edit or commit, so it is never handed a writable attempt.
+        capabilities: swarmEnabled ? swarmCapabilities(agentType, permissionMode) : [],
         // The working directory THIS connection serves (T3). `undefined` ⇒ the listener
         // reports its process cwd (single-path / HARD-1). It is just the served path.
         cwd,
@@ -569,6 +641,7 @@ export function buildDaemon(creds, deps = {}) {
       sseListener,
       hooks,
       outcome,
+      swarmRest,
     };
   }
 
@@ -596,6 +669,26 @@ export function buildDaemon(creds, deps = {}) {
     // waitForever to exit non-zero. Never settles for a serving daemon.
     allConflict,
     async start() {
+      // Restart reconciliation (swarm): every attempt the previous daemon started for this
+      // agent is killed if still alive and reported exited (daemon_restart) before we serve.
+      if (swarmEnabled && swarmStore) {
+        try {
+          await reconcileSwarmAttemptsOnStart({ store: swarmStore, agentUuid: creds.agentUuid ?? null,
+            rest: connections[0].swarmRest, logger,
+            // A writable leftover is ours to kill only while its worktree lock names it.
+            confirmOwner: (entry) => !entry.worktree || lockNames(entry.worktree, entry.attemptUuid, entry.pid),
+            // Checked against the startHead / branch THIS host recorded for the attempt.
+            verifyDelivery: (entry, verify) => verifyAfterExit(connections[0].swarmRest, entry.attemptUuid, verify, entry.worktree ?? null,
+              { startHead: entry.startHead ?? null, branch: entry.branch ?? null }, { logger, ...deps.swarmVerifyOptions }),
+            ...deps.swarmReconcileOptions });
+        } catch (err) {
+          logger.warn(`[Chorus] swarm restart reconcile failed: ${err}`);
+        }
+        // Then the worktrees: ask the server for each recorded worker's worktreeState and
+        // remove only merged + clean + idle ones (failed / unmerged / dirty are retained).
+        swarmCleanupRest = connections[0].swarmRest;
+        await cleanupSwarmWorktrees();
+      }
       // Connect every path-connection. Each fires its own onConnect hook + SSE connect;
       // the daemon process cwd is untouched (NFR-3).
       for (const c of connections) {

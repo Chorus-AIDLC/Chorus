@@ -137,6 +137,13 @@ export class SseListener {
       livenessAck: "v1",
       wakeRecoveryProtocol: "1",
     });
+    // Self-declared capabilities (add-swarm-run-single-agent): a comma-separated list the
+    // server persists on the connection row, e.g. `swarmWorker` — declared by the daemon
+    // only for backends that implement it (claude_code, codex). Omitted when empty.
+    const capabilities = Array.isArray(opts.capabilities)
+      ? opts.capabilities.filter((c) => typeof c === "string" && /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(c))
+      : [];
+    if (capabilities.length) params.set("capabilities", [...new Set(capabilities)].join(","));
     this.endpoint = `${this.url}/api/events/notifications?${params.toString()}`;
 
     this.status = "disconnected";

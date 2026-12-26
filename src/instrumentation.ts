@@ -9,5 +9,10 @@ export async function register() {
     // advisory-locked so one instance produces digests.
     const { startPendingDigestScheduler } = await import("./services/pending-digest.service");
     startPendingDigestScheduler();
+    // Swarm sweeper (add-swarm-run-single-agent §3.2): 15 s in-process tick,
+    // advisory-locked so one instance sweeps per tick; drives attempt timeouts,
+    // retries, dispatch and the completion outbox with no client open.
+    const { startSwarmSweeper } = await import("./services/swarm-dispatch.service");
+    startSwarmSweeper();
   }
 }

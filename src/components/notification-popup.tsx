@@ -16,6 +16,7 @@ import {
   Lightbulb,
   Search,
   Inbox,
+  Clock,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { staggerItem } from "@/lib/animation";
@@ -25,6 +26,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { authFetch } from "@/lib/auth-client";
 import { useNotification } from "@/contexts/notification-context";
+import { useSwarmModalOptional } from "@/components/swarm/swarm-modal-context";
+import { fetchSwarmRun } from "@/components/swarm/swarm-client";
 
 // ===== Types =====
 
@@ -80,10 +83,15 @@ function getTypeIcon(action: string) {
       return { Icon: UserCheck, color: "text-primary" }; // terracotta
     case "proposal_approved":
     case "task_verified":
-      return { Icon: CheckCircle2, color: "text-green-600" };
+    case "swarm_run_completed":
+      return { Icon: CheckCircle2, color: "text-green-600 dark:text-[#6FD19A]" };
     case "proposal_rejected":
     case "task_reopened":
-      return { Icon: XCircle, color: "text-red-500" };
+    case "swarm_request_cancelled":
+      return { Icon: XCircle, color: "text-red-500 dark:text-[#F08078]" };
+    case "swarm_run_auto_finalized":
+      // A normal end of a run the main agent never finalized: neutral, not a failure.
+      return { Icon: Clock, color: "text-muted-foreground" };
     case "comment_added":
       return { Icon: MessageSquare, color: "text-orange-500" };
     case "mentioned":
@@ -154,6 +162,22 @@ function getEntityPath(notification: Notification): string {
   }
 }
 
+// Swarm notifications carry their run's uuid in the message (the entity is the run's
+// TARGET, which can carry several runs). The uuid is found without relying on the
+// wording: the first uuid after the literal token "Swarm run", else any uuid in the
+// message. The click validates it by reading the run before opening the run view.
+const SWARM_RUN_ACTIONS = new Set(["swarm_run_completed", "swarm_run_auto_finalized", "swarm_request_cancelled"]);
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const AFTER_SWARM_RUN_RE = new RegExp(`Swarm run\\b[\\s\\S]*?(${UUID})`, "i");
+const ANY_UUID_RE = new RegExp(`(${UUID})`, "i");
+
+export function swarmRunUuidOf(notification: Pick<Notification, "action" | "message">): string | null {
+  if (!SWARM_RUN_ACTIONS.has(notification.action)) return null;
+  const message = notification.message ?? "";
+  const match = AFTER_SWARM_RUN_RE.exec(message) ?? ANY_UUID_RE.exec(message);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
 // Internal notification actions that should not be displayed in the popup
 const HIDDEN_ACTIONS = new Set(["agent_checkin"]);
 
@@ -170,6 +194,7 @@ interface NotificationPopupProps {
 export function NotificationPopup({ onClose }: NotificationPopupProps) {
   const t = useTranslations("notifications");
   const router = useRouter();
+  const swarmModal = useSwarmModalOptional();
   const { refreshNotifications } = useNotification();
   const relativeTime = useRelativeTime(t);
 
@@ -244,6 +269,13 @@ export function NotificationPopup({ onClose }: NotificationPopupProps) {
     }
     onClose();
     router.push(getEntityPath(notification));
+    const swarmRunUuid = swarmRunUuidOf(notification);
+    // Open the run view only for a uuid that really is a readable run.
+    if (swarmRunUuid && swarmModal) {
+      void fetchSwarmRun(swarmRunUuid).then((run) => {
+        if (run.ok) swarmModal.openSwarmRun(swarmRunUuid);
+      });
+    }
   };
 
   const loadMore = async (unreadOnly: boolean) => {

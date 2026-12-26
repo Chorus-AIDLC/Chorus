@@ -78,6 +78,16 @@ The following table summarizes every permission-gated MCP tool. Each tool has ex
 | `chorus_admin_delete_task` | `task:admin` |
 | `chorus_admin_delete_idea` | `idea:admin` |
 | `chorus_admin_delete_document` | `document:admin` |
+| `chorus_swarm_propose_plan` | `task:write` |
+| `chorus_swarm_update_plan` | `task:write` |
+| `chorus_swarm_launch` | `task:write` |
+| `chorus_swarm_get_run` | `task:read` |
+| `chorus_swarm_list_events` | `task:read` |
+| `chorus_swarm_get_deliveries` | `task:read` |
+| `chorus_swarm_cancel` | `task:write` |
+| `chorus_swarm_finalize` | `task:write` |
+
+The swarm worker tools (`chorus_swarm_worker_context`, `chorus_swarm_heartbeat`, `chorus_swarm_progress`, `chorus_swarm_deliver`) are not permission-gated: they exist only for a swarm worker token (`chw_`). See [Swarm Tools](#swarm-tools).
 
 ### Legacy Role → Tool Set View
 
@@ -2059,6 +2069,222 @@ Therefore, after approval there is **no need** to manually call `chorus_create_t
   "groupUuid": "Group UUID or null"
 }
 ```
+
+---
+
+## Swarm Tools
+
+Source: `src/mcp/tools/swarm.ts`. A swarm run fans one Task, Idea or Proposal out to at most 8 parallel worker processes of the **same agent** (the target's main agent), dispatched by the Chorus CLI daemon to a connection that advertises the `swarmWorker` capability. Workers are executions, not assignees; the Task assignee does not change.
+
+There are two tool groups:
+
+- **Main-agent tools** are permission-gated (rows in the matrix above). The service also authorises each call: `propose_plan`, `update_plan`, `launch`, `cancel` and `finalize` require the caller to be the run's main agent (`not_main_agent` otherwise) with editor access to the project; `get_run`, `list_events` and `get_deliveries` require read access to the run's target.
+- **Worker tools** are registered only for a request authenticated with a swarm worker token (`chw_`). They carry no permission bit; they are authorised by the token's attempt binding. A worker context gets **only** these four tools plus the read tools `chorus_get_idea`, `chorus_get_proposal`, `chorus_get_task` and `chorus_get_document`, each limited to the run's root Idea and its Proposals, Tasks and Documents (`src/lib/swarm-worker-guard.ts`). Every other tool and every REST route outside `/api/swarm-worker/*` returns 403 `swarm_worker_forbidden`.
+
+There is deliberately **no agent-side start or confirm** tool. An agent-proposed run waits in `pending_confirmation` until a human confirms it in the web UI (`POST /api/swarm-runs/[uuid]/confirm`); a human can also start a run directly (`POST /api/swarm-runs` with a `plan`). When every worker is terminal the run moves to `aggregating` and the main agent receives exactly one `swarm_run_completed` notification wake in the run's anchor session (`task:<taskUuid>` for a Task target, the Idea session for an Idea or Proposal target).
+
+**Goal requests** (simplify-swarm-goal-entry). A human may instead submit only a goal and a budget tier (`POST /api/swarm-runs` with `{ targetType, targetUuid, request: { goal, budgetTier }, idempotencyKey }`; users only, idempotent on the key). That creates a run in `requested` with no workers and wakes the main agent once with a `swarm_requested` notification in the same anchor session; the message carries the run UUID, the tier and the goal. The request is the authorisation: the main agent plans the shards, chooses the mode and starts the run with `chorus_swarm_launch` (no human confirmation), or declines it with `chorus_swarm_cancel` and a reason (default `declined_by_agent`; the requester is notified). A request not launched within 24 hours is cancelled by the sweeper with `request_expired`. A `requested` run is not a pending human action. An agent-proposed plan not confirmed within 7 days is cancelled `plan_expired`. A `received` attempt never times out because of its queue position while its connection is reachable; only when nothing on that connection has acked, heartbeated or exited for longer than its longest active `workerTimeoutSec` plus 5 minutes (a wedged daemon queue) is it lost `queue_stalled` and retried. Run budgets (`budgetTokens`, the budget bar) count input + output + cache-creation tokens, like the daemon's per-worker probe; cache reads are reported in the known total but never count against a budget.
+
+| Tier | Run USD | Run tokens |
+|------|---------|------------|
+| `small` | 1 | 200 000 |
+| `medium` (default) | 5 | 1 000 000 |
+| `large` | 20 | 4 000 000 |
+| `unlimited` | — | — |
+
+At launch, with `n` workers and `a` = the plan's `maxAttemptsPerWorker`: `budgetTokens` = the tier's tokens (the run-level dispatch stop). `workerBudgetTokens` and `workerBudgetUsd` are both per-attempt caps (the daemon's probe counts one attempt), so the tier is split over every attempt that can run: `a` is first clamped to floor(usd / (n × 0.05)) (at least 1), then `workerBudgetTokens` = floor(tokens / (n × a)) and `workerBudgetUsd` = floor(usd × 100 / (n × a)) / 100 (minimum 0.05). So n × a × `workerBudgetTokens` never exceeds the tier's tokens and n × a × `workerBudgetUsd` never exceeds the tier's USD; with at most 8 workers the clamp only applies to Small with 8 workers (attempts ≤ 2). `unlimited` sets the three budgets to null and keeps the plan's attempts. Budget fields in the agent's plan are ignored. A null tier means `medium`.
+
+Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `writable_requires_yolo`, `not_found`, `attempt_not_found` and `credential_revoked`.
+
+**Chorus-mode daemons** (`writable_requires_yolo`). A daemon in the default `chorus` permission mode self-reports `swarmReadonlyOnly` next to `swarmWorker`: its workers have no file-edit or shell tools, and it is never escalated for a swarm. It runs readonly attempts only. A writable plan whose only capable online connection is such a daemon is refused up front by `propose_plan`, plan start / confirmation and `launch` with `writable_requires_yolo` (409; nothing is created or dispatched; plan `readonly`, or restart the daemon in `yolo` mode). A writable run is never dispatched to a `swarmReadonlyOnly` connection; if its daemon reconnects in chorus mode mid-run, its undispatched workers fail `writable_requires_yolo`, and a daemon that refuses a writable attempt anyway reports that exit reason, which is not retried. The `swarm_requested` wake message says so when it applies, and `GET /api/swarm-runs/eligibility` reports `writableAvailable: false`.
+
+**Plan card** (the `plan` object of `propose_plan` / `update_plan` / `launch`):
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| goal | string (1-4000) | Yes | Run goal |
+| mode | `"readonly"` \| `"writable"` | Yes | Writable workers commit on their own branch in their own git worktree |
+| maxWorkers | integer 1-8 | Yes | Concurrent workers; `workers.length` must not exceed it |
+| workerTimeoutSec | integer 60-14400 | Yes | Per-attempt time limit, counted from the daemon's ack |
+| maxAttemptsPerWorker | integer 1-5 | No | Default 2; a lost or timed-out attempt is retried until this limit |
+| dispatchWaitSec | integer 60-86400 | No | Default 1800; how long a worker may wait for a capable daemon before it fails (`no_capable_daemon_timeout`) |
+| budgetTokens | integer > 0 | No | Run-level advisory token budget; dispatch stops when known usage exceeds it |
+| workerBudgetTokens | integer > 0 | No | Per-attempt token budget of each worker (enforced by the daemon's usage probe; every attempt gets the full figure) |
+| workerBudgetUsd | number (0, 10000] | No | Per-worker USD budget (native cap on Claude Code) |
+| baseSha | string | Writable only | Base commit, 7-40 lowercase hex |
+| workers | array (1-8) | Yes | `{ goal, expectedOutput, input?, writeScope? }`; `goal` and `expectedOutput` are 1-4000 chars; `writeScope` (up to 50 globs) is required and non-empty for every writable worker |
+
+Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; the main agent, wake anchor and execution host are resolved server-side.
+
+### chorus_swarm_propose_plan
+
+**Who**: main agent. **Gate**: `task:write`; the caller must be the target's main agent: the agent assignee of the Task, the assignee of the Idea, or the assignee of the Proposal's first input Idea (`no_agent_owner` when the target has no agent owner).
+
+**Description**: Propose a swarm plan on a Task, Idea or Proposal you own. The run is created in `pending_confirmation`; nothing is dispatched until a human confirms it.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| targetType | `"task"` \| `"proposal"` \| `"idea"` | Yes | Entity the run attaches to |
+| targetUuid | string | Yes | Target UUID |
+| plan | object | Yes | Plan card (see above) |
+| idempotencyKey | string (8-200) | No | A retry with the same key (same agent and target, unique per company) returns the same pending run instead of creating a duplicate |
+
+**Output**: Run detail JSON (run, workers, attempts, deliveries, usage)
+
+### chorus_swarm_update_plan
+
+**Who**: main agent, only while the run is `pending_confirmation` (`invalid_transition` otherwise). **Gate**: `task:write`.
+
+**Description**: Replace the plan of a run awaiting confirmation. Bumps `planVersion`; switching to `writable` or raising any limit or budget clears an existing confirmation.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+| plan | object | Yes | Full plan card (see above) |
+
+**Output**: Run detail JSON
+
+### chorus_swarm_launch
+
+**Who**: the run's main agent, only while the run is `requested` (`not_main_agent` / `invalid_transition` otherwise). **Gate**: `task:write`. Not available to swarm workers.
+
+**Description**: Plan and start a human's goal request after the `swarm_requested` wake. Validates the plan card and the hard limits, replaces its budget fields with the values derived from the request's tier, creates the workers, moves the run `requested → running` (`planVersion` and `confirmedVersion` become 2; the requesting user is recorded as the confirmer) with a `launched` event carrying the tier and derived budgets, and dispatches. A repeated launch returns the same run without dispatching again. If the target is no longer actionable the run is cancelled with `target_not_actionable` and the call fails with that code. The owner is re-resolved as the caller: if the target was reassigned (or unassigned) since the request, the run is cancelled with `owner_changed`, the requester is notified, and the call fails `not_main_agent`. The new assignee cannot launch it either (the run belongs to the agent that was woken); the requester submits a new request.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID (from the `swarm_requested` wake message) |
+| plan | object | Yes | Full plan card (see above); budget fields are ignored |
+
+**Output**: Run detail JSON (includes `requestGoal` and `budgetTier`)
+
+### chorus_swarm_get_run
+
+**Who**: main agent or any reader of the target. **Gate**: `task:read`.
+
+**Description**: Get a swarm run with its workers (status, `failureReason`, `branch`, `worktreePath`, `worktreeState`, `acceptedDeliveryUuid`), attempts, deliveries and known vs unreported token usage. Known totals include prompt-cache reads and writes, also reported apart (`knownCacheReadTokens`, `knownCacheCreationTokens`).
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+
+**Output**: Run detail JSON
+
+### chorus_swarm_list_events
+
+**Who**: main agent or any reader of the target. **Gate**: `task:read`.
+
+**Description**: List the run's events with `seq > afterSeq`, in order. The event log is the replay source of truth.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+| afterSeq | integer >= 0 | No | Return events after this seq (default 0) |
+| limit | integer 1-500 | No | Max events (default 200) |
+
+**Output**: `{ events: [...], lastSeq }`; pass `lastSeq` as the next `afterSeq`
+
+### chorus_swarm_get_deliveries
+
+**Who**: main agent (for aggregation); any reader of the target may call it. **Gate**: `task:read`.
+
+**Description**: List every delivery of the run, oldest first. Each has `uuid`, `workerUuid`, `attempt`, `accepted`, `outcome` (`succeeded` | `failed`), `summary`, `detail`, `commitSha`, `shaVerification` (`pending` | `verified` | `unverified`, writable only), `verifiedSha` and `createdAt`. `accepted: false` marks a late delivery (its worker was already terminal); it changes no state and cannot be cited by `finalize`.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+
+**Output**: `{ deliveries: [...] }`
+
+### chorus_swarm_cancel
+
+**Who**: main agent. **Gate**: `task:write`.
+
+**Description**: Cancel the whole run, or only one of its workers. Cancelling revokes the affected worker tokens and interrupts running attempts. Cancelling one worker requires the run to be `running`. On a `requested` goal request this declines it (default reason `declined_by_agent`) and notifies the requesting user.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+| workerUuid | string | No | Cancel only this worker (must belong to the run) |
+| reason | string (max 500) | No | Cancellation reason (whole-run cancel) |
+
+**Output**: Run detail JSON
+
+### chorus_swarm_finalize
+
+**Who**: main agent, only while the run is `aggregating`. **Gate**: `task:write`.
+
+**Description**: Finalize an aggregating run. Every summary item must link an accepted delivery and its attempt; for a writable run every item also needs `sha` (7-40 lowercase hex), equal to the delivery's `commitSha`, and the delivery must be daemon-`verified` (`shaVerification`); a failed delivery without `commitSha` is cited without `sha`. For a writable run, `merged` lists each worker whose commit was merged together with the SHA that was actually merged, and that SHA must equal the worker's accepted delivery `verifiedSha` (otherwise `invalid_summary`): merge exactly that commit (`git merge --no-ff <verifiedSha>`), never the branch tip, because a worker may commit again after it delivers. The deprecated `mergedWorkerUuids` (no SHA) is accepted for readonly runs only and rejected `invalid_summary` for writable runs; `merged` is rejected for readonly runs. Workers in `merged` are marked `merged`; every other worker with a worktree is marked `retained`. Repeating a finalize with the same status is a no-op. A run left `aggregating` for 24 hours is finalized `partially_failed` by the system (summary citing every accepted delivery as unreviewed, nothing merged, worktrees `retained`, a `finalized` event with `auto: true, reason: "aggregation_timeout"`), and its human is notified (`swarm_run_auto_finalized`).
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+| status | `"completed"` \| `"partially_failed"` \| `"failed"` | Yes | Final run status |
+| summary | array (max 100) | Yes | `{ text, deliveryUuid, attempt, sha? }` items |
+| merged | array (max 8) | No | Writable: `{ workerUuid, sha }` per merged worker; `sha` is the full 40-hex commit you merged and must equal the delivery's `verifiedSha` (default `[]`) |
+| mergedWorkerUuids | string[] | No | **Deprecated.** Readonly runs only; rejected for writable runs (default `[]`) |
+| conflicts | array (max 8) | No | Writable: `{ workerUuid, files?, detail? }` for each worker whose branch could not be merged. Each becomes one `conflict` run event; a worker cannot be both a conflict and merged |
+
+**Output**: Run detail JSON
+
+### chorus_swarm_worker_context
+
+**Who**: worker only (`chw_` token). **Gate**: worker allow-list (no permission bit).
+
+**Description**: The worker's own assignment, without secrets: run goal, mode, target, root Idea, base SHA, time limit, budgets, the worker's shard (`goal`, `input`, `expectedOutput`, `writeScope`, `branch`, `worktreePath`) and the current attempt.
+
+**Input**: none
+
+**Output**: Worker context JSON
+
+### chorus_swarm_heartbeat
+
+**Who**: worker only. **Gate**: worker allow-list.
+
+**Description**: Optional liveness ping for the worker's attempt. The daemon already heartbeats with the worker token every 30 s, so workers do not need to call it.
+
+**Input**: none
+
+**Output**: `{ accepted, lastHeartbeatAt }`
+
+### chorus_swarm_progress
+
+**Who**: worker only, while its attempt is live. **Gate**: worker allow-list.
+
+**Description**: Post a short progress note to the run's event log.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| text | string (1-4000) | Yes | Progress note |
+| dedupeKey | string (max 200) | No | Repeating a key records the note once |
+
+**Output**: Progress event JSON
+
+### chorus_swarm_deliver
+
+**Who**: worker only. **Gate**: worker allow-list.
+
+**Description**: Deliver the shard's result exactly once. The delivery is accepted only for the worker's current attempt while the worker is not terminal; it then moves the worker to `succeeded` or `failed`. A retry with the same `dedupeKey` counts once. A delivery that arrives after the worker is terminal is stored as `accepted: false` (late); a revoked or superseded token is rejected with 401.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| outcome | `"succeeded"` \| `"failed"` | Yes | Shard outcome |
+| summary | string (1-20000) | Yes | Concise result |
+| detail | any | No | Structured detail |
+| commitSha | string | Writable `succeeded`: Yes | Commit SHA of the worker branch head (7-40 lowercase hex). A succeeded writable delivery without it is rejected (`invalid_delivery`, 400); a failed one may omit it. The delivery starts `shaVerification: "pending"`; after the worker exits the daemon checks the commit in the worktree (it exists, is reachable from the worker branch and descends from the attempt's startHead) and the server records `verified` (`delivery_verified`) or `unverified` (`delivery_unverified`, worker state unchanged). `finalize` cites and merges only `verified` deliveries |
+| descendsFromStartHead | boolean | Writable `succeeded`: Yes (`true`) | `git merge-base --is-ancestor "$CHORUS_SWARM_START_HEAD" <commitSha>` exited 0. `CHORUS_SWARM_START_HEAD` is the worktree HEAD the daemon recorded under the worktree lock, so commits of an earlier attempt never count as this one's delivery. A succeeded writable delivery without `true` is rejected. This is only the worker's claim; the daemon's own check decides `shaVerification` |
+| dedupeKey | string (1-200) | Yes | Stable key for retries |
+
+**Output**: `{ delivery, accepted, duplicate }`
 
 ---
 

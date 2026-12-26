@@ -147,6 +147,12 @@ export const NOTIFICATION_ACTION_TO_TURN_TRIGGER: Record<string, TurnTrigger> = 
   idea_claimed: "task_assigned",
   proposal_approved: "task_assigned",
   proposal_rejected: "task_assigned",
+  // Every worker of a SwarmRun reached a terminal state → wake the main agent ONCE in
+  // the run's resolved anchor to aggregate (swarm-run.service deliverCompletion).
+  swarm_run_completed: "swarm_run_completed",
+  // simplify-swarm-goal-entry: a user submitted a swarm goal request → wake the main agent
+  // in the run's resolved anchor to plan and launch it (chorus_swarm_launch) or decline.
+  swarm_requested: "swarm_requested",
 };
 
 /**
@@ -191,6 +197,11 @@ const IDEA_SESSION_ORIGIN_UPGRADE_TRIGGERS = new Set<TurnTrigger>([
   // the full-auto run must continue the idea's existing conversation, not fan
   // out to an arbitrary online cwd.
   "yolo_requested",
+  // The swarm completion wake must land where the main agent's Task / Idea
+  // conversation already lives (the run's anchor), never an arbitrary online cwd.
+  "swarm_run_completed",
+  // Same for the goal-request wake: the main agent plans in its Task / Idea conversation.
+  "swarm_requested",
 ]);
 
 /**
@@ -757,6 +768,85 @@ export async function resolveIdeaSessionOriginTarget(
         c.uuid === session.originConnectionUuid && c.effectiveStatus === "online",
     ) ?? null
   );
+}
+
+/** Capability a daemon connection self-reports when it can run swarm worker attempts. */
+export const SWARM_WORKER_CAPABILITY = "swarmWorker";
+/**
+ * Declared NEXT TO `swarmWorker` by a daemon in the `chorus` permission mode: it runs
+ * readonly attempts only. Its workers have no file-edit / shell tools, so it is never handed
+ * a writable attempt (only a `yolo` daemon — `swarmWorker` without this — runs writable).
+ */
+export const SWARM_READONLY_ONLY_CAPABILITY = "swarmReadonlyOnly";
+
+/** A connection that can run swarm attempts, and whether it is limited to readonly ones. */
+export type SwarmCapableConnection = ConnectionView & { readonlyOnly: boolean };
+
+/**
+ * Resolve the connection a SwarmRun executes on (add-swarm-run-single-agent §3.0),
+ * reusing the SAME precedence the wake chokepoint applies for `wakeTargetConnectionUuid`
+ * — instance pin (task override → own idea → root idea, same-agent guard), then the
+ * idea-session origin, then the agent-owner project-fixed cwd, then the stable
+ * online-first pick — but restricted to ONLINE connections that declare the
+ * `swarmWorker` capability. A pin that matches no capable online connection resolves to
+ * null (never re-routed to an unchosen cwd), exactly like an offline wake pin.
+ * Returns null when no capable connection qualifies; the caller decides whether that is
+ * fatal (`no_capable_daemon`) or merely leaves workers pending.
+ */
+export async function resolveSwarmCapableConnection(input: {
+  companyUuid: string;
+  agentUuid: string;
+  projectUuid: string;
+  entityType: LineageEntityType;
+  entityUuid: string;
+  directIdeaUuid: string | null;
+  /** `writable`: only connections WITHOUT `swarmReadonlyOnly` qualify (default readonly: all). */
+  mode?: "readonly" | "writable";
+}): Promise<SwarmCapableConnection | null> {
+  const capable = await prisma.daemonConnection.findMany({
+    where: {
+      companyUuid: input.companyUuid,
+      agentUuid: input.agentUuid,
+      capabilities: { has: SWARM_WORKER_CAPABILITY },
+    },
+    select: { uuid: true, capabilities: true },
+  });
+  const readonlyOnly = new Set(
+    capable.filter((row) => row.capabilities.includes(SWARM_READONLY_ONLY_CAPABILITY)).map((row) => row.uuid),
+  );
+  const eligible = input.mode === "writable" ? capable.filter((row) => !readonlyOnly.has(row.uuid)) : capable;
+  if (eligible.length === 0) return null;
+  const capableUuids = new Set(eligible.map((row) => row.uuid));
+  const connections = (await listConnectionsForAgent(input.companyUuid, input.agentUuid))
+    .filter((c) => capableUuids.has(c.uuid) && c.effectiveStatus === "online");
+  if (connections.length === 0) return null;
+  const ctx: WakeNotificationContext = {
+    companyUuid: input.companyUuid,
+    recipientType: "agent",
+    recipientUuid: input.agentUuid,
+    entityType: input.entityType,
+    entityUuid: input.entityUuid,
+    action: "task_assigned",
+    projectUuid: input.projectUuid,
+  };
+  const pin = await resolvePinnedTarget(ctx, "task_assigned");
+  let selection = selectOriginConnection(connections, pin);
+  if (selection.kind === "online_first") {
+    const origin = await resolveIdeaSessionOriginTarget(
+      input.companyUuid, input.agentUuid, input.directIdeaUuid, connections,
+    );
+    if (origin) {
+      selection = { kind: "directed", connection: origin };
+    } else {
+      const projectPin = await resolveProjectOwnerCwdPin(
+        input.companyUuid, input.agentUuid, input.projectUuid,
+      );
+      if (projectPin) selection = selectOriginConnection(connections, projectPin);
+    }
+  }
+  return selection.kind === "directed" || selection.kind === "online_first"
+    ? { ...selection.connection, readonlyOnly: readonlyOnly.has(selection.connection.uuid) }
+    : null;
 }
 
 /**
