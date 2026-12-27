@@ -86,6 +86,7 @@ The following table summarizes every permission-gated MCP tool. Each tool has ex
 | `chorus_swarm_get_deliveries` | `task:read` |
 | `chorus_swarm_cancel` | `task:write` |
 | `chorus_swarm_finalize` | `task:write` |
+| `chorus_swarm_list_executors` | `task:write` |
 
 The swarm worker tools (`chorus_swarm_worker_context`, `chorus_swarm_heartbeat`, `chorus_swarm_progress`, `chorus_swarm_deliver`) are not permission-gated: they exist only for a swarm worker token (`chw_`). See [Swarm Tools](#swarm-tools).
 
@@ -2145,6 +2146,21 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 | plan | object | Yes | Full plan card (see above) |
 
 **Output**: Run detail JSON
+
+### chorus_swarm_list_executors
+
+**Who**: the target's main agent only (`not_main_agent` otherwise). REST twin for the main agent's owner: `GET /api/swarm-runs/executors?targetType=&targetUuid=&mode=`. **Gate**: `task:write` (read-only).
+
+**Description**: The agents the main agent may delegate swarm workers to: its owner's agents, each with `teamRoles[]`, `eligible`, `online`, `swarmCapable`, `writableCapable` (an online non-readonly-only swarm connection on the main agent's host), `load` (running/queued executions plus live swarm attempts as executor) and `inDefaultPool` (main agent + Team `worker` members). Also returns `teamState` (`none` | `active` | `paused`) and a per-kind (`research` | `development` | `review`) recommendation `{ executorAgentUuid, executorSource, effectiveKind, recommendReason }` (null with no Team). At propose / start time the server fills every worker left without an executor with the same algorithm (kind → Team role, `worker` members in every role pool, unique minimum load, a tie or no candidate → the main agent) and records `executorSource` + `recommendReason`; update and confirm never re-run it.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| targetType | `task` \| `proposal` \| `idea` | Yes | Target entity type |
+| targetUuid | string | Yes | Target UUID |
+| mode | `readonly` \| `writable` | No | Mode for the capability checks (default `readonly`) |
+
+**Output**: `{ targetType, targetUuid, mainAgentUuid, mode, teamState, candidates[], recommendation }`
 
 ### chorus_swarm_launch
 

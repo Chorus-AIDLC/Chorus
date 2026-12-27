@@ -964,6 +964,10 @@
         "lead": {
           "name": "负责人",
           "description": "分配和确认 Idea，委派任务，审核提案和任务，并撰写完成报告。"
+        },
+        "worker": {
+          "name": "执行者",
+          "description": "为主 Agent 运行 swarm worker。不参与编排、产品、评审或交接路由，只需五个读权限。"
         }
       }
     },

@@ -83,7 +83,7 @@ describe("personal team settings", () => {
     expect(edit).toHaveAttribute("data-size", "sm");
     expect(screen.getByRole("button", { name: labels.create })).toHaveAttribute("data-size", "sm");
     const rows = screen.getAllByRole("group");
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
     for (const row of rows) expect(within(row).queryByRole("button")).not.toBeInTheDocument();
     expect(screen.getByText("Alice")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: labels.actionsNamed.replace("{name}", team.name) })).toBeInTheDocument();

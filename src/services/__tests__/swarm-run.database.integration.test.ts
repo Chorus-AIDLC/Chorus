@@ -1408,7 +1408,7 @@ describe("swarm-run.service on a real database", () => {
         [agentUuid, "default", null, "Clay"], [agentUuid, "default", null, "Clay"],
       ]);
       expect(run.workers.flatMap((w) => w.attempts.map((a) => a.executorAgentUuid))).toEqual([agentUuid, agentUuid]);
-      expect(run.workers[0]).toMatchObject({ recommendReason: null, executionHost: null, executionCwd: null, revokedBranch: false });
+      expect(run.workers[0]).toMatchObject({ recommendReason: "no_team", executionHost: null, executionCwd: null, revokedBranch: false });
     });
 
     it("a user plan card stores its own pool and per-worker executors; the payload and DTOs expose them", async () => {
@@ -1422,7 +1422,7 @@ describe("swarm-run.service on a real database", () => {
       expect(created.payload).toMatchObject({
         candidateAgentUuids: [agentUuid, otherAgentUuid],
         workers: [
-          { index: 1, executorAgentUuid: agentUuid, executorName: "Clay", executorSource: "default", kind: null, recommendReason: null },
+          { index: 1, executorAgentUuid: agentUuid, executorName: "Clay", executorSource: "default", kind: null, recommendReason: "no_team" },
           { index: 2, executorAgentUuid: otherAgentUuid, executorName: "Other", executorSource: "plan", kind: "review" },
         ],
       });

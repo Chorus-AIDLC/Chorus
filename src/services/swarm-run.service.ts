@@ -35,6 +35,7 @@ import { createWakeContext } from "@/services/daemon-wake-context";
 import { revokeForRun, scrubAttemptTokens, swarmWorkerAudit, swarmWorkerLabel } from "@/services/swarm-credential.service";
 import { createActivity } from "@/services/activity.service";
 import { isAgentOwnerEligible } from "@/lib/api-key";
+import { recommendSwarmExecutors } from "@/services/swarm-executor.service";
 import type { SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
 import {
   isTargetActionable,
@@ -716,6 +717,52 @@ async function resolveDelegation(
   };
 }
 
+/**
+ * Fill the workers the plan left without an executor from the owner's project Team
+ * (add-swarm-cross-agent-delegation §4). Runs ONLY at propose / start (incl. launching a
+ * requested run) — never on update or confirm, so a later Team change never rewrites a plan.
+ * Recommended executors come from the already-validated pool and are same-owner, eligible,
+ * online and capable for the mode, so they need no re-validation.
+ */
+async function applyExecutorRecommendations(
+  target: ExecutorTarget,
+  context: { rootIdeaUuid: string | null; mode: SwarmMode; executionHost: string | null },
+  plan: SwarmPlan,
+  delegation: SwarmDelegation,
+): Promise<SwarmDelegation> {
+  const { workers } = await recommendSwarmExecutors({
+    companyUuid: target.companyUuid,
+    projectUuid: target.projectUuid,
+    mainAgentUuid: target.mainAgentUuid,
+    rootIdeaUuid: context.rootIdeaUuid,
+    mode: context.mode,
+    pool: delegation.pool,
+    executionHost: context.executionHost,
+    workers: plan.workers.map((worker) => ({ executorAgentUuid: worker.executorAgentUuid ?? null, kind: worker.kind ?? null })),
+  });
+  const recommended = workers.filter((worker) => worker && worker.executorAgentUuid !== target.mainAgentUuid);
+  const names = recommended.length === 0 ? new Map<string, string>() : new Map(
+    (await prisma.agent.findMany({
+      where: { companyUuid: target.companyUuid, uuid: { in: recommended.map((worker) => worker!.executorAgentUuid) } },
+      select: { uuid: true, name: true },
+    })).map((agent) => [agent.uuid, agent.name]),
+  );
+  return {
+    pool: delegation.pool,
+    workers: delegation.workers.map((current, i) => {
+      const pick = workers[i];
+      if (!pick) return current;
+      return {
+        ...current,
+        executorAgentUuid: pick.executorAgentUuid,
+        executorName: pick.executorAgentUuid === current.executorAgentUuid ? current.executorName : names.get(pick.executorAgentUuid) ?? null,
+        executorSource: pick.executorSource,
+        recommendReason: pick.recommendReason,
+      };
+    }),
+  };
+}
+
 function budgetRaised(before: number | null, after: number | null | undefined): boolean {
   if (before === null) return false; // adding a limit never raises spend
   if (after === null || after === undefined) return true; // removing a limit raises it
@@ -835,7 +882,10 @@ export async function proposePlan(
     const ownerUuid = await mainAgentOwner(auth.companyUuid, owner.mainAgentUuid);
     poolSource = ownerUuid ? await teamWorkerMembers(auth.companyUuid, ownerUuid, owner.projectUuid) : [];
   }
-  const delegation = await resolveDelegation(target, plan, normalizePool(owner.mainAgentUuid, poolSource));
+  const delegation = await applyExecutorRecommendations(
+    target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, executionHost: owner.connection?.host ?? null }, plan,
+    await resolveDelegation(target, plan, normalizePool(owner.mainAgentUuid, poolSource)),
+  );
   const actor = actorFromAuth(auth);
   let run: RunRow;
   try {
@@ -900,7 +950,10 @@ export async function startPlan(
   const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: owner.projectUuid, mainAgentUuid: owner.mainAgentUuid };
   const pool = normalizePool(owner.mainAgentUuid, plan.candidateAgentUuids);
   await assertPoolSelector(auth, target, pool);
-  const delegation = await resolveDelegation(target, plan, pool);
+  const delegation = await applyExecutorRecommendations(
+    target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, executionHost: owner.connection?.host ?? null }, plan,
+    await resolveDelegation(target, plan, pool),
+  );
   const actor = actorFromAuth(auth);
   const now = new Date();
   let run: RunRow;
@@ -1448,9 +1501,12 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
   if (owner && !ownerChanged && pre.status === "requested") {
     const requested = storedPool(pre);
     const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: pre.mainAgentUuid };
-    delegation = await resolveDelegation(
-      target, plan, plan.candidateAgentUuids ? normalizePool(pre.mainAgentUuid, plan.candidateAgentUuids) : requested,
-      { allowedPool: requested },
+    delegation = await applyExecutorRecommendations(
+      target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, executionHost: owner.connection?.host ?? null }, plan,
+      await resolveDelegation(
+        target, plan, plan.candidateAgentUuids ? normalizePool(pre.mainAgentUuid, plan.candidateAgentUuids) : requested,
+        { allowedPool: requested },
+      ),
     );
   }
   const actor = actorFromAuth(auth);

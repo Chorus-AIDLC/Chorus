@@ -16,6 +16,7 @@ import type { AgentAuthContext } from "@/types/auth";
 import { ApiError } from "@/lib/api-handler";
 import { isSwarmWorkerContext } from "@/lib/swarm-worker-guard";
 import * as swarm from "@/services/swarm-run.service";
+import { listSwarmExecutors } from "@/services/swarm-executor.service";
 import { registerPermissionedTool } from "./register-helpers";
 import { enforceToolClassification } from "./collection-contract";
 
@@ -68,6 +69,21 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
     }),
   }, async ({ targetType: type, targetUuid, plan, idempotencyKey }) =>
     call(() => swarm.proposePlan(auth, { targetType: type, targetUuid, plan, idempotencyKey })));
+
+  registerPermissionedTool(server, auth, "task:write", "chorus_swarm_list_executors", {
+    description:
+      "Read-only: the agents you may delegate swarm workers to on a target you own (your owner's agents), each with " +
+      "teamRoles, eligible, online, swarmCapable, writableCapable, load and inDefaultPool, plus teamState " +
+      "(none | active | paused) and a per-kind (research | development | review) recommendation (null with no Team). " +
+      "Use a unique recommendation as a worker's executorAgentUuid (and add it to candidateAgentUuids); otherwise leave " +
+      "the executor empty (= you). Workers left without an executor are also recommended server-side at propose time.",
+    inputSchema: z.object({
+      targetType,
+      targetUuid: z.string().describe("Target UUID"),
+      mode: z.enum(["readonly", "writable"]).optional().describe("Run mode for the capability checks (default readonly)"),
+    }),
+  }, async ({ targetType: type, targetUuid, mode }) =>
+    call(() => listSwarmExecutors(auth, { targetType: type, targetUuid, mode })));
 
   registerPermissionedTool(server, auth, "task:write", "chorus_swarm_update_plan", {
     description: "Edit a swarm plan still awaiting confirmation (bumps planVersion; widening it requires re-confirmation).",
