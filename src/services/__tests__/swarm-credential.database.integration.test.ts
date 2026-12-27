@@ -243,8 +243,20 @@ describe("swarm-credential.service on a real database", () => {
     expect(cred.swarmWorkerAudit(auth)).toEqual({
       actorType: "agent", actorUuid: agentUuid, sessionName: "Clay · worker 2", actorLabel: "Clay · worker 2",
       runUuid: run.uuid, workerUuid: run.workers[1].uuid, attempt: 1,
+      initiatorAgentUuid: agentUuid, executorAgentUuid: agentUuid,
     });
     expect(cred.swarmWorkerLabel(null, undefined)).toBe("agent · worker ?");
+    // add-swarm-cross-agent-delegation §7: a delegated worker names its delegator.
+    expect(cred.swarmWorkerLabel("Bolt", 3, "Clay")).toBe("Bolt · worker 3 (delegated by Clay)");
+    expect(cred.swarmWorkerAudit(auth, { initiatorAgentUuid: "main-agent", initiatorName: "Ada" })).toMatchObject({
+      actorUuid: agentUuid, sessionName: "Clay · worker 2 (delegated by Ada)", actorLabel: "Clay · worker 2 (delegated by Ada)",
+      initiatorAgentUuid: "main-agent", executorAgentUuid: agentUuid,
+    });
+    // The main agent's own worker is never "delegated" (no read either).
+    const noRead = { agent: { findFirst: vi.fn() } };
+    expect(await cred.resolveSwarmDelegator(noRead as never, { companyUuid: "c", mainAgentUuid: agentUuid }, agentUuid))
+      .toEqual({ initiatorAgentUuid: agentUuid, initiatorName: null });
+    expect(noRead.agent.findFirst).not.toHaveBeenCalled();
   });
 
   it("returns null for an unknown or malformed token", async () => {

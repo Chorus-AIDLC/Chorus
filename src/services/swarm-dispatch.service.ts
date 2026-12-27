@@ -59,6 +59,7 @@ import {
   type SwarmAttemptRef,
   type Tx,
 } from "@/services/swarm-run.service";
+import { buildSwarmDiagnostic, type DaemonExitWakeError, type SwarmExitDiagnostic } from "@/lib/swarm-diagnostic";
 import { composeSwarmWorkerPrompt } from "../../cli/swarm-prompt.mjs";
 
 const dispatchLogger = logger.child({ module: "swarm-dispatch.service" });
@@ -664,6 +665,12 @@ export interface EndAttemptOptions {
   data?: { exitConfirmedAt?: Date };
   /** Extra metadata for the end event (e.g. the daemon's reported cost / tokens). */
   payload?: Record<string, unknown>;
+  /**
+   * The redacted exit diagnostic (§7). Every end event carries one: a server-side end
+   * (lost / timed out / revoked) without a daemon report gets `{ exitCode: null,
+   * signal: null, reason, summary: null }`.
+   */
+  diagnostic?: SwarmExitDiagnostic | null;
 }
 
 export type EndAttemptOutcome = "retrying" | "failed" | "ended" | "noop";
@@ -693,7 +700,13 @@ export async function retryOrFailInTx(
     actor: options.actor,
     workerUuid: attempt.workerUuid,
     attempt: attempt.attempt,
-    payload: { ...options.payload, from: attempt.status, to: options.attemptStatus, reason: options.reason },
+    payload: {
+      ...options.payload,
+      from: attempt.status,
+      to: options.attemptStatus,
+      reason: options.reason,
+      diagnostic: options.diagnostic ?? buildSwarmDiagnostic({ reason: options.reason }),
+    },
   });
   const worker = await tx.swarmWorker.findFirstOrThrow({ where: { uuid: attempt.workerUuid, companyUuid: run.companyUuid } });
   const live = worker.status === "dispatched" || worker.status === "running";
@@ -886,6 +899,17 @@ export interface ExitInput {
   pidGone?: boolean;
   /** Daemon-observed metadata (reported cost / tokens), logged on the exit event. */
   detail?: { costUsd?: number | null; usageTokens?: number | null } | null;
+  /**
+   * The daemon's exit diagnostic of a failed process (exit code, signal, error message and
+   * the stderr tail, already redacted daemon-side). Redacted again by `buildSwarmDiagnostic`.
+   */
+  wakeError?: DaemonExitWakeError | null;
+}
+
+/** Paths inside these stay readable in a diagnostic: the attempt's worktree / working dir. */
+function diagnosticRoots(worker: Pick<WorkerRow, "worktreePath" | "executionCwd">, run: Pick<RunRow, "mode">): string[] {
+  const root = run.mode === "writable" ? worker.worktreePath : worker.worktreePath ?? worker.executionCwd;
+  return root ? [root] : [];
 }
 
 /** Only finite, non-negative numbers survive into the event payload. */
@@ -942,6 +966,7 @@ export async function reportAttemptExit(
       const ended = await retryOrFailInTx(tx, run, attempt, {
         attemptStatus: "failed",
         reason: exitReason,
+        diagnostic: buildSwarmDiagnostic({ reason: exitReason, wakeError: input.wakeError, allowedRoots: diagnosticRoots(worker, run) }),
         // A start refused because an earlier writer still holds the worktree lock.
         eventType: exitReason === "worktree_busy" ? "worktree_busy" : "attempt_exited",
         actor,
@@ -963,7 +988,14 @@ export async function reportAttemptExit(
       actor,
       workerUuid: attempt.workerUuid,
       attempt: attempt.attempt,
-      payload: { ...detail, exitReason, attemptStatus: attempt.status, exitConfirmed: confirmed },
+      payload: {
+        ...detail, exitReason, attemptStatus: attempt.status, exitConfirmed: confirmed,
+        // A process that outlived its (lost / timed out / revoked) attempt: its exit report
+        // is the only place the daemon's error ever surfaces.
+        ...(!delivered && input.wakeError
+          ? { diagnostic: buildSwarmDiagnostic({ reason: exitReason, wakeError: input.wakeError, allowedRoots: diagnosticRoots(worker, run) }) }
+          : {}),
+      },
     });
     return {
       run,

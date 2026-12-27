@@ -32,7 +32,9 @@ import { STALE_THRESHOLD_MS } from "@/services/daemon-connection.service";
 import * as notificationService from "@/services/notification.service";
 import { createTurnAndResolveTarget, resolveSwarmCapableConnection } from "@/services/notification-turn";
 import { createWakeContext } from "@/services/daemon-wake-context";
-import { revokeForRun, scrubAttemptTokens, swarmWorkerAudit, swarmWorkerLabel } from "@/services/swarm-credential.service";
+import {
+  resolveSwarmDelegator, revokeForRun, scrubAttemptTokens, swarmWorkerAudit, swarmWorkerLabel,
+} from "@/services/swarm-credential.service";
 import { createActivity } from "@/services/activity.service";
 import { isAgentOwnerEligible } from "@/lib/api-key";
 import type { SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
@@ -159,11 +161,16 @@ function actorFromAuth(auth: AuthContext): EventActor {
   };
 }
 
-function workerActor(auth: SwarmAttemptAuth): EventActor {
+/**
+ * The actor of a worker's own event: the executor (the credential's agent), labelled
+ * `<executor> · worker n`, plus ` (delegated by <main agent>)` for a delegated worker.
+ */
+async function workerActor(tx: Tx, auth: SwarmAttemptAuth, run: Pick<RunRow, "companyUuid" | "mainAgentUuid">): Promise<EventActor> {
+  const delegator = await resolveSwarmDelegator(tx, run, auth.actorUuid);
   return {
     actorType: "worker",
     actorUuid: auth.actorUuid,
-    actorLabel: swarmWorkerLabel(auth.agentName, auth.swarmWorker.workerIndex),
+    actorLabel: swarmWorkerLabel(auth.agentName, auth.swarmWorker.workerIndex, delegator.initiatorName),
   };
 }
 
@@ -1774,9 +1781,9 @@ export async function deliver(
   if (!parsed.success) throw new SwarmError("invalid_plan", parsed.error.issues.map((i) => i.message).join("; "));
   const input = parsed.data;
   const ctx = auth.swarmWorker;
-  const actor = workerActor(auth);
   const result = await runTx(async (tx) => {
     const run = await lockRun(tx, auth.companyUuid, ctx.runUuid);
+    const actor = await workerActor(tx, auth, run);
     const worker = await tx.swarmWorker.findFirst({ where: { uuid: ctx.workerUuid, runUuid: run.uuid, companyUuid: auth.companyUuid } });
     const attempt = worker
       ? await tx.swarmAttempt.findFirst({ where: { workerUuid: worker.uuid, attempt: ctx.attempt, companyUuid: auth.companyUuid } })
@@ -2353,14 +2360,18 @@ const SETTLED_TURN_STATUSES = ["ended", "interrupted"];
 export interface SwarmUsageBreakdown {
   total: SwarmUsageDTO;
   byWorker: Record<string, SwarmUsageDTO>;
+  /** One rollup per executing agent (keyed by agent uuid): delegated turns count too. */
+  byExecutor: Record<string, SwarmUsageDTO>;
 }
 
-/** The run total plus one rollup per worker (keyed by worker uuid), from the same three reads. */
+const emptyBreakdown = (): SwarmUsageBreakdown => ({ total: emptyUsage(), byWorker: {}, byExecutor: {} });
+
+/** The run total plus one rollup per worker and per executor, from the same three reads. */
 export async function computeUsageBreakdown(
   companyUuid: string,
   run: Pick<RunRow, "uuid" | "mainAgentUuid">,
 ): Promise<SwarmUsageBreakdown> {
-  return (await computeUsageForRuns(companyUuid, [run])).get(run.uuid) ?? { total: emptyUsage(), byWorker: {} };
+  return (await computeUsageForRuns(companyUuid, [run])).get(run.uuid) ?? emptyBreakdown();
 }
 
 const usageNumber = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
@@ -2368,32 +2379,36 @@ const usageNumber = (value: unknown): number | null => (typeof value === "number
 /**
  * `computeUsageBreakdown` for many runs at once in a CONSTANT number of queries (attempts,
  * sessions, turns), whatever the number of runs — the drawer lists every run of an Idea.
+ * Every attempt counts, whichever agent executed it: sessions link by the attempt's
+ * `daemonSessionUuid`, with the business key (attempt executor + `swarm:<worker>:<n>`)
+ * as the fallback — so a delegated worker's turns land in the run total (the advisory
+ * budget) and in `byExecutor[executor]`.
  */
 export async function computeUsageForRuns(
   companyUuid: string,
   runs: ReadonlyArray<Pick<RunRow, "uuid" | "mainAgentUuid">>,
 ): Promise<Map<string, SwarmUsageBreakdown>> {
-  const out = new Map<string, SwarmUsageBreakdown>(runs.map((run) => [run.uuid, { total: emptyUsage(), byWorker: {} }]));
+  const out = new Map<string, SwarmUsageBreakdown>(runs.map((run) => [run.uuid, emptyBreakdown()]));
   if (runs.length === 0) return out;
   const attempts = await prisma.swarmAttempt.findMany({
     where: { runUuid: { in: runs.map((run) => run.uuid) }, companyUuid },
-    select: { runUuid: true, sessionId: true, daemonSessionUuid: true, workerUuid: true },
+    select: { runUuid: true, sessionId: true, daemonSessionUuid: true, workerUuid: true, executorAgentUuid: true },
   });
   if (attempts.length === 0) return out;
-  type Owner = { runUuid: string; workerUuid: string };
-  const mainAgentOf = new Map(runs.map((run) => [run.uuid, run.mainAgentUuid]));
+  type Owner = { runUuid: string; workerUuid: string; executorAgentUuid: string };
+  const ownerOf = (a: (typeof attempts)[number]): Owner => ({ runUuid: a.runUuid, workerUuid: a.workerUuid, executorAgentUuid: a.executorAgentUuid });
   // Session ids embed the worker uuid (`swarm:<worker>:<attempt>`), so they are unique per run.
-  const ownerOfSessionId = new Map<string, Owner>(attempts.map((a) => [a.sessionId, { runUuid: a.runUuid, workerUuid: a.workerUuid }]));
+  const ownerOfSessionId = new Map<string, Owner>(attempts.map((a) => [a.sessionId, ownerOf(a)]));
   const ownerOfLinkedSession = new Map<string, Owner>(
-    attempts.flatMap((a) => (a.daemonSessionUuid ? [[a.daemonSessionUuid, { runUuid: a.runUuid, workerUuid: a.workerUuid }] as const] : [])),
+    attempts.flatMap((a) => (a.daemonSessionUuid ? [[a.daemonSessionUuid, ownerOf(a)] as const] : [])),
   );
-  // The attempt's own session link first, the (main agent, anchor) business key as fallback.
+  // The attempt's own session link first, the (executor, anchor) business key as fallback.
   const sessions = await prisma.daemonSession.findMany({
     where: {
       companyUuid,
       OR: [
         ...(ownerOfLinkedSession.size > 0 ? [{ uuid: { in: [...ownerOfLinkedSession.keys()] } }] : []),
-        { agentUuid: { in: [...new Set(mainAgentOf.values())] }, sessionId: { in: [...ownerOfSessionId.keys()] } },
+        { agentUuid: { in: [...new Set(attempts.map((a) => a.executorAgentUuid))] }, sessionId: { in: [...ownerOfSessionId.keys()] } },
       ],
     },
     select: { uuid: true, sessionId: true, agentUuid: true },
@@ -2402,7 +2417,7 @@ export async function computeUsageForRuns(
   for (const session of sessions) {
     const linked = ownerOfLinkedSession.get(session.uuid);
     const byAnchor = ownerOfSessionId.get(session.sessionId);
-    const owner = linked ?? (byAnchor && mainAgentOf.get(byAnchor.runUuid) === session.agentUuid ? byAnchor : undefined);
+    const owner = linked ?? (byAnchor && byAnchor.executorAgentUuid === session.agentUuid ? byAnchor : undefined);
     if (owner) ownerOfSession.set(session.uuid, owner);
   }
   if (ownerOfSession.size === 0) return out;
@@ -2416,7 +2431,11 @@ export async function computeUsageForRuns(
     seen.add(turn.uuid);
     const owner = ownerOfSession.get(turn.sessionUuid)!;
     const breakdown = out.get(owner.runUuid)!;
-    const targets = [breakdown.total, (breakdown.byWorker[owner.workerUuid] ??= emptyUsage())];
+    const targets = [
+      breakdown.total,
+      (breakdown.byWorker[owner.workerUuid] ??= emptyUsage()),
+      (breakdown.byExecutor[owner.executorAgentUuid] ??= emptyUsage()),
+    ];
     const reported = (turn.usage ?? null) as Record<string, unknown> | null;
     const settled = SETTLED_TURN_STATUSES.includes(turn.status);
     const values = settled && reported
@@ -2615,6 +2634,7 @@ async function getRunDetail(companyUuid: string, runUuid: string): Promise<Swarm
     deliveries: deliveries.map(toDeliveryDTO),
     usage: usage.total,
     workerUsage: usage.byWorker,
+    executorUsage: usage.byExecutor,
   };
 }
 
@@ -2803,9 +2823,9 @@ export async function progressNote(
   const clientKey = typeof input.dedupeKey === "string" && input.dedupeKey.trim()
     ? input.dedupeKey.trim().slice(0, 200)
     : crypto.randomUUID();
-  const actor = workerActor(auth);
   const result = await runTx(async (tx) => {
     const run = await lockRun(tx, auth.companyUuid, auth.swarmWorker.runUuid);
+    const actor = await workerActor(tx, auth, run);
     const { worker, attempt } = await loadWorkerAttempt(tx, auth);
     if (run.status !== "running" || worker.currentAttempt !== attempt.attempt || isTerminalWorker(worker.status)) {
       throw new SwarmError("invalid_transition", "This attempt is no longer live");
@@ -2826,8 +2846,9 @@ export async function progressNote(
 
 /**
  * `deliver` for a request authenticated with the worker credential, plus the audit
- * Activity on the run target. Its `sessionName` is the credential-bound
- * `<agent> · worker <n>` label (`swarmWorkerAudit`), never client input.
+ * Activity on the run target, attributed to the executor. Its `sessionName` is the
+ * credential-bound `<executor> · worker <n> (delegated by <main agent>)` label
+ * (`swarmWorkerAudit`), never client input; its value carries both agent uuids.
  */
 export async function deliverAsWorker(
   auth: SwarmWorkerAuthContext,
@@ -2837,7 +2858,7 @@ export async function deliverAsWorker(
   if (result.accepted && !result.duplicate) {
     try {
       const run = await loadRun(auth.companyUuid, auth.swarmWorker.runUuid);
-      const audit = swarmWorkerAudit(auth);
+      const audit = swarmWorkerAudit(auth, await resolveSwarmDelegator(prisma, run, auth.actorUuid));
       await createActivity({
         companyUuid: auth.companyUuid,
         projectUuid: run.projectUuid,
@@ -2846,7 +2867,11 @@ export async function deliverAsWorker(
         actorType: audit.actorType,
         actorUuid: audit.actorUuid,
         action: "swarm_worker_delivered",
-        value: { runUuid: run.uuid, workerUuid: audit.workerUuid, attempt: audit.attempt, outcome: result.delivery.outcome, deliveryUuid: result.delivery.uuid },
+        value: {
+          runUuid: run.uuid, workerUuid: audit.workerUuid, attempt: audit.attempt, outcome: result.delivery.outcome,
+          deliveryUuid: result.delivery.uuid,
+          initiatorAgentUuid: audit.initiatorAgentUuid, executorAgentUuid: audit.executorAgentUuid,
+        },
         sessionName: audit.sessionName,
       });
     } catch (error) {

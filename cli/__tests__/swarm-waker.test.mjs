@@ -104,14 +104,33 @@ describe("Waker swarm branch — lifecycle", () => {
     expect(h.advanceTurn.mock.calls[1][0].entityType ?? null).toBeNull();
     // order: ack strictly after the spawn, exit last
     expect(h.calls[0][0]).toBe("ack");
-    expect(h.calls.at(-1)[0]).toBe("exit");
+  });
+
+  it("a crashed process reports its redacted exit diagnostic (exit code, signal, message, stderr tail)", async () => {
+    const spawner = { wakes: [], children: [] };
+    spawner.wake = vi.fn(async (params) => {
+      params.onChild({ pid: 2000, kill: () => {} });
+      return {
+        sessionId: params.sessionId, backendSessionId: "b", exitCode: 1, isNew: true,
+        wakeError: {
+          kind: "execution", source: "claude", exitCode: 1, signal: null, message: "boom with chw_TOPSECRET123456",
+          details: "TOKEN_X=abc\nat /home/u/.ssh/id (fail)\nat /repo/src/a.ts:1:1",
+        },
+      };
+    });
+    const h = harness({ spawner });
+    await h.waker.wakeBatch([h.notification], h.key, {});
+    const [, body] = h.rest.exit.mock.calls[0];
+    expect(body).toMatchObject({ exitReason: "crashed", pidGone: true, wakeError: { exitCode: 1, signal: null } });
+    expect(body.wakeError.message).toBe("boom with [redacted]");
+    expect(body.wakeError.details).toBe("TOKEN_X=[redacted]\nat [path] (fail)\nat /repo/src/a.ts:1:1");
   });
 
   it("ack says the attempt is no longer current → kill, exit superseded", async () => {
     const h = harness({ rest: { ack: vi.fn(async () => ({ ok: true, data: { current: false } })) } });
     await h.waker.wakeBatch([h.notification], h.key, {});
     expect(h.killer).toHaveBeenCalledOnce();
-    expect(h.rest.exit).toHaveBeenCalledExactlyOnceWith("att-1", { exitReason: "superseded", pidGone: true });
+    expect(h.rest.exit).toHaveBeenCalledExactlyOnceWith("att-1", { exitReason: "superseded", pidGone: true, wakeError: { exitCode: 130, signal: null } });
     expect(h.advanceTurn.mock.calls.at(-1)[0]).toMatchObject({ status: "interrupted", interruptedReason: "crash" });
   });
 
@@ -119,13 +138,13 @@ describe("Waker swarm branch — lifecycle", () => {
     const h = harness({ rest: { heartbeat: vi.fn(async () => ({ ok: false, status: 401 })) } });
     await h.waker.wakeBatch([h.notification], h.key, {});
     expect(h.killer).toHaveBeenCalledOnce();
-    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "token_revoked", pidGone: true });
+    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "token_revoked", pidGone: true, wakeError: { exitCode: 130, signal: null } });
   });
 
   it("heartbeat accepted:false (attempt ended server-side) → kill, exit superseded", async () => {
     const h = harness({ rest: { heartbeat: vi.fn(async () => ({ ok: true, data: { accepted: false } })) } });
     await h.waker.wakeBatch([h.notification], h.key, {});
-    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "superseded", pidGone: true });
+    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "superseded", pidGone: true, wakeError: { exitCode: 130, signal: null } });
   });
 
   it("token probe over budget (message_delta fixture) → kill process tree, budget_exceeded with usage", async () => {
@@ -136,7 +155,7 @@ describe("Waker swarm branch — lifecycle", () => {
     await h.waker.wakeBatch([h.notification], h.key, {});
     expect(h.spawner.wakes[0].swarm.extraArgs).toEqual(["--include-partial-messages"]);
     expect(h.killer).toHaveBeenCalledOnce();
-    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "budget_exceeded", pidGone: true, detail: { usageTokens: 14422 } });
+    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "budget_exceeded", pidGone: true, detail: { usageTokens: 14422 }, wakeError: { exitCode: 130, signal: null } });
     expect(h.rest.ack.mock.calls[0][1].budgetEnforcement).toBe("probe");
     // stream_event frames never reach the transcript hook
     expect(h.hooks.onTranscriptMessage).not.toHaveBeenCalled();
@@ -151,7 +170,7 @@ describe("Waker swarm branch — lifecycle", () => {
     expect(h.killer).not.toHaveBeenCalled();
     expect(h.spawner.wakes[0].swarm.extraArgs).toEqual(["--max-budget-usd", "0.004"]);
     expect(h.rest.ack.mock.calls[0][1].budgetEnforcement).toBe("harness_native");
-    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "budget_exceeded", pidGone: true, detail: { costUsd: 0.0058 } });
+    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "budget_exceeded", pidGone: true, detail: { costUsd: 0.0058 }, wakeError: { exitCode: 1, signal: null } });
     expect(h.hooks.onTranscriptMessage).toHaveBeenCalledTimes(2);
   });
 
@@ -159,7 +178,7 @@ describe("Waker swarm branch — lifecycle", () => {
     const h = harness({ payload: { timeoutSec: 1 }, swarm: { heartbeatIntervalMs: 60_000 } });
     await h.waker.wakeBatch([h.notification], h.key, {});
     expect(h.killer).toHaveBeenCalledOnce();
-    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "deadline_exceeded", pidGone: true });
+    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "deadline_exceeded", pidGone: true, wakeError: { exitCode: 130, signal: null } });
   }, 5000);
 
   it("a refused turn admission never spawns and reports the attempt final", async () => {
@@ -199,7 +218,7 @@ describe("interrupt control reaches swarm executions", () => {
     control(h)(interrupt);
     await done;
     expect(h.killer).toHaveBeenCalledOnce();
-    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "interrupted", pidGone: true });
+    expect(h.rest.exit).toHaveBeenCalledWith("att-1", { exitReason: "interrupted", pidGone: true, wakeError: { exitCode: 130, signal: null } });
     expect(h.advanceTurn.mock.calls.at(-1)[0]).toMatchObject({ status: "interrupted", interruptedReason: "user" });
   });
 

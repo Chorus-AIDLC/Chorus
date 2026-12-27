@@ -31,7 +31,7 @@ import { createWakeError } from "./wake-error.mjs";
 import { executionKey, parseScopedAnchor } from "./session-anchor.mjs";
 import {
   SWARM_HEARTBEAT_INTERVAL_MS, SwarmPrepareError, classifyAttemptReport, classifySwarmExit,
-  createBudgetProbe, prepareSwarmAttempt, readProcessIdentity, reportSwarmExit,
+  createBudgetProbe, prepareSwarmAttempt, readProcessIdentity, reportSwarmExit, swarmExitWakeError,
 } from "./swarm-worker.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
@@ -1082,9 +1082,9 @@ export class Waker {
         this.logger.warn(`[Chorus] ${label}: kill failed: ${err}`);
       }
     };
-    const finish = async (exitReason, detail = null) => {
+    const finish = async (exitReason, detail = null, wakeError = null) => {
       const settled = await reportSwarmExit(deps.rest, attemptUuid,
-        { exitReason, pidGone: true, ...(detail ? { detail } : {}) }, {
+        { exitReason, pidGone: true, ...(detail ? { detail } : {}), ...(wakeError ? { wakeError } : {}) }, {
           logger: this.logger, sleep,
           // Writable: the server names the delivered commit; check THAT SHA in the worktree
           // (still under our lock) and report it — the worker's own flag is never enough.
@@ -1273,12 +1273,18 @@ export class Waker {
         ...(probe.costUsd !== null ? { costUsd: probe.costUsd } : {}),
         ...(probe.tokens > 0 ? { usageTokens: probe.tokens } : {}),
       };
-      await finish(exitReason, Object.keys(detail).length ? detail : null);
+      // A non-clean exit carries its redacted diagnostic (exit code, signal, error and the
+      // stderr tail) — the only failure detail the run's initiator can read.
+      const exitWakeError = clean ? null : swarmExitWakeError({
+        wakeError: result?.wakeError ?? null, exitCode: result?.exitCode ?? null, cwd: prepared?.cwd ?? null,
+      });
+      await finish(exitReason, Object.keys(detail).length ? detail : null, exitWakeError);
       this.logger.info(`[Chorus] ${clean ? "✓" : "!"} ${label} done (${exitReason}, exit=${result?.exitCode ?? "?"}, ${Date.now() - startMs}ms)`);
     } catch (err) {
       timers();
       this.logger.warn(`[Chorus] ${label} failed: ${err}`);
-      await finish(killReason ?? "crashed");
+      await finish(killReason ?? "crashed", null,
+        swarmExitWakeError({ wakeError: { message: String(err?.message ?? err) }, cwd: prepared?.cwd ?? null }));
     } finally {
       timers();
       try { prepared?.cleanup(); } catch { /* best-effort */ }

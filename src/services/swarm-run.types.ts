@@ -545,4 +545,6 @@ export interface SwarmRunDetailDTO extends SwarmRunDTO {
   usage: SwarmUsageDTO;
   /** Known usage per worker uuid (workers with no finished turn are absent). */
   workerUsage: Record<string, SwarmUsageDTO>;
+  /** Known usage per executing agent uuid (delegated workers included; the run total sums them). */
+  executorUsage: Record<string, SwarmUsageDTO>;
 }

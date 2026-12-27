@@ -1484,6 +1484,116 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       const run = await startRun(delegated());
       expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", executionHost: "far", executionCwd: "/elsewhere" });
     });
+
+    // ===== §7: audit attribution, per-executor usage, exit diagnostics =====
+
+    const ackB = (attemptUuid: string) => dsp.ackAttempt(asB(), attemptUuid, {
+      connectionUuid: bConnection, readonlyEnforcement: "harness_sandbox", budgetEnforcement: "advisory", credentialIsolation: "full",
+    });
+    /** B's agent key (its daemon's REST credential). */
+    const bKey = async () => {
+      const { generateApiKey } = await import("@/lib/api-key");
+      const generated = generateApiKey();
+      await db.apiKey.create({ data: { companyUuid, agentUuid: bUuid, keyHash: generated.hash, keyPrefix: generated.prefix } });
+      return generated.key;
+    };
+
+    it("a delegated worker's events and Activity are attributed to the executor, label the delegator and carry both agents", async () => {
+      const run = await startRun(delegated());
+      const a2 = await attemptOf(run.uuid, 2);
+      const raw = (await tokenOf(a2))!;
+      await ackB(a2.uuid);
+      await routes.wProgress.POST(req("/api/swarm-worker/progress", { method: "POST", bearer: raw, body: { text: "halfway" } }), params(""));
+      const delivered = await json(await routes.wDeliver.POST(req("/api/swarm-worker/deliver", {
+        method: "POST", bearer: raw, body: { outcome: "succeeded", summary: "B found it", dedupeKey: "final" },
+      }), params("")));
+      expect(delivered.body.data).toMatchObject({ accepted: true });
+      const label = "Bea · worker 2 (delegated by Clay)";
+      const evs = await events(run.uuid);
+      expect(evs.find((e) => e.type === "progress")).toMatchObject({ actorType: "worker", actorUuid: bUuid, actorLabel: label });
+      expect(evs.find((e) => e.type === "delivery_accepted")).toMatchObject({ actorUuid: bUuid, actorLabel: label });
+      const activity = await db.activity.findFirstOrThrow({ where: { companyUuid, action: "swarm_worker_delivered" } });
+      expect(activity).toMatchObject({ actorType: "agent", actorUuid: bUuid, sessionName: label });
+      expect(activity.value).toMatchObject({ initiatorAgentUuid: agentUuid, executorAgentUuid: bUuid, workerUuid: a2.workerUuid });
+      // The main agent's own worker keeps the plain label.
+      const a1 = await attemptOf(run.uuid, 1);
+      const rawA = (await tokenOf(a1))!;
+      await ack(a1.uuid);
+      await routes.wProgress.POST(req("/api/swarm-worker/progress", { method: "POST", bearer: rawA, body: { text: "mine" } }), params(""));
+      expect((await events(run.uuid)).find((e) => e.type === "progress" && e.workerUuid === a1.workerUuid))
+        .toMatchObject({ actorUuid: agentUuid, actorLabel: "Clay · worker 1" });
+    });
+
+    it("usage counts the delegated executor's turns (also via the executor fallback key), per executor; over budget stops dispatch", async () => {
+      const run = await startRun(delegated({ ...PLAN, budgetTokens: 8_000 }));
+      const a1 = await attemptOf(run.uuid, 1);
+      const a2 = await attemptOf(run.uuid, 2);
+      await ack(a1.uuid);
+      await ackB(a2.uuid);
+      await db.daemonSessionTurn.updateMany({ where: { sessionUuid: a1.daemonSessionUuid! }, data: { status: "ended", usage: { inputTokens: 100, outputTokens: 20 } } });
+      await db.daemonSessionTurn.updateMany({ where: { sessionUuid: a2.daemonSessionUuid! }, data: { status: "ended", usage: { inputTokens: 9_000, outputTokens: 1_000 } } });
+      // The fallback: B's attempt lost its session link; the (executor, swarm:<worker>:<n>) key still finds it.
+      await db.swarmAttempt.update({ where: { uuid: a2.uuid }, data: { daemonSessionUuid: null } });
+      const fresh = await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } });
+      const usage = await svc.computeUsageBreakdown(companyUuid, fresh);
+      expect(usage.total).toMatchObject({ budgetCountedTokens: 10_120, reportedTurns: 2 });
+      expect(usage.byExecutor[bUuid]).toMatchObject({ budgetCountedTokens: 10_000, reportedTurns: 1 });
+      expect(usage.byExecutor[agentUuid]).toMatchObject({ budgetCountedTokens: 120, reportedTurns: 1 });
+      expect(usage.byWorker[a2.workerUuid]).toMatchObject({ budgetCountedTokens: 10_000 });
+      expect((await svc.getRun(user, run.uuid)).executorUsage[bUuid]).toMatchObject({ budgetCountedTokens: 10_000 });
+      // A's worker crashes and would retry: the run is over budget (B's turns count), so no new attempt starts.
+      expect((await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "crashed", pidGone: true })).outcome).toBe("retrying");
+      await dsp.sweepSwarm();
+      expect((await events(run.uuid)).find((e) => e.type === "budget_warning"))
+        .toMatchObject({ payload: { budgetCountedTokens: 10_120, budgetTokens: 8_000 } });
+      expect(await workerOf(run.uuid, 1)).toMatchObject({ status: "failed", failureReason: "budget_exhausted", currentAttempt: 1 });
+      expect(await db.swarmAttempt.count({ where: { workerUuid: a1.workerUuid } })).toBe(1);
+      // B's running attempt continues (the budget is advisory).
+      expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "running" });
+    });
+
+    it("a failed delegated exit carries the redacted diagnostic, readable by the initiator through the run event log", async () => {
+      const run = await startRun(delegated());
+      const a2 = await attemptOf(run.uuid, 2);
+      await ackB(a2.uuid);
+      const stderr = "Error: auth failed for chw_SECRETSECRETSECRET1234 with CHORUS_API_KEY=cho_abc123secret\n" +
+        "  at load (/home/bea/.config/chorus/creds.json:3:1)\n  at run (/b/src/index.ts:10:5)";
+      const exit = await json(await routes.exit.POST(req(`/api/daemon/swarm-attempts/${a2.uuid}/exit`, {
+        method: "POST", bearer: await bKey(),
+        body: { connectionUuid: bConnection, exitReason: "crashed", pidGone: true, wakeError: { exitCode: 1, signal: null, message: "auth failed", details: stderr } },
+      }), params(a2.uuid)));
+      expect(exit.status).toBe(200);
+      const ended = (await events(run.uuid)).find((e) => e.type === "attempt_exited" && e.workerUuid === a2.workerUuid)!;
+      const diagnostic = (ended.payload as { diagnostic: Record<string, unknown> }).diagnostic;
+      expect(diagnostic).toMatchObject({ exitCode: 1, signal: null, reason: "crashed" });
+      const summary = diagnostic.summary as string;
+      expect(summary).toContain("auth failed");
+      expect(summary).toContain("/b/src/index.ts:10:5"); // inside the attempt's working directory
+      expect(summary).not.toMatch(/chw_|cho_|SECRET|abc123|\/home\/bea/);
+      expect(summary).toContain("CHORUS_API_KEY=[redacted]");
+      // The initiator (A, a project member) reads it through the event log.
+      const page = await svc.listEvents(agent(), run.uuid, 0);
+      expect(JSON.stringify(page)).toContain("auth failed");
+      expect(JSON.stringify(page)).not.toContain("SECRETSECRET");
+    });
+
+    it("server-side ends (lost / timed out) carry a reason-only diagnostic", async () => {
+      const run = await startRun(delegated());
+      const a2 = await attemptOf(run.uuid, 2);
+      await ackB(a2.uuid);
+      await db.swarmAttempt.update({ where: { uuid: a2.uuid }, data: { deadlineAt: new Date(Date.now() - MIN) } });
+      await dsp.sweepSwarm();
+      expect((await events(run.uuid)).find((e) => e.type === "attempt_timed_out" && e.workerUuid === a2.workerUuid)).toMatchObject({
+        payload: { reason: "deadline_exceeded", diagnostic: { exitCode: null, signal: null, reason: "deadline_exceeded", summary: null } },
+      });
+      // The process exits later with an error: the late_exit event carries the daemon's diagnostic.
+      await dsp.reportAttemptExit(asB(), a2.uuid, {
+        connectionUuid: bConnection, exitReason: "deadline_exceeded", pidGone: true, wakeError: { exitCode: null, signal: "SIGTERM", message: "killed" },
+      });
+      expect((await events(run.uuid)).find((e) => e.type === "late_exit" && e.workerUuid === a2.workerUuid)).toMatchObject({
+        payload: { diagnostic: { exitCode: null, signal: "SIGTERM", reason: "deadline_exceeded", summary: "killed" } },
+      });
+    });
   });
 
   it("parseSelfReport persists the declared capabilities on (re)registration", async () => {
