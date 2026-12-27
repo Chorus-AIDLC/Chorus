@@ -2737,7 +2737,10 @@
       "attempt_lost": "試行消失",
       "attempt_timed_out": "試行タイムアウト",
       "request_created": "目標をリクエスト",
-      "launched": "エージェントが起動"
+      "launched": "エージェントが起動",
+      "executor_revoked": "実行エージェント取り消し",
+      "swarm_delegation_dispatched": "委任済み",
+      "revoked_merge_authorized": "取り消しブランチのマージ許可"
     },
     "eligibility": {
       "checking": "Swarm が利用できるか確認しています…",
@@ -2764,7 +2767,11 @@
       "not_main_agent": "この操作はメインエージェントのみ実行できます",
       "no_capable_daemon": "メインエージェントに Swarm 対応のオンラインデーモンがありません",
       "no_root_idea": "対象が Idea に紐づいていません",
-      "unauthorized": "セッションの有効期限が切れました。再度サインインしてください"
+      "unauthorized": "セッションの有効期限が切れました。再度サインインしてください",
+      "executor_not_same_owner": "ワーカーはメインエージェントと同じ所有者のエージェントでのみ実行できます。",
+      "executor_not_in_pool": "そのエージェントはこの実行のエージェントプールにありません。",
+      "executor_ineligible": "そのエージェントはここでは実行できません（プロジェクト権限がないか、所有者が無効です）。",
+      "revoked_merge_unconfirmed": "このワーカーの実行エージェントは取り消されました。保持されたブランチは所有者が許可した後にのみマージできます。"
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3009,7 +3016,9 @@
       "completed": "全ワーカーが完了し、エージェントが結果を確認しています",
       "finalized": "エージェントが最終結果を書きました",
       "cancelled": "Swarm はキャンセルされました",
-      "withReason": "{text}: {reason}"
+      "withReason": "{text}: {reason}",
+      "executor_revoked": "{worker} の実行エージェントが権限を失いました",
+      "revoked_merge_authorized": "所有者が {worker} の保持ブランチのマージを許可しました"
     },
     "cancel": {
       "run": "実行をキャンセル",
@@ -3070,7 +3079,11 @@
         "aggregation_timeout": "メインエージェントが 24 時間以内に完了処理をしませんでした",
         "worktree_dirty": "ワークツリーに未コミットの変更があります",
         "start_head_diverged": "ワークツリーの HEAD がベースコミットから派生していません",
-        "writable_requires_yolo": "デーモンが chorus モード（読み取り専用）で動作しています。書き込み可能な実行には yolo モードのデーモンが必要です"
+        "writable_requires_yolo": "デーモンが chorus モード（読み取り専用）で動作しています。書き込み可能な実行には yolo モードのデーモンが必要です",
+        "executor_revoked": "実行エージェントの権限が取り消されました",
+        "executor_repo_mismatch": "実行エージェントがメインエージェントのリポジトリ上にありません",
+        "no_capable_daemon": "利用可能なエージェントのコンピューターがありません",
+        "project_access_lost": "プロジェクト権限を失いました"
       },
       "worktree": {
         "active": "使用中",
@@ -3102,6 +3115,85 @@
     "sessionLink": {
       "partOf": "所属する Swarm: {goal}"
     },
-    "theAgentSubject": "エージェント"
+    "theAgentSubject": "エージェント",
+    "executor": {
+      "label": "実行エージェント",
+      "unknown": "不明なエージェント",
+      "kind": {
+        "research": "調査",
+        "development": "開発",
+        "review": "レビュー"
+      },
+      "source": {
+        "plan": "指定",
+        "recommended": "推奨",
+        "default": "デフォルト"
+      },
+      "enforcement": "読み取り専用: {readonly} · 予算: {budget}",
+      "enforcementPending": "開始後に制約レベルを表示",
+      "reconfirm": "このバージョンで実行エージェントが変更されました。実行前にもう一度確認してください。",
+      "enforcementWritable": "書き込み可 · 予算: {budget}"
+    },
+    "agents": {
+      "title": "エージェント",
+      "hint": "ワーカーは選択したエージェントで実行できます。担当者は常に含まれます。",
+      "selected": "{count} 件のエージェントを選択",
+      "loading": "エージェントを読み込み中…",
+      "teamPaused": "このアイデアの Team は一時停止中のため、すべてのワーカーを担当者が実行します。",
+      "group": {
+        "assignee": "担当者",
+        "worker": "Team · ワーカー",
+        "development": "Team · 開発",
+        "review": "Team · レビュー",
+        "product": "Team · プロダクト",
+        "other": "その他のエージェント"
+      },
+      "online": "オンライン",
+      "offline": "オフライン",
+      "fixed": "常に含む",
+      "capable": "swarm 対応",
+      "notCapable": "swarm 非対応",
+      "load": "{count, plural, =0 {待機中} other {# 件実行中}}",
+      "reason": {
+        "ineligible": "ここでは実行できません: プロジェクト権限がないか、所有者が無効です",
+        "offline": "オフライン: このエージェントのデーモンを起動すると選択できます",
+        "not_capable": "このモードの swarm ワーカーをデーモンが実行できません"
+      }
+    },
+    "diagnostic": {
+      "title": "終了診断",
+      "exitCode": "終了コード {code}",
+      "signal": "シグナル {signal}"
+    },
+    "revoked": {
+      "title": "実行エージェントの権限取り消し後に保持されたブランチ",
+      "description": "実行エージェントは {branch} にコミットした後、権限を失いました。ブランチとワークツリーは保持され、所有者が確認した後にのみマージされます。",
+      "merge": "保持されたブランチをマージ",
+      "confirmTitle": "このブランチのマージを許可しますか？",
+      "confirmDescription": "メインエージェントは実行の完了時に {worker} の {branch} をマージできるようになります。このコミットは後で権限を取り消された実行エージェントによるものなので、先に確認してください。",
+      "keep": "マージしない",
+      "confirmed": "マージを許可しました。メインエージェントがブランチをマージできます。",
+      "confirmedBadge": "マージ許可済み",
+      "ownerOnly": "このマージを許可できるのはメインエージェントの所有者だけです。",
+      "closed": "この実行ではもうブランチをマージできません。"
+    }
+  },
+  "ideaTeamSection": {
+    "title": "Team",
+    "state": {
+      "active": "稼働中",
+      "paused": "一時停止"
+    },
+    "pausedBecause": "一時停止: {reason}",
+    "reason": {
+      "orchestrator_ineligible": "オーケストレーターがこのプロジェクトのアイデアを編集できなくなりました",
+      "unknown": "不明な理由"
+    },
+    "orchestrator": "オーケストレーター",
+    "productDelegate": "プロダクト委任先",
+    "noProductDelegate": "未委任",
+    "none": "なし",
+    "onlinePerRole": "ロール別オンラインエージェント",
+    "onlineCount": "{online}/{total} オンライン"
   }
 }

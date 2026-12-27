@@ -11,8 +11,12 @@ import type {
   SwarmRunDetailDTO,
   SwarmRunEventDTO,
   SwarmRunListItemDTO,
+  SwarmMode,
   SwarmTargetType,
 } from "@/services/swarm-run.types";
+import type { SwarmExecutorListDTO } from "@/services/swarm-executor.service";
+import type { RevokedMergeAccessDTO, RevokedMergeConfirmationDTO } from "@/services/swarm-revoked-merge.service";
+import type { IdeaTeamContextDto } from "@/types/idea-team";
 
 export type SwarmIneligibleReason =
   | "not_found" | "forbidden" | "no_agent_owner" | "no_root_idea" | "not_main_agent" | "target_not_actionable";
@@ -114,10 +118,34 @@ export function startSwarmRun(input: {
 export function requestSwarmRun(input: {
   targetType: SwarmTargetType;
   targetUuid: string;
-  request: { goal: string; budgetTier: string };
+  request: { goal: string; budgetTier: string; candidateAgentUuids?: string[] };
   idempotencyKey: string;
 }) {
   return call<SwarmRunDetailDTO>("/api/swarm-runs", json(input));
+}
+
+/**
+ * The main agent's same-owner agents for the request form's Agents multi-select
+ * (add-swarm-cross-agent-delegation §9). Owner only: anyone else gets `forbidden`.
+ */
+export function fetchSwarmExecutors(targetType: SwarmTargetType, targetUuid: string, mode: SwarmMode) {
+  const qs = new URLSearchParams({ targetType, targetUuid, mode });
+  return call<SwarmExecutorListDTO>(`/api/swarm-runs/executors?${qs.toString()}`);
+}
+
+/** Whether the viewer may confirm a revoked branch merge, and which are confirmed. */
+export function fetchRevokedMergeAccess(runUuid: string) {
+  return call<RevokedMergeAccessDTO>(`/api/swarm-runs/${encodeURIComponent(runUuid)}/revoked-merge`);
+}
+
+/** The owner authorises the main agent to merge a revoked executor's retained branch. */
+export function confirmRevokedMerge(runUuid: string, workerUuid: string) {
+  return call<RevokedMergeConfirmationDTO>(`/api/swarm-runs/${encodeURIComponent(runUuid)}/revoked-merge`, json({ workerUuid }));
+}
+
+/** An Idea's Team state; `routing` (the private roster) only for the Team owner. */
+export function fetchIdeaTeamContext(ideaUuid: string) {
+  return call<IdeaTeamContextDto>(`/api/ideas/${encodeURIComponent(ideaUuid)}/team-context`);
 }
 
 export function confirmSwarmRun(runUuid: string, planVersion: number, idempotencyKey: string) {

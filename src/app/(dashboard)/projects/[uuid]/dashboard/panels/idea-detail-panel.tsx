@@ -29,6 +29,7 @@ import { ProposalView, type ProposalData } from "./proposal-view";
 import { OverviewTimeline } from "./overview-timeline";
 import { ReportsList } from "./reports-list";
 import { SwarmRunsSection } from "@/components/swarm/swarm-runs-section";
+import { IdeaTeamSection } from "@/components/agent-team/idea-team-section";
 import { TaskListView } from "./task-list-view";
 import { ActivityCommentsView } from "./activity-comments-view";
 import { TaskDetailPanel } from "@/app/(dashboard)/projects/[uuid]/tasks/task-detail-panel";
@@ -999,6 +1000,8 @@ function IdeaDetailPanelContent({
                         proposals={proposals}
                         onDocClick={openDoc}
                       />
+
+                      <IdeaTeamSection ideaUuid={idea.uuid} />
 
                       <SwarmRunsSection ideaUuid={idea.uuid} />
 
