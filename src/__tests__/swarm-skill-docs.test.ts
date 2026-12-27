@@ -80,6 +80,15 @@ const delegationRules = [
   /produce \*\*evidence\*\*, never a VERDICT/,
   /`review_orchestrator_subagent_fallback`/,
   /YOLO does not auto-confirm an agent-proposed plan/,
+  // §6 / §7: widened reads, revocation, retained-branch merge guard, per-executor usage, diagnostics.
+  /executor's full read access/,
+  /`project_access_lost`/,
+  /`executor_revoked`/,
+  /Removal from a Chorus Team is \*\*not\*\* a revocation source/,
+  /`confirmRevokedMerge: true`/,
+  /only after a human comment explicitly authorises/,
+  /`executorUsage`/,
+  /`diagnostic: \{ exitCode, signal, reason, summary \}`/,
 ];
 
 const overviewTerms = [
