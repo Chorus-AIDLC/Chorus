@@ -34,6 +34,8 @@ export const SWARM_ERROR_STATUS = {
   executor_not_in_pool: 422,
   // an executor that is not eligible (owner inactive, or no project access).
   executor_ineligible: 422,
+  // §6: finalize lists a `revokedBranch` worker as merged without `confirmRevokedMerge`.
+  revoked_merge_unconfirmed: 409,
 } as const;
 
 export type SwarmErrorCode = keyof typeof SWARM_ERROR_STATUS;
@@ -349,6 +351,12 @@ export const finalizeSchema = z.object({
    * `mergedWorkerUuids` there is rejected `invalid_summary`.
    */
   mergedWorkerUuids: z.array(z.string().min(1)).max(SWARM_LIMITS.maxWorkers).default([]),
+  /**
+   * add-swarm-cross-agent-delegation §6: required to list a worker whose executor was
+   * revoked with a retained branch (`revokedBranch`) as merged. An agent may pass it only
+   * after a human comment authorised the merge.
+   */
+  confirmRevokedMerge: z.boolean().default(false),
   /** Writable: workers whose branch could not be merged; each becomes a `conflict` run event. */
   conflicts: z.array(z.object({
     workerUuid: z.string().min(1),

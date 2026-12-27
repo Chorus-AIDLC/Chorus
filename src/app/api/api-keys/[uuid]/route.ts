@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { withErrorHandler } from "@/lib/api-handler";
 import { success, errors } from "@/lib/api-response";
 import { getAuthContext, isUser } from "@/lib/auth";
-import { publishAccountAccessChanged } from "@/lib/account-access-events";
+import { revokeApiKey } from "@/services/agent.service";
 
 type RouteContext = { params: Promise<{ uuid: string }> };
 
@@ -39,12 +39,8 @@ export const DELETE = withErrorHandler<{ uuid: string }>(
       return errors.badRequest("API Key is already revoked");
     }
 
-    await prisma.apiKey.update({
-      where: { uuid: apiKey.uuid },
-      data: { revokedAt: new Date() },
-    });
-
-    publishAccountAccessChanged({ companyUuid: auth.companyUuid, keyUuid: apiKey.uuid });
+    // Revokes the key, stops the swarm workers its agent executes and publishes the change.
+    await revokeApiKey(apiKey.uuid);
     return success({ revoked: true });
   }
 );

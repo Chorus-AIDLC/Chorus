@@ -395,7 +395,7 @@ export async function beginAttempt(
   });
 }
 
-async function endActiveAttempts(
+export async function endActiveAttempts(
   tx: Tx,
   run: { uuid: string; companyUuid: string },
   status: "cancelled" | "failed",
@@ -455,7 +455,7 @@ function countStatuses(rows: Array<{ status: string }>): Record<string, number> 
 }
 
 /** After commit: publish the change, then (only if this mutation completed the run) wake. */
-async function afterCommit(
+export async function afterCommit(
   run: { companyUuid: string; projectUuid: string; uuid: string },
   options: { action?: "created" | "updated"; actorUuid?: string; completed?: boolean; interrupt?: SwarmAttemptRef[] } = {},
 ): Promise<void> {
@@ -2062,9 +2062,26 @@ export async function redriveCompletions(options: { olderThanMs?: number; limit?
  * (`merged: [{ workerUuid, sha }]`), and it must equal the worker's accepted delivery
  * `verifiedSha`: the daemon verified exactly that commit, never a later branch tip. The
  * deprecated `mergedWorkerUuids` (no SHA) is accepted for readonly runs only.
+ *
+ * A worker whose executor was revoked with a retained branch (`revokedBranch`, set by
+ * swarm-revocation `revokeForExecutor`) has no accepted delivery to verify against: it may
+ * be listed only with `confirmRevokedMerge: true` (else `revoked_merge_unconfirmed`, and the
+ * branch stays retained), and then its named SHA is recorded as merged as-is.
  */
-async function resolveMerged(tx: Tx, run: RunRow, input: SwarmFinalizeParsed): Promise<Map<string, string | null>> {
+async function resolveMerged(
+  tx: Tx,
+  run: RunRow,
+  input: SwarmFinalizeParsed,
+  revokedBranchWorkers: ReadonlySet<string> = new Set(),
+): Promise<Map<string, string | null>> {
   const result = new Map<string, string | null>();
+  const revokedListed = [...input.merged.map((item) => item.workerUuid), ...input.mergedWorkerUuids]
+    .find((uuid) => revokedBranchWorkers.has(uuid));
+  if (revokedListed && !input.confirmRevokedMerge) {
+    throw new SwarmError("revoked_merge_unconfirmed",
+      `Worker ${revokedListed} was stopped by an executor revocation and its branch is retained; ` +
+      "merge it only after a human authorised it, with confirmRevokedMerge: true");
+  }
   if (run.mode !== "writable") {
     if (input.merged.length) throw new SwarmError("invalid_summary", "A readonly run has no commits to merge");
     for (const uuid of input.mergedWorkerUuids) result.set(uuid, null);
@@ -2091,6 +2108,11 @@ async function resolveMerged(tx: Tx, run: RunRow, input: SwarmFinalizeParsed): P
   }
   for (const item of input.merged) {
     if (result.has(item.workerUuid)) throw new SwarmError("invalid_summary", `Worker ${item.workerUuid} is listed twice in merged`);
+    if (revokedBranchWorkers.has(item.workerUuid)) {
+      // Confirmed above: the retained branch was merged on a human's authorisation.
+      result.set(item.workerUuid, item.sha);
+      continue;
+    }
     const verified = verifiedOf.get(item.workerUuid);
     if (!verified) {
       throw new SwarmError("invalid_summary", `Worker ${item.workerUuid} has no daemon-verified commit and cannot be marked merged`);
@@ -2147,7 +2169,8 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     });
     const workers = await tx.swarmWorker.findMany({ where: { runUuid, companyUuid: auth.companyUuid } });
     const workerUuids = new Set(workers.map((worker) => worker.uuid));
-    const mergedShas = await resolveMerged(tx, run, input);
+    const revokedBranchWorkers = new Set(workers.filter((worker) => worker.revokedBranch).map((worker) => worker.uuid));
+    const mergedShas = await resolveMerged(tx, run, input, revokedBranchWorkers);
     const unknown = [...mergedShas.keys()].find((uuid) => !workerUuids.has(uuid));
     if (unknown) throw new SwarmError("invalid_summary", `Worker ${unknown} is not part of this run`);
     const merged = new Set(mergedShas.keys());
@@ -2197,6 +2220,9 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
         status: input.status, conclusions: input.summary.length, mergedWorkerUuids: [...merged], retainedWorkerUuids: retained,
         ...(run.mode === "writable" ? { merged: [...mergedShas].map(([workerUuid, sha]) => ({ workerUuid, sha })) } : {}),
         conflictWorkerUuids: input.conflicts.map((c) => c.workerUuid),
+        ...(input.confirmRevokedMerge ? {
+          revokedMergeConfirmed: [...merged].filter((uuid) => revokedBranchWorkers.has(uuid)),
+        } : {}),
       },
     });
     return { run, changed: true };
