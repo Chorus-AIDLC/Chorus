@@ -12,9 +12,11 @@
 //      AWS `AKIA` / `ASIA`, Google `AIza`, GitLab `glpat-`, JWTs) and URL userinfo;
 //   3. secret-ish keys (`password`, `secret`, `token`, `api_key`, …, any case) with `=` /
 //      `:` keep their key and lose their value; so do env-style `KEY=value` pairs;
-//   4. absolute paths (POSIX, `~/`, Windows drive or UNC, and `file://` URLs), whatever
-//      character precedes them, become `[path]` unless — after resolving `.` / `..` — they
-//      lie inside an allowed root (the attempt's worktree / working directory);
+//   4. absolute paths (POSIX, `~/`, Windows drive or UNC, and `file://` URLs) after any
+//      non-path-name character become `[path]` unless the token — split at `:` / `=`, so
+//      each entry of a PATH-style list is checked on its own, and with `.` / `..` resolved
+//      — lies inside an allowed root (the attempt's worktree / working directory).
+//      Conservative: whatever is not provably inside is redacted;
 //   5. at most `limit` characters (`tail: true` keeps the END — a stderr tail).
 //
 // Plain dependency-free ESM (published with the CLI; also imported by the Next.js server).
@@ -52,18 +54,29 @@ const SECRET_KEY_RE = new RegExp(
 // Env-style `KEY=value` / `export K="v"` (upper-case keys, single letters included).
 const ENV_PAIR_RE = /\b([A-Z_][A-Z0-9_]*)=("[^"\n]*"?|'[^'\n]*'?|[^\s"'`]+)/g;
 // A URL: `file://` URLs are paths; any other keeps its host / path but loses its userinfo.
-const URL_RE = /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s"'`<>]*)/g;
-// An absolute path: `/a`, `\a`, `~/a`, `C:\a`, `C:/a`, `\\host\share` — whatever precedes
-// it, except a path-name character (`src/a.ts` stays: it is relative).
-const PATH_RE = /(?<![A-Za-z0-9._~@+\-/\\])(?:~|[A-Za-z]:)?(?:[\\/]{1,2})(?=[^\s\\/])[^\s"'`()<>,;|\]}]*/g;
+const URL_RE = /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s"'`<>()]*)/g;
+const NETWORK_SCHEME_BEFORE_RE = /(?:^|[^A-Za-z0-9+.-])(?:https?|wss?|git|ssh|git\+ssh|ftps?|sftp):$/i;
+// An absolute path: `/a`, `\a`, `~/a`, `C:\a`, `C:/a`, `\\host\share`. It may follow any
+// character except a path-name one (`src/a.ts`, `./b`, `3/4` are relative / not paths).
+// A path token never spans `:` or `=` — `/wt/lib:/home/x` (a PATH-style list) and
+// `/wt/a=/home/x` are separate tokens, each checked on its own — and `:line:col` suffixes
+// are left outside the token.
+const PATH_STOP = String.raw`\s"'\x60()<>,;|\]}:=`;
+const PATH_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9._~/\\])(?:~|[A-Za-z]:)?[\\/]{1,2}(?=[^${PATH_STOP}\\/])[^${PATH_STOP}]*`,
+  "g",
+);
 
-/** Posix-normalised, `..` resolved; null for anything that cannot be an absolute path. */
+/**
+ * Posix-normalised with `.` / `..` resolved (percent-escapes decoded first); null for
+ * anything that can never be inside a worktree: a relative path, `~`, or a UNC / `//host`
+ * path.
+ */
 function resolveAbsolute(path) {
-  let p = String(path).replace(/\\/g, "/");
-  if (/^[A-Za-z]:/.test(p)) p = `/${p[0].toLowerCase()}:${p.slice(2)}`;
-  else if (p.startsWith("~")) return null; // a home path is never inside a worktree
-  if (!p.startsWith("/")) return null;
-  const normalized = posix.normalize(p.replace(/^\/{2,}/, "/"));
+  let p = decodeURIComponentSafe(String(path)).replace(/\\/g, "/");
+  if (/^[A-Za-z]:\//.test(p)) p = `/${p[0].toLowerCase()}:${p.slice(2)}`;
+  if (!p.startsWith("/") || p.startsWith("//")) return null;
+  const normalized = posix.normalize(p);
   return normalized.length > 1 ? normalized.replace(/\/+$/, "") : normalized;
 }
 
@@ -74,15 +87,23 @@ function normalizeRoots(allowedRoots) {
     .filter((root) => root && root !== "/");
 }
 
+/** True only when the token, resolved as-is (trailing `..` / `.` included), lies in a root. */
 function insideRoots(path, roots) {
   const resolved = resolveAbsolute(path);
   if (!resolved) return false;
   return roots.some((root) => resolved === root || resolved.startsWith(`${root}/`));
 }
 
-/** Strip a path-like match of its trailing `:line:col` / punctuation before the inside check. */
-function pathCore(match) {
-  return match.replace(/(?::\d+)+$/, "").replace(/[.:]+$/, "");
+/**
+ * A `file://` URL is kept only when it names a local path whose EVERY path token is inside
+ * a root (`file:///wt/a.mjs:10:5` yes; `file:///wt/a:/home/x`, `file://host/x` no).
+ */
+function fileUrlInside(rest, roots) {
+  let path = decodeURIComponentSafe(rest);
+  if (!path.startsWith("/") || path.startsWith("//")) return false;
+  if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1);
+  const tokens = [...path.matchAll(PATH_RE)].map((m) => m[0]);
+  return tokens.length > 0 && tokens.every((token) => insideRoots(token, roots)) && path.startsWith(tokens[0]);
 }
 
 /**
@@ -95,7 +116,7 @@ function pathCore(match) {
 export function redactSwarmDiagnostic(text, { allowedRoots = [], limit = SWARM_DIAGNOSTIC_LIMIT, tail = false } = {}) {
   if (typeof text !== "string") return null;
   const roots = normalizeRoots(allowedRoots);
-  const keepPath = (path) => (insideRoots(pathCore(path), roots) ? path : REDACTED_PATH);
+  const keepPath = (path) => (insideRoots(path, roots) ? path : REDACTED_PATH);
   const cleaned = text
     .slice(-MAX_RAW_INPUT)
     .replace(CONTROL_RE, "")
@@ -108,17 +129,14 @@ export function redactSwarmDiagnostic(text, { allowedRoots = [], limit = SWARM_D
       value.startsWith(REDACTED) || /^(?:bearer|basic|token|digest)$/i.test(value) ? match : `${head}${REDACTED}`))
     .replace(ENV_PAIR_RE, (_m, key) => `${key}=${REDACTED}`)
     .replace(URL_RE, (match, scheme, rest) => {
-      if (scheme.toLowerCase() === "file") {
-        // file:///abs, file://host/share, file:///C:/x
-        const path = rest.startsWith("/") ? rest : `//${rest}`;
-        return insideRoots(pathCore(decodeURIComponentSafe(path)), roots) ? match : REDACTED_PATH;
-      }
+      if (scheme.toLowerCase() === "file") return fileUrlInside(rest, roots) ? match : REDACTED_PATH;
       // Keep the host and path; userinfo (user:pass@) is a credential.
       return `${scheme}://${rest.replace(/^[^/@]*@/, `${REDACTED}@`)}`;
     })
     .replace(PATH_RE, (match, offset, whole) => {
-      // The `//host/a` of a kept URL (`https://host/a`) is not a filesystem path.
-      if (match.startsWith("//") && /[A-Za-z][A-Za-z0-9+.-]*:$/.test(whole.slice(0, offset))) return match;
+      // The `//host/a` of a network URL (`https://host/a`) is not a filesystem path. Any
+      // other `<word>://…` (e.g. `Error://home/x`) is treated as a path: redacted.
+      if (match.startsWith("//") && NETWORK_SCHEME_BEFORE_RE.test(whole.slice(Math.max(0, offset - 12), offset))) return match;
       return keepPath(match);
     })
     .replace(/[ \t]+/g, " ")

@@ -46,7 +46,7 @@ describe.each([
     expect(redact("Error:/home/bea/.ssh/id", [WT])).toBe("Error:[path]");
     expect(redact("cwd:/home/bea/private", [WT])).toBe("cwd:[path]");
     expect(redact("|/home/bea/x >/home/bea/y", [WT])).toBe("|[path] >[path]");
-    expect(redact("at load (/home/bea/.config/c.json:3:1)", [WT])).toBe("at load ([path])");
+    expect(redact("at load (/home/bea/.config/c.json:3:1)", [WT])).toBe("at load ([path]:3:1)");
     expect(redact("see ~/secrets.txt and C:\\Users\\bea\\x.txt and D:/y and \\\\host\\share\\f", [WT]))
       .toBe("see [path] and [path] and [path] and [path]");
     // The reviewer's probe, end to end.
@@ -74,6 +74,35 @@ describe.each([
     expect(redact("GET http://localhost:8637/api/x failed")).toBe("GET http://localhost:8637/api/x failed");
   });
 
+  it("checks every ':' / '='-joined component on its own (round-2 review)", () => {
+    // The reviewer's probes.
+    expect(redact(`NODE_PATH ${WT}/lib:/home/bea/.ssh/id_rsa`, [WT])).toBe(`NODE_PATH ${WT}/lib:[path]`);
+    expect(redact(`${WT}/a=/home/bea/.ssh/id`, [WT])).toBe(`${WT}/a=[path]`);
+    expect(redact(`${WT}/..`, [WT])).toBe("[path]");
+    expect(redact(`cd ${WT}/src/.. && cd ${WT}/../x.`, [WT])).toBe(`cd ${WT}/src/.. && cd [path]`);
+    // A PATH-style multi-component list, lower-case key, bare, and inside quotes.
+    expect(redact(`path: ${WT}/bin:/usr/local/bin:${WT}/node_modules/.bin:/home/bea/.cargo/bin`, [WT]))
+      .toBe(`path: ${WT}/bin:[path]:${WT}/node_modules/.bin:[path]`);
+    expect(redact(`"${WT}/a:/etc/hosts:${WT}/b"`, [WT])).toBe(`"${WT}/a:[path]:${WT}/b"`);
+    // :line:col stays outside the token (and the token stays inside).
+    expect(redact(`at ${WT}/a.ts:10:5`, [WT])).toBe(`at ${WT}/a.ts:10:5`);
+    // A file:// URL is kept only when every component is inside.
+    expect(redact(`file://${WT}/lib:/home/bea/.ssh/id`, [WT])).toBe("[path]");
+    expect(redact("file://fileserver/share/x", [WT])).toBe("[path]");
+  });
+
+  it("matches paths after '@', '+', '-' and other non-path characters", () => {
+    expect(redact("user@/home/bea/x +/home/bea/y -/home/bea/z *#/home/bea/w", [WT]))
+      .toBe("user@[path] +[path] -[path] *#[path]");
+    expect(redact(`--root=/home/bea/x --cwd ${WT}/sub`, [WT])).toBe(`--root=[path] --cwd ${WT}/sub`);
+    // `<word>://…` that is not a network URL is a path.
+    expect(redact("Error://home/bea/.ssh/id", [WT])).toBe("Error:[path]");
+    // Percent-escaped '..' is resolved before the check.
+    expect(redact(`${WT}/%2e%2e/x`, [WT])).toBe("[path]");
+    // A UNC path never counts as inside, even when its segments mirror the root.
+    expect(redact("\\\\home\\bea\\wt\\x", [WT])).toBe("[path]");
+  });
+
   it(`truncates to ${SWARM_DIAGNOSTIC_LIMIT} characters, after redaction`, () => {
     const out = redact(`${"x".repeat(600)} chw_TOKENTOKEN`)!;
     expect(out).toHaveLength(SWARM_DIAGNOSTIC_LIMIT);
@@ -97,7 +126,7 @@ describe("buildSwarmDiagnostic", () => {
       reason: "crashed",
       wakeError: { exitCode: 1, signal: "SIGKILL", message: "auth failed", details: "auth failed\nat /home/bea/x.js:1" },
       allowedRoots: [WT],
-    })).toEqual({ exitCode: 1, signal: "SIGKILL", reason: "crashed", summary: "auth failed\nat [path]" });
+    })).toEqual({ exitCode: 1, signal: "SIGKILL", reason: "crashed", summary: "auth failed\nat [path]:1" });
     // The stderr tail that repeats the message is not doubled.
     expect(buildSwarmDiagnostic({ reason: "crashed", wakeError: { message: "same", details: "same" } }).summary).toBe("same");
   });
