@@ -1055,7 +1055,7 @@ By default the tool refuses to create a second report on a proposal that already
 
 ## Session Tools
 
-Available to all Agents. Used to manage Agent work sessions (e.g., sub-agent workers in swarm mode).
+Available to all Agents. Used to manage Agent work sessions (e.g., in-host sub-agents such as Claude Code Agent Teams). Sub-agents are not swarm workers; see [Swarm Tools](#swarm-tools).
 
 ### Lifecycle and staleness
 
@@ -2075,12 +2075,23 @@ Therefore, after approval there is **no need** to manually call `chorus_create_t
 
 ## Swarm Tools
 
-Source: `src/mcp/tools/swarm.ts`. A swarm run fans one Task, Idea or Proposal out to at most 8 parallel worker processes of the **same agent** (the target's main agent), dispatched by the Chorus CLI daemon to a connection that advertises the `swarmWorker` capability. Workers are executions, not assignees; the Task assignee does not change.
+Source: `src/mcp/tools/swarm.ts`. A swarm run fans one Task, Idea or Proposal out to at most 8 parallel swarm workers. The target's **main agent** plans, launches, aggregates and finalizes the run and receives the completion wake. Each worker runs on the Chorus CLI daemon of its **executor**, on a connection that advertises the `swarmWorker` capability: the main agent by default, or another agent with the same owner (`Agent.ownerUuid`) that the plan delegates it to (add-swarm-cross-agent-delegation). Workers are executions, not assignees; the Task assignee does not change.
+
+| Term | Meaning |
+|------|---------|
+| **Main agent** | The target's assignee agent. It plans, launches, aggregates and finalizes, and receives the completion wake. |
+| **Executor** | The agent whose daemon runs one worker. Defaults to the main agent. |
+| **Candidate pool** | `candidateAgentUuids`: the agents a run's workers may be assigned to. Always the main agent plus the agents selected in the request form or plan card. |
+| **Chorus Team** | The owner's per-project role configuration (product / development / review / lead / worker). |
+| **sub-agent** | An in-host child agent (Claude Code Agent Teams, Codex subagents). Not a Chorus concept. |
+| **swarm worker** | One daemon-executed shard of a SwarmRun. |
+
+Same owner is the authorisation: there is no grant table and no opt-in switch.
 
 There are two tool groups:
 
 - **Main-agent tools** are permission-gated (rows in the matrix above). The service also authorises each call: `propose_plan`, `update_plan`, `launch`, `cancel` and `finalize` require the caller to be the run's main agent (`not_main_agent` otherwise) with editor access to the project; `get_run`, `list_events` and `get_deliveries` require read access to the run's target.
-- **Worker tools** are registered only for a request authenticated with a swarm worker token (`chw_`). They carry no permission bit; they are authorised by the token's attempt binding. A worker context gets **only** these four tools plus the read tools `chorus_get_idea`, `chorus_get_proposal`, `chorus_get_task` and `chorus_get_document`, each limited to the run's root Idea and its Proposals, Tasks and Documents (`src/lib/swarm-worker-guard.ts`). Every other tool and every REST route outside `/api/swarm-worker/*` returns 403 `swarm_worker_forbidden`.
+- **Worker tools** are registered only for a request authenticated with a swarm worker token (`chw_`). They carry no permission bit; they are authorised by the token's attempt binding. A worker context gets **only** these four tools plus the read tools `chorus_get_idea`, `chorus_get_proposal`, `chorus_get_task` and `chorus_get_document` (`src/lib/swarm-worker-guard.ts`). Each read goes through the normal project-access check with the **executor's** identity and its five `:read` bits, so a worker reads anything its executor can read in any project the executor's owner can access. The phase-1 limit to the run's root-Idea subtree is lifted for every run (add-swarm-cross-agent-delegation §6; `assertInSwarmScope` remains as a no-op hook). Every write, approve, verify, comment, elaboration, claim and spawn tool stays forbidden. Every other tool and every REST route outside `/api/swarm-worker/*` returns 403 `swarm_worker_forbidden`.
 
 There is deliberately **no agent-side start or confirm** tool. An agent-proposed run waits in `pending_confirmation` until a human confirms it in the web UI (`POST /api/swarm-runs/[uuid]/confirm`); a human can also start a run directly (`POST /api/swarm-runs` with a `plan`). When every worker is terminal the run moves to `aggregating` and the main agent receives exactly one `swarm_run_completed` notification wake in the run's anchor session (`task:<taskUuid>` for a Task target, the Idea session for an Idea or Proposal target).
 
@@ -2095,7 +2106,7 @@ There is deliberately **no agent-side start or confirm** tool. An agent-proposed
 
 At launch, with `n` workers and `a` = the plan's `maxAttemptsPerWorker`: `budgetTokens` = the tier's tokens (the run-level dispatch stop). `workerBudgetTokens` and `workerBudgetUsd` are both per-attempt caps (the daemon's probe counts one attempt), so the tier is split over every attempt that can run: `a` is first clamped to floor(usd / (n × 0.05)) (at least 1), then `workerBudgetTokens` = floor(tokens / (n × a)) and `workerBudgetUsd` = floor(usd × 100 / (n × a)) / 100 (minimum 0.05). So n × a × `workerBudgetTokens` never exceeds the tier's tokens and n × a × `workerBudgetUsd` never exceeds the tier's USD; with at most 8 workers the clamp only applies to Small with 8 workers (attempts ≤ 2). `unlimited` sets the three budgets to null and keeps the plan's attempts. Budget fields in the agent's plan are ignored. A null tier means `medium`.
 
-Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `writable_requires_yolo`, `not_found`, `attempt_not_found` and `credential_revoked`.
+Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `writable_requires_yolo`, `no_capable_daemon`, `forbidden`, `not_found`, `attempt_not_found`, `credential_revoked`, `revoked_merge_unconfirmed` (409, see `chorus_swarm_finalize`), and the executor validation codes `executor_not_same_owner` (403), `executor_not_in_pool` (422) and `executor_ineligible` (422) described under **Executors** below.
 
 **Chorus-mode daemons** (`writable_requires_yolo`). A daemon in the default `chorus` permission mode self-reports `swarmReadonlyOnly` next to `swarmWorker`: its workers have no file-edit or shell tools, and it is never escalated for a swarm. It runs readonly attempts only. A writable plan whose only capable online connection is such a daemon is refused up front by `propose_plan`, plan start / confirmation and `launch` with `writable_requires_yolo` (409; nothing is created or dispatched; plan `readonly`, or restart the daemon in `yolo` mode). A writable run is never dispatched to a `swarmReadonlyOnly` connection; if its daemon reconnects in chorus mode mid-run, its undispatched workers fail `writable_requires_yolo`, and a daemon that refuses a writable attempt anyway reports that exit reason, which is not retried. The `swarm_requested` wake message says so when it applies, and `GET /api/swarm-runs/eligibility` reports `writableAvailable: false`.
 
@@ -2113,15 +2124,60 @@ Errors are returned as an MCP error result whose text is `{ "error": "<code>", "
 | workerBudgetTokens | integer > 0 | No | Per-attempt token budget of each worker (enforced by the daemon's usage probe; every attempt gets the full figure) |
 | workerBudgetUsd | number (0, 10000] | No | Per-worker USD budget (native cap on Claude Code) |
 | baseSha | string | Writable only | Base commit, 7-40 lowercase hex |
-| workers | array (1-8) | Yes | `{ goal, expectedOutput, input?, writeScope? }`; `goal` and `expectedOutput` are 1-4000 chars; `writeScope` (up to 50 globs) is required and non-empty for every writable worker |
+| candidateAgentUuids | string[] (max 50) | No | The run's candidate pool; the main agent is always added. Omitted on `propose_plan`: the main agent plus the owner's Team `worker` members. Omitted on `launch`: the request's pool |
+| workers | array (1-8) | Yes | `{ goal, expectedOutput, input?, writeScope?, executorAgentUuid?, kind? }`; `goal` and `expectedOutput` are 1-4000 chars; `writeScope` (up to 50 globs) is required and non-empty for every writable worker; `executorAgentUuid` names the worker's executor (omitted / null = filled by the recommendation, else the main agent); `kind` is `research` \| `development` \| `review` |
 
-Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; the main agent, wake anchor and execution host are resolved server-side.
+Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; the main agent, wake anchor and every execution place (host / cwd, fixed per worker at first dispatch) are resolved server-side.
+
+**Executors** (add-swarm-cross-agent-delegation). `propose_plan`, `update_plan`, plan start / confirmation and `launch` validate the pool and every worker's executor, in this order, and never substitute another executor:
+
+1. every pool member and every executor shares the main agent's owner, else `executor_not_same_owner` (403);
+2. every executor is in the pool, and on `launch` the plan's pool is within the request's pool (a plan may narrow it, never widen it), else `executor_not_in_pool` (422);
+3. every delegated executor is eligible (its owner is an active account and it has at least viewer access to the run's project), else `executor_ineligible` (422).
+
+Only the main agent's owner may select a pool beyond the main agent in the web UI (request form, plan card) or confirm a plan that delegates workers (`forbidden` otherwise); the main agent may widen its own pending plan, which then waits for that confirmation. Changing any worker's executor or adding an agent to the pool counts as an escalation: it clears an existing confirmation, as switching to writable or raising a limit or budget does.
+
+At propose / start (including `launch`) the server fills every worker left without an executor from the owner's project Team, using the algorithm of `chorus_swarm_list_executors`, and records `executorSource` (`plan` | `recommended` | `default`) and `recommendReason`. Update and confirm never re-run it, so a later Team change never rewrites a plan. The plan payload (`plan_created` / `plan_updated` events) and the run detail carry `candidateAgentUuids` and, per worker, `executorAgentUuid`, `executorName`, `kind`, `executorSource` and `recommendReason`; the worker DTOs also carry `executionHost`, `executionCwd` and `revokedBranch`, and attempts carry `executorAgentUuid`.
+
+Dispatch resolves each worker's place from its executor's connections. A delegated worker never waits: with no capable connection it fails in the same pass with the non-retryable `no_capable_daemon`. A writable delegate must be on the main agent's host and report the same `gitCommonDir` (realpath of `git rev-parse --git-common-dir`, reported by `cli/daemon.mjs` at connect time); a mismatch, or a side that does not report it, fails the worker with the non-retryable `executor_repo_mismatch`. Workers on the main agent keep the `dispatchWaitSec` wait. Retries reuse the worker's executor. Each delegated dispatch logs a `swarm_delegation_dispatched` event `{ initiatorAgentUuid, executorAgentUuid, connectionUuid, executionHost, executionCwd }`.
+
+**Credential checks and revocation.** `validateWorkerToken` re-checks every worker request. Besides the phase-1 stale reasons (`revoked`, `expired`, `superseded`, `worker_terminal`, `run_not_running`, `worker_missing`, `agent_ineligible`) it adds two:
+
+- `project_access_lost`: the main agent's owner or the executor's owner no longer has at least viewer access to `run.projectUuid`.
+- `executor_revoked`: the attempt was revoked by `revokeForExecutor`.
+
+A stale token gets 401, and the reason is recorded in a metadata-only `delivery_rejected_stale` run event. The four worker tools authenticate through this check, so a worker can no longer read or deliver once access is lost.
+
+`revokeForExecutor` runs in the same transaction as the triggering change. For every non-terminal worker of a running run that it matches, it:
+
+1. fails the worker `executor_revoked` (non-retryable, never reassigned) and ends its live attempt;
+2. revokes and scrubs the attempt's credential;
+3. sets `revokedBranch: true` on a writable worker whose branch holds a committed, unmerged commit (branch and worktree stay `retained`);
+4. writes an `executor_revoked` run event with `{ source }`;
+5. after commit, interrupts the attempts and delivers the completion wake if that completes the run.
+
+Accepted deliveries are kept.
+
+| `source` | Trigger |
+|----------|---------|
+| `project_access` | ProjectMember / ProjectGroupMember removal or demotion below viewer of the main agent's or an executor's owner. Matched by owner + project, and only when the owner, re-read in the transaction, has lost access. |
+| `agent_deleted` | Deletion of the executor agent |
+| `owner_ineligible` | Deletion or deactivation of the owner |
+| `api_key_revoked` | Revocation of any of the executor's API keys |
+
+Removal from a Chorus Team is **not** a source.
+
+**Audit, usage and diagnostics.**
+
+- The worker's label is `<executor> · worker n`, plus ` (delegated by <main agent>)` when delegated. Worker events use the executor as actor.
+- Usage links sessions by `attempt.daemonSessionUuid`, falling back to the attempt's executor + `swarm:<worker>:<n>`. The run detail reports `executorUsage` (known usage per executing agent) next to `usage` and `workerUsage`. The run total, and so the advisory budget, includes every executor.
+- Failure, timeout, lost and revoked events carry `diagnostic: { exitCode, signal, reason, summary }`. `summary` is the daemon's stderr tail, redacted again server-side: `chw_` / `cho_` tokens and secret-like keys, `KEY=value` env pairs and absolute paths outside the attempt's worktree are stripped, then it is cut to 500 characters. A server-side end without a daemon report has `summary: null`.
 
 ### chorus_swarm_propose_plan
 
 **Who**: main agent. **Gate**: `task:write`; the caller must be the target's main agent: the agent assignee of the Task, the assignee of the Idea, or the assignee of the Proposal's first input Idea (`no_agent_owner` when the target has no agent owner).
 
-**Description**: Propose a swarm plan on a Task, Idea or Proposal you own. The run is created in `pending_confirmation`; nothing is dispatched until a human confirms it.
+**Description**: Propose a swarm plan on a Task, Idea or Proposal you own. The run is created in `pending_confirmation`; nothing is dispatched until a human confirms it (YOLO does not auto-confirm it). Workers without `executorAgentUuid` are filled by the Team recommendation; without `candidateAgentUuids` the pool is the main agent plus the owner's Team `worker` members, which the confirmation shows.
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2137,7 +2193,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Who**: main agent, only while the run is `pending_confirmation` (`invalid_transition` otherwise). **Gate**: `task:write`.
 
-**Description**: Replace the plan of a run awaiting confirmation. Bumps `planVersion`; switching to `writable` or raising any limit or budget clears an existing confirmation.
+**Description**: Replace the plan of a run awaiting confirmation. Bumps `planVersion`; switching to `writable`, raising any limit or budget, changing a worker's executor or adding an agent to the pool clears an existing confirmation. Executors are revalidated; the recommendation is not re-run.
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2149,9 +2205,15 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 ### chorus_swarm_list_executors
 
-**Who**: the target's main agent only (`not_main_agent` otherwise). REST twin for the main agent's owner: `GET /api/swarm-runs/executors?targetType=&targetUuid=&mode=`. **Gate**: `task:write` (read-only).
+**Who**: the target's main agent only (`not_main_agent` otherwise). REST twin for the main agent's owner: `GET /api/swarm-runs/executors?targetType=&targetUuid=&mode=` (`forbidden` for anyone else). **Gate**: `task:write` (read-only, like `chorus_swarm_propose_plan`).
 
-**Description**: The agents the main agent may delegate swarm workers to: its owner's agents, each with `teamRoles[]`, `eligible`, `online`, `swarmCapable`, `writableCapable` (an online non-readonly-only swarm connection on the main agent's host), `load` (running/queued executions plus live swarm attempts as executor) and `inDefaultPool` (main agent + Team `worker` members). Also returns `teamState` (`none` | `active` | `paused`) and a per-kind (`research` | `development` | `review`) recommendation `{ executorAgentUuid, executorSource, effectiveKind, recommendReason }` (null with no Team). At propose / start time the server fills every worker left without an executor with the same algorithm (kind → Team role, `worker` members in every role pool, unique minimum load, a tie or no candidate → the main agent) and records `executorSource` + `recommendReason`; update and confirm never re-run it.
+**Description**: The agents the main agent may delegate swarm workers to: its owner's agents, each with `teamRoles[]`, `eligible`, `online`, `swarmCapable`, `writableCapable` (an online non-readonly-only swarm connection on the main agent's host), `load` (running/queued executions plus live swarm attempts as executor) and `inDefaultPool` (main agent + Team `worker` members). Also returns `teamState` (`none`: the owner has no Team on the project; `paused`: the run's root Idea is Team-managed and its Team automation is paused, for example `orchestrator_ineligible`; `active` otherwise, including an unmanaged Idea) and a per-kind (`research` | `development` | `review`) recommendation `{ executorAgentUuid, executorSource, effectiveKind, recommendReason }` (null with no Team). At propose / start time the server fills every worker left without an executor with the same algorithm and records `executorSource` + `recommendReason`; update and confirm never re-run it:
+
+- kind = the worker's `kind`, else `development` for a writable run and `research` for a readonly run; kind → Team role: `research` → product, `development` → development, `review` → review (`lead` is never used);
+- role candidates = the pool members in that role or in `worker` that are eligible, online and capable for the mode (`swarmCapable`, or `writableCapable` for a writable run);
+- none → fallback to the pool members that are eligible, online and capable (never the orchestrator path);
+- the unique minimum `load` wins (`role_minimum_load` / `pool_fallback_minimum_load` / `main_agent_minimum_load`); a tie (`tie_main_agent`) or no candidate (`no_candidate`) → the main agent; each pick adds 1 to that agent's load for the rest of the plan;
+- `teamState: none` (`no_team`) or `paused` (`team_paused`) → every unfilled worker gets the main agent (`executorSource: default`).
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2166,7 +2228,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Who**: the run's main agent, only while the run is `requested` (`not_main_agent` / `invalid_transition` otherwise). **Gate**: `task:write`. Not available to swarm workers.
 
-**Description**: Plan and start a human's goal request after the `swarm_requested` wake. Validates the plan card and the hard limits, replaces its budget fields with the values derived from the request's tier, creates the workers, moves the run `requested → running` (`planVersion` and `confirmedVersion` become 2; the requesting user is recorded as the confirmer) with a `launched` event carrying the tier and derived budgets, and dispatches. A repeated launch returns the same run without dispatching again. If the target is no longer actionable the run is cancelled with `target_not_actionable` and the call fails with that code. The owner is re-resolved as the caller: if the target was reassigned (or unassigned) since the request, the run is cancelled with `owner_changed`, the requester is notified, and the call fails `not_main_agent`. The new assignee cannot launch it either (the run belongs to the agent that was woken); the requester submits a new request.
+**Description**: Plan and start a human's goal request after the `swarm_requested` wake. Validates the plan card and the hard limits, validates its executors against the request's human-selected pool (the plan may narrow it with `candidateAgentUuids`, never widen it), replaces its budget fields with the values derived from the request's tier, creates the workers, moves the run `requested → running` (`planVersion` and `confirmedVersion` become 2; the requesting user is recorded as the confirmer) with a `launched` event carrying the tier and derived budgets, and dispatches. A repeated launch returns the same run without dispatching again. If the target is no longer actionable the run is cancelled with `target_not_actionable` and the call fails with that code. The owner is re-resolved as the caller: if the target was reassigned (or unassigned) since the request, the run is cancelled with `owner_changed`, the requester is notified, and the call fails `not_main_agent`. The new assignee cannot launch it either (the run belongs to the agent that was woken); the requester submits a new request.
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2180,7 +2242,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 
 **Who**: main agent or any reader of the target. **Gate**: `task:read`.
 
-**Description**: Get a swarm run with its workers (status, `failureReason`, `branch`, `worktreePath`, `worktreeState`, `acceptedDeliveryUuid`), attempts, deliveries and known vs unreported token usage. Known totals include prompt-cache reads and writes, also reported apart (`knownCacheReadTokens`, `knownCacheCreationTokens`).
+**Description**: Get a swarm run (with `candidateAgentUuids`, `usage`, `workerUsage` and `executorUsage`) with its workers (status, `failureReason`, `branch`, `worktreePath`, `worktreeState`, `acceptedDeliveryUuid`, `executorAgentUuid`, `executorName`, `kind`, `executorSource`, `recommendReason`, `executionHost`, `executionCwd`, `revokedBranch`), attempts, deliveries and known vs unreported token usage. Known totals include prompt-cache reads and writes, also reported apart (`knownCacheReadTokens`, `knownCacheCreationTokens`).
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2246,6 +2308,7 @@ Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; 
 | summary | array (max 100) | Yes | `{ text, deliveryUuid, attempt, sha? }` items |
 | merged | array (max 8) | No | Writable: `{ workerUuid, sha }` per merged worker; `sha` is the full 40-hex commit you merged and must equal the delivery's `verifiedSha` (default `[]`) |
 | mergedWorkerUuids | string[] | No | **Deprecated.** Readonly runs only; rejected for writable runs (default `[]`) |
+| confirmRevokedMerge | boolean | No | Default `false`. Required to list a worker with `revokedBranch: true` (executor revoked, branch retained) in `merged`; without it finalize fails 409 `revoked_merge_unconfirmed`. An agent passes `true` **only after a human comment explicitly authorised** merging that retained branch. |
 | conflicts | array (max 8) | No | Writable: `{ workerUuid, files?, detail? }` for each worker whose branch could not be merged. Each becomes one `conflict` run event; a worker cannot be both a conflict and merged |
 
 **Output**: Run detail JSON

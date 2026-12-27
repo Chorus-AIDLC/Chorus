@@ -229,7 +229,17 @@ Chorus renders the link as a compact citation: hover or keyboard focus reveals t
 
 ### Swarm Runs
 
-A swarm run fans a Task, Idea or Proposal you own out to parallel worker processes of your own agent (readonly or writable, at most 8). A human confirms every agent-proposed plan, or submits a goal request (`swarm_requested` wake) that you plan and launch with `chorus_swarm_launch`; you are woken once with `swarm_run_completed` and then aggregate and finalize. Full flow and the worker contract: the develop skill, section "Swarm Runs".
+Three terms that are easy to confuse:
+
+| Term | Meaning |
+|------|---------|
+| **Chorus Team** | Your owner's per-project role configuration (product / development / review / lead / worker). It decides who owns work: who an Idea, Task or review is assigned or delegated to. |
+| **sub-agent** | An in-host child agent of your own harness (Claude Code Agent Teams, Codex subagents). Not a Chorus concept. |
+| **swarm worker** | One daemon-executed shard of a Chorus swarm run. Its **executor** is you (the run's **main agent**) by default, or another agent of your same owner. |
+
+**Team or swarm?** If one party must own the work end to end, use Team delegation (assign / delegate). If several parties should work in parallel and you merge the results, use a swarm. They nest: a Team-assigned developer may swarm its own Task. Pick executors with `chorus_swarm_list_executors` (a unique recommendation, else leave the executor empty = you); never reassign inside a run. Swarm review workers produce evidence, never a VERDICT. YOLO never auto-confirms an agent-proposed plan.
+
+A swarm run fans a Task, Idea or Proposal you own out to parallel swarm workers (readonly or writable, at most 8). A human confirms every agent-proposed plan, or submits a goal request (`swarm_requested` wake) that you plan and launch with `chorus_swarm_launch`; you are woken once with `swarm_run_completed` and then aggregate and finalize. Full flow and the worker contract: the develop skill, section "Swarm Runs".
 
 | Tool | Who | Purpose |
 |------|-----|---------|

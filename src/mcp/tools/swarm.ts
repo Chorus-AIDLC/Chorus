@@ -56,7 +56,7 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
 
   registerPermissionedTool(server, auth, "task:write", "chorus_swarm_propose_plan", {
     description:
-      "Propose a swarm plan (parallel workers of yourself) on a Task, Idea or Proposal you own. " +
+      "Propose a swarm plan (parallel swarm workers, run by you or delegated to same-owner executors) on a Task, Idea or Proposal you own. " +
       "The run waits in pending_confirmation until a human confirms it; nothing is dispatched before that. " +
       "Pass an idempotencyKey so a retried call returns the same run. A writable plan fails writable_requires_yolo " +
       "when your only swarm-capable daemon runs in chorus mode (readonly workers only).",
