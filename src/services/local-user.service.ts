@@ -4,6 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { ApiError } from "@/lib/api-handler";
 import { publishAccountAccessChanged } from "@/lib/account-access-events";
+import { revokeForExecutor, type ExecutorRevocationResult } from "@/services/swarm-revocation.service";
 import type { User } from "@/generated/prisma/client";
 import type { AuthContext, SuperAdminAuthContext } from "@/types/auth";
 import type { CredentialLink, CredentialPurpose, InitialAdminMutationResult, InitialAdminState, LocalUserDto, LocalUserMutationResult, LocalUserStatus } from "@/types/local-user";
@@ -241,7 +242,9 @@ export async function updateLocalUser(auth: AuthContext, uuid: string, input: un
   const body = parse(updateSchema, input);
   const username = body.username === undefined ? undefined : normalizeLocalUsername(body.username);
   const email = body.email === undefined ? undefined : normalizeLocalEmail(body.email);
-  return managed(auth, async tx => {
+  let revocation: ExecutorRevocationResult | undefined;
+  const result = await managed(auth, async tx => {
+    revocation = undefined;
     const current = await targetUser(tx, auth.companyUuid, uuid);
     // Re-enable a suspended invitation as invited, never as an active passwordless account.
     const status = body.status === "active" && current.status === "disabled" && !current.passwordHash
@@ -256,11 +259,18 @@ export async function updateLocalUser(auth: AuthContext, uuid: string, input: un
     await tx.userCredentialToken.deleteMany({ where: { companyUuid: auth.companyUuid, userUuid: uuid } });
     const credentialLink = user.status === "invited" ? await issueToken(tx, user, "invite") : undefined;
     await audit(tx, auth.companyUuid, "user", auth.actorUuid, uuid, "local_user_updated");
+    // Deactivating an owner makes every agent of theirs ineligible: stop their swarm workers.
+    if (current.status === "active" && user.status !== "active") {
+      revocation = await revokeForExecutor(tx, { companyUuid: auth.companyUuid, ownerUuid: uuid, source: "owner_ineligible" });
+    }
     return { user: publicLocalUser(user), ...(credentialLink ? { credentialLink } : {}) };
   }, uuid);
+  await revocation?.afterCommit();
+  return result;
 }
 export async function removeLocalUser(auth: AuthContext, uuid: string): Promise<LocalUserMutationResult> {
-  return managed(auth, async tx => {
+  let revocation: ExecutorRevocationResult | undefined;
+  const result = await managed(auth, async tx => {
     const current = await targetUser(tx, auth.companyUuid, uuid);
     await guardLastAdmin(tx, current, { workspaceAdmin: false, status: "deleted" });
     // Release login identifiers, not identity: all history and ownership stay on
@@ -268,8 +278,12 @@ export async function removeLocalUser(auth: AuthContext, uuid: string): Promise<
     const user = await tx.user.update({ where: { uuid }, data: { status: "deleted", deletedAt: new Date(), username: null, localEmail: null, passwordHash: null, workspaceAdmin: false, sessionVersion: { increment: 1 } } });
     await tx.userCredentialToken.deleteMany({ where: { companyUuid: auth.companyUuid, userUuid: uuid } });
     await audit(tx, auth.companyUuid, "user", auth.actorUuid, uuid, "local_user_removed");
+    // A deleted owner's agents are ineligible: stop their swarm workers.
+    revocation = await revokeForExecutor(tx, { companyUuid: auth.companyUuid, ownerUuid: uuid, source: "owner_ineligible" });
     return { user: publicLocalUser(user) };
   }, uuid);
+  await revocation?.afterCommit();
+  return result;
 }
 export async function issueLocalUserCredential(auth: AuthContext, uuid: string, input: unknown): Promise<LocalUserMutationResult> {
   const { purpose } = parse(z.object({ purpose: z.enum(["invite", "reset"]) }).strict(), input);

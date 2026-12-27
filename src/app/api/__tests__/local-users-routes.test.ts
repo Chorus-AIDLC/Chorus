@@ -2,6 +2,15 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { localAuth, makeLocalTx, password, rawToken } from "@/services/__tests__/local-user.fixture";
 
+// Swarm executor revocation (add-swarm-cross-agent-delegation §6): recorded, never touches the db.
+const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn(), afterCommit: vi.fn() }));
+vi.mock("@/services/swarm-revocation.service", () => ({
+  revokeForExecutor: async (...args: unknown[]) => {
+    swarmRevocation.revokeForExecutor(...args);
+    return { workerUuids: [], afterCommit: async () => { swarmRevocation.afterCommit(); } };
+  },
+}));
+
 const mocks = vi.hoisted(() => ({
   db: { $transaction: vi.fn(), user: { findFirst: vi.fn() } },
   session: vi.fn(), superAdmin: vi.fn(), apiKey: vi.fn(),

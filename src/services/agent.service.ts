@@ -8,6 +8,7 @@ import { computeEffectivePermissions } from "@/lib/authz/permissions";
 import type { Permission } from "@/lib/authz/types";
 import { releaseAgentAssignments } from "@/services/agent-assignment-release.service";
 import { publishAccountAccessChanged } from "@/lib/account-access-events";
+import { revokeForExecutor } from "@/services/swarm-revocation.service";
 
 export interface AgentListParams {
   companyUuid: string;
@@ -183,13 +184,16 @@ export async function deleteAgent(companyUuid: string, agentUuid: string, actorU
     if (!agent) return null;
 
     const release = await releaseAgentAssignments(companyUuid, agent.uuid, actorUuid, tx);
+    // Stop the agent's running swarm workers (it may be the executor of another agent's run).
+    const revocation = await revokeForExecutor(tx, { companyUuid, agentUuid: agent.uuid, source: "agent_deleted" });
     const deleted = await tx.agent.delete({ where: { uuid: agent.uuid } });
-    return { deleted, release };
+    return { deleted, release, revocation };
   });
 
   if (!result) return null;
   publishAccountAccessChanged({ companyUuid, agentUuid });
   result.release.publish();
+  await result.revocation.afterCommit();
   return result.deleted;
 }
 
@@ -260,13 +264,21 @@ export async function getApiKey(companyUuid: string, uuid: string, ownerUuid?: s
   });
 }
 
-// Revoke API Key (by UUID)
+// Revoke API Key (by UUID). Revoking any key of an agent also stops the swarm workers
+// that agent executes (add-swarm-cross-agent-delegation §6), in the same transaction.
 export async function revokeApiKey(uuid: string) {
-  const key = await prisma.apiKey.update({
-    where: { uuid },
-    data: { revokedAt: new Date() },
+  const { key, revocation } = await prisma.$transaction(async (tx) => {
+    const key = await tx.apiKey.update({
+      where: { uuid },
+      data: { revokedAt: new Date() },
+    });
+    const revocation = await revokeForExecutor(tx, {
+      companyUuid: key.companyUuid, agentUuid: key.agentUuid, source: "api_key_revoked",
+    });
+    return { key, revocation };
   });
   publishAccountAccessChanged({ companyUuid: key.companyUuid, keyUuid: key.uuid });
+  await revocation.afterCommit();
   return key;
 }
 

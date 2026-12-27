@@ -18,6 +18,7 @@ import { eventBus } from "@/lib/event-bus";
 import logger from "@/lib/logger";
 import { isAgentOwnerEligible } from "@/lib/api-key";
 import { computeEffectivePermissions } from "@/lib/authz/permissions";
+import { canActorAccessProject } from "@/services/project-access.service";
 import { SWARM_WORKER_READ_PERMISSIONS, type SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
 import { SWARM_WORKER_TRIGGER, hasSwarmToken, redactSwarmTurnPayload } from "@/services/swarm-turn-payload";
 import type { Prisma } from "@/generated/prisma/client";
@@ -229,7 +230,15 @@ export async function revokeForRun(
 // ===== Validation =====
 
 export type StaleReason =
-  | "revoked" | "expired" | "superseded" | "worker_terminal" | "run_not_running" | "worker_missing" | "agent_ineligible";
+  | "revoked" | "expired" | "superseded" | "worker_terminal" | "run_not_running" | "worker_missing" | "agent_ineligible"
+  // add-swarm-cross-agent-delegation §6: the main agent's or the executor's owner no longer
+  // has ≥ viewer access to the run's project, checked on every request;
+  | "project_access_lost"
+  // the attempt was revoked by `revokeForExecutor` (its worker failed `executor_revoked`).
+  | "executor_revoked";
+
+/** Worker failure reason written by `revokeForExecutor` (swarm-revocation.service). */
+export const EXECUTOR_REVOKED_REASON = "executor_revoked";
 
 export type WorkerTokenValidation =
   | { ok: SwarmWorkerAuthContext }
@@ -241,18 +250,31 @@ const TERMINAL_WORKER = new Set(["succeeded", "failed", "cancelled"]);
 /**
  * Resolve a `chw_` bearer token. `null` for an unknown hash (write nothing); `stale` for a
  * known credential that no longer authenticates (revoked, expired, superseded attempt,
- * terminal worker, ended run, removed or ineligible agent); `ok` otherwise, with an agent
- * context whose permissions are the agent's own ∩ the five `:read` bits.
+ * terminal worker, ended run, removed or ineligible agent, lost project access of either
+ * owner, revoked executor); `ok` otherwise, with an agent context whose permissions are the
+ * agent's own ∩ the five `:read` bits.
  */
 export async function validateWorkerToken(raw: string, now: Date = new Date()): Promise<WorkerTokenValidation> {
   if (!raw.startsWith(WORKER_TOKEN_PREFIX) || raw.length > MAX_TOKEN_LENGTH) return null;
   const credential = await prisma.swarmWorkerCredential.findUnique({ where: { tokenHash: hashWorkerToken(raw) } });
   if (!credential) return null;
   const stale = (reason: StaleReason) => ({ stale: credential, reason });
-  if (credential.revokedAt) return stale("revoked");
+  const { companyUuid } = credential;
+  if (credential.revokedAt) {
+    // The revocation marker of `revokeForExecutor`: the worker failed `executor_revoked`
+    // for this very attempt.
+    const revokedWorker = await prisma.swarmWorker.findFirst({
+      where: { uuid: credential.workerUuid, companyUuid },
+      select: { failureReason: true, currentAttempt: true },
+    });
+    return stale(
+      revokedWorker?.failureReason === EXECUTOR_REVOKED_REASON && revokedWorker.currentAttempt === credential.attempt
+        ? "executor_revoked"
+        : "revoked",
+    );
+  }
   if (credential.expiresAt.getTime() <= now.getTime()) return stale("expired");
 
-  const { companyUuid } = credential;
   const [worker, run, agent] = await Promise.all([
     prisma.swarmWorker.findFirst({
       where: { uuid: credential.workerUuid, runUuid: credential.runUuid, companyUuid },
@@ -260,7 +282,7 @@ export async function validateWorkerToken(raw: string, now: Date = new Date()): 
     }),
     prisma.swarmRun.findFirst({
       where: { uuid: credential.runUuid, companyUuid },
-      select: { status: true, rootIdeaUuid: true },
+      select: { status: true, rootIdeaUuid: true, projectUuid: true, mainAgentUuid: true },
     }),
     prisma.agent.findFirst({
       where: { uuid: credential.agentUuid, companyUuid },
@@ -272,6 +294,14 @@ export async function validateWorkerToken(raw: string, now: Date = new Date()): 
   if (TERMINAL_WORKER.has(worker.status)) return stale("worker_terminal");
   if (run.status !== "running") return stale("run_not_running");
   if (!agent || !(await isAgentOwnerEligible(agent))) return stale("agent_ineligible");
+  // Both owners — the main agent's (A) and the executor's (B) — must still see the
+  // project. Agents resolve to their owner's membership, so this is the owner check.
+  const subjects = [...new Set([run.mainAgentUuid, agent.uuid])];
+  for (const agentUuid of subjects) {
+    if (!(await canActorAccessProject(companyUuid, { type: "agent", uuid: agentUuid }, run.projectUuid, "viewer"))) {
+      return stale("project_access_lost");
+    }
+  }
 
   const effective = computeEffectivePermissions(agent.roles, agent.permissions);
   const context: AgentAuthContext = {

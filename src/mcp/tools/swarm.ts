@@ -166,10 +166,16 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
         files: z.array(z.string()).optional().describe("Conflicting file paths"),
         detail: z.string().optional().describe("What conflicted and what you did (e.g. merge aborted, branch kept)"),
       })).optional().describe("Writable: workers whose branch could not be merged. Each is logged as a `conflict` run event; do not also list them in merged."),
+      confirmRevokedMerge: z.boolean().optional().describe(
+        "Required to list a worker whose executor was revoked (revokedBranch = true, branch retained) in merged; " +
+        "without it finalize fails 409 revoked_merge_unconfirmed. Pass true ONLY after a human comment explicitly " +
+        "authorised merging that retained branch.",
+      ),
     }),
-  }, async ({ runUuid, status, summary, merged, mergedWorkerUuids, conflicts }) =>
+  }, async ({ runUuid, status, summary, merged, mergedWorkerUuids, conflicts, confirmRevokedMerge }) =>
     call(() => swarm.finalizeRun(auth, runUuid, {
       status, summary, merged: merged ?? [], mergedWorkerUuids: mergedWorkerUuids ?? [], conflicts: conflicts ?? [],
+      confirmRevokedMerge: confirmRevokedMerge ?? false,
     })));
 
   // ===== Worker (chw_ credential only) =====

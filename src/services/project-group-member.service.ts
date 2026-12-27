@@ -5,6 +5,7 @@ import { isProjectMemberRole, levelAtLeast, membershipPrincipal, type ProjectMem
 import { requireGroupOperation } from "@/services/project-group-access.service";
 import { auditGroup, lockGroups, publishGroupAccess } from "@/services/project-group-mutation.service";
 import { implicitGroupAdmin } from "@/services/project-group-implicit-admin.service";
+import { revokeForExecutor } from "@/services/swarm-revocation.service";
 
 export async function listGroupMembers(auth: AuthContext, groupUuid: string) {
   const group = await requireGroupOperation(auth, groupUuid, "read_members");
@@ -75,9 +76,15 @@ async function mutateMember(auth: AuthContext, groupUuid: string, userUuid: stri
     await auditGroup(tx, auth, groupUuid, projectUuids, role === null ? "group_member_removed" : "group_member_changed", { userUuid, beforeRole: existing?.role ?? null, role });
     // The first explicit Admin ends the fallback across every child project.
     const userUuids = [...new Set([userUuid, ...(automaticAdmin && role === "admin" ? [automaticAdmin] : [])])];
-    return { result, projectUuids, userUuids };
+    // A removal / demotion that leaves the user below viewer on a child project stops the
+    // swarm workers of their agents there.
+    const revocation = create ? null : await revokeForExecutor(tx, {
+      companyUuid: auth.companyUuid, ownerUuid: userUuid, projectUuid: projectUuids, source: "project_access",
+    });
+    return { result, projectUuids, userUuids, revocation };
   });
   publishGroupAccess(auth, groupUuid, out.projectUuids, out.userUuids);
+  await out.revocation?.afterCommit();
   return { ...out.result, createdAt: out.result.createdAt.toISOString(), updatedAt: out.result.updatedAt.toISOString() };
 }
 

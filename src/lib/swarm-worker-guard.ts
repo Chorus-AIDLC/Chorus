@@ -2,7 +2,10 @@
 // add-swarm-run-single-agent §3.3 — the deny-by-default guard for requests authenticated
 // with a swarm worker token (`chw_`). A worker may only:
 //   - call the worker tools (context / heartbeat / progress / deliver) of its own attempt;
-//   - read the run's root Idea and that Idea's Proposals, Tasks and Documents.
+//   - call the read tools in SWARM_WORKER_READ_TOOLS (each gated by one of the five `:read`
+//     bits the worker context may carry), with its executor's full read access (any entity
+//     the executor can read in a project its owner can access — the phase-1 root-Idea
+//     subtree restriction was lifted by add-swarm-cross-agent-delegation §6).
 // Everything else — every other MCP tool and every REST route outside
 // `/api/swarm-worker/*` — is rejected with 403 `swarm_worker_forbidden`. The allow-lists
 // below are the ONLY way in, so a newly added tool or route is denied by default.
@@ -42,7 +45,7 @@ export interface SwarmWorkerReadTool {
   permission: Permission;
 }
 
-/** Read tools a worker may call; every call is target-bound through `assertInSwarmScope`. */
+/** Read tools a worker may call; each call runs the `assertInSwarmScope` hook (currently a no-op) and the normal project-access check. */
 export const SWARM_WORKER_READ_TOOLS: Readonly<Record<string, SwarmWorkerReadTool>> = {
   chorus_get_task: { entityType: "task", uuidParam: "taskUuid", permission: "task:read" },
   chorus_get_document: { entityType: "document", uuidParam: "documentUuid", permission: "document:read" },

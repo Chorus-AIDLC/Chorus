@@ -5,6 +5,15 @@ import type { SuperAdminAuthContext } from "@/types/auth";
 import { legacyBcryptFixtures, legacyLocalFixtures } from "@/lib/__tests__/bcrypt-compatibility.fixture";
 import { localAuth, makeLocalTx, makeLocalUser, password, rawToken } from "./local-user.fixture";
 
+// Swarm executor revocation (add-swarm-cross-agent-delegation §6): recorded, never touches the db.
+const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn(), afterCommit: vi.fn() }));
+vi.mock("@/services/swarm-revocation.service", () => ({
+  revokeForExecutor: async (...args: unknown[]) => {
+    swarmRevocation.revokeForExecutor(...args);
+    return { workerUuids: [], afterCommit: async () => { swarmRevocation.afterCommit(); } };
+  },
+}));
+
 const db = vi.hoisted(() => ({ $transaction: vi.fn(), user: { findFirst: vi.fn(), update: vi.fn(), updateMany: vi.fn() } }));
 vi.mock("@/lib/prisma", () => ({ prisma: db }));
 const publishAccess = vi.hoisted(() => vi.fn());
@@ -101,6 +110,26 @@ describe("committed lifecycle access-change publication", () => {
     if (operation === "reset") await service.issueLocalUserCredential(localAuth, "target-a", { purpose: "reset" });
     if (operation === "accept") await accept();
     expect(publishAccess).toHaveBeenCalledExactlyOnceWith({ companyUuid: "tenant-a", userUuid: "target-a" });
+  });
+  it.each(["update", "remove"])("revokes the owner's swarm workers in the %s transaction and flushes after commit", async operation => {
+    let committed = false;
+    db.$transaction.mockImplementation(async (fn: (tx: typeof fixture.tx) => Promise<unknown>) => {
+      const result = await fn(fixture.tx);
+      expect(swarmRevocation.afterCommit).not.toHaveBeenCalled();
+      committed = true;
+      return result;
+    });
+    swarmRevocation.afterCommit.mockImplementation(() => { expect(committed).toBe(true); });
+    if (operation === "update") await service.updateLocalUser(localAuth, "target-a", { status: "disabled" });
+    else await service.removeLocalUser(localAuth, "target-a");
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledExactlyOnceWith(fixture.tx, {
+      companyUuid: "tenant-a", ownerUuid: "target-a", source: "owner_ineligible",
+    });
+    expect(swarmRevocation.afterCommit).toHaveBeenCalledTimes(1);
+  });
+  it("does not revoke swarm workers for an edit that keeps the owner active", async () => {
+    await service.updateLocalUser(localAuth, "target-a", { name: "Changed" });
+    expect(swarmRevocation.revokeForExecutor).not.toHaveBeenCalled();
   });
   it.each(["update", "remove", "reset", "accept"])("never publishes rolled-back %s", async operation => {
     fixture.tx.localUserAudit.create.mockRejectedValue(new Error("audit failed"));

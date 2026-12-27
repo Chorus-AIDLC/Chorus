@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 import { eventBus } from "@/lib/event-bus";
 import { ApiError } from "@/lib/api-handler";
 import * as activityService from "@/services/activity.service";
+import { revokeForExecutor, type ExecutorRevocationResult } from "@/services/swarm-revocation.service";
 import {
   invalidateProjectAccessCache,
   isProjectMemberRole,
@@ -108,6 +109,8 @@ interface LockedMutation<T> {
   result: T;
   activity?: { action: string; value: Record<string, unknown> };
   changedUserUuids?: string[];
+  /** Swarm executor revocation performed in the transaction; flushed after commit. */
+  revocation?: ExecutorRevocationResult;
 }
 
 // Fast-path check (404/403 without opening a transaction), then the locked,
@@ -120,7 +123,7 @@ async function mutateUnderLock<T>(
 ): Promise<T> {
   await requireProjectOperation(auth, projectUuid, op);
 
-  const { result, publish, changedUserUuids } = await prisma.$transaction(async (tx) => {
+  const { result, publish, changedUserUuids, revocation } = await prisma.$transaction(async (tx) => {
     await lockProjectAccess(tx, auth.companyUuid, projectUuid);
     const project = await assertOperationUnderLock(tx, auth, projectUuid, op);
     const out = await fn(tx, project);
@@ -137,7 +140,7 @@ async function mutateUnderLock<T>(
         value: out.activity.value,
       }));
     }
-    return { result: out.result, publish, changedUserUuids: out.changedUserUuids };
+    return { result: out.result, publish, changedUserUuids: out.changedUserUuids, revocation: out.revocation };
   });
 
   if (changedUserUuids) {
@@ -153,6 +156,7 @@ async function mutateUnderLock<T>(
     });
   }
   publish?.();
+  await revocation?.afterCommit();
   return result;
 }
 
@@ -323,8 +327,13 @@ export async function updateMemberRole(
       select: { uuid: true, userUuid: true, role: true },
     });
     if (member.role === "admin") await assertAdminRemains(tx, projectUuid);
+    // A demotion that leaves the user below viewer stops the swarm workers of their agents.
+    const revocation = await revokeForExecutor(tx, {
+      companyUuid: auth.companyUuid, ownerUuid: userUuid, projectUuid, source: "project_access",
+    });
     return {
       result: updated,
+      revocation,
       activity: {
         action: "project_member_role_changed",
         value: { userUuid, fromRole: member.role, toRole: role },
@@ -347,7 +356,12 @@ export async function removeMember(auth: AuthContext, projectUuid: string, userU
 
     await tx.projectMember.delete({ where: { uuid: member.uuid } });
     if (member.role === "admin") await assertAdminRemains(tx, projectUuid);
+    // Losing project access (as A's or B's owner) stops the swarm workers of their agents.
+    const revocation = await revokeForExecutor(tx, {
+      companyUuid: auth.companyUuid, ownerUuid: userUuid, projectUuid, source: "project_access",
+    });
     return {
+      revocation,
       result: { uuid: member.uuid, userUuid },
       activity: { action: "project_member_removed", value: { userUuid, role: member.role } },
       changedUserUuids: [userUuid],
