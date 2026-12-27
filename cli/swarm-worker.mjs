@@ -375,6 +375,11 @@ export function classifySwarmExit({ killReason = null, nativeBudgetHit = false, 
   return exitCode === 0 ? "exited" : "crashed";
 }
 
+// ===== Exit diagnostics (add-swarm-cross-agent-delegation §7) =====
+
+// One redaction for the daemon and the server: cli/swarm-diagnostic.mjs.
+export { SWARM_DIAGNOSTIC_LIMIT, redactSwarmDiagnostic, swarmExitWakeError } from "./swarm-diagnostic.mjs";
+
 // ===== REST =====
 
 /**
@@ -431,8 +436,10 @@ export function createSwarmRestClient(opts) {
   return {
     received: (attemptUuid) => daemonReport("received", attemptUuid, {}),
     ack: (attemptUuid, body) => daemonReport("ack", attemptUuid, body),
-    exit: (attemptUuid, { exitReason, pidGone = true, detail, connectionUuid } = {}) =>
-      daemonReport("exit", attemptUuid, { exitReason, pidGone, ...(detail ? { detail } : {}) }, connectionUuid),
+    exit: (attemptUuid, { exitReason, pidGone = true, detail, wakeError, connectionUuid } = {}) =>
+      daemonReport("exit", attemptUuid, {
+        exitReason, pidGone, ...(detail ? { detail } : {}), ...(wakeError ? { wakeError } : {}),
+      }, connectionUuid),
     /** The daemon's check of a writable delivery's commit (asked for by the exit response's `verify`). */
     verify: (attemptUuid, body) => daemonReport("verify", attemptUuid, body),
     /** The worker heartbeat, sent with the attempt's own `chw_` token. */

@@ -39,16 +39,50 @@ export function hashWorkerToken(raw: string): string {
   return createHash("sha256").update(raw).digest("hex");
 }
 
-/** `<agent name> · worker <n>` — the audit label of every worker action. */
-export function swarmWorkerLabel(agentName: string | null | undefined, workerIndex: number | null | undefined): string {
-  return `${agentName || "agent"} · worker ${workerIndex ?? "?"}`;
+/**
+ * `<executor> · worker <n>` — the audit label of every worker action — plus
+ * ` (delegated by <main agent>)` when the worker runs on another agent than the run's
+ * main agent (add-swarm-cross-agent-delegation §7). Pass `delegatedBy` only then.
+ */
+export function swarmWorkerLabel(
+  agentName: string | null | undefined,
+  workerIndex: number | null | undefined,
+  delegatedBy?: string | null,
+): string {
+  const label = `${agentName || "agent"} · worker ${workerIndex ?? "?"}`;
+  return delegatedBy ? `${label} (delegated by ${delegatedBy})` : label;
+}
+
+/** The run's main agent, plus its name when it is not the executor (a delegated worker). */
+export interface SwarmDelegator {
+  initiatorAgentUuid: string;
+  /** The main agent's name, or null when the worker is not delegated. */
+  initiatorName: string | null;
+}
+
+type AgentNameReader = { agent: { findFirst: Tx["agent"]["findFirst"] } };
+
+/**
+ * Who delegated a worker: the run's main agent and, when it differs from the executor,
+ * its name for the `(delegated by …)` label. One read, only for a delegated worker.
+ */
+export async function resolveSwarmDelegator(
+  db: AgentNameReader,
+  run: { companyUuid: string; mainAgentUuid: string },
+  executorAgentUuid: string,
+): Promise<SwarmDelegator> {
+  if (run.mainAgentUuid === executorAgentUuid) return { initiatorAgentUuid: run.mainAgentUuid, initiatorName: null };
+  const agent = await db.agent.findFirst({ where: { uuid: run.mainAgentUuid, companyUuid: run.companyUuid }, select: { name: true } });
+  return { initiatorAgentUuid: run.mainAgentUuid, initiatorName: agent?.name || "agent" };
 }
 
 /**
- * Audit identity of a worker request, derived only from the credential-bound context:
- * Activity `sessionName` and event `actorLabel` are the same `<agent> · worker <n>`.
+ * Audit identity of a worker request, derived only from the credential-bound context and
+ * the run's main agent: the actor is the executor (the credential's agent); Activity
+ * `sessionName` and event `actorLabel` are the same `<executor> · worker <n>` label, with
+ * ` (delegated by <main agent>)` for a delegated worker.
  */
-export function swarmWorkerAudit(auth: SwarmWorkerAuthContext): {
+export function swarmWorkerAudit(auth: SwarmWorkerAuthContext, delegator?: SwarmDelegator | null): {
   actorType: "agent";
   actorUuid: string;
   sessionName: string;
@@ -56,8 +90,10 @@ export function swarmWorkerAudit(auth: SwarmWorkerAuthContext): {
   runUuid: string;
   workerUuid: string;
   attempt: number;
+  initiatorAgentUuid: string;
+  executorAgentUuid: string;
 } {
-  const label = swarmWorkerLabel(auth.agentName, auth.swarmWorker.workerIndex);
+  const label = swarmWorkerLabel(auth.agentName, auth.swarmWorker.workerIndex, delegator?.initiatorName);
   return {
     actorType: "agent",
     actorUuid: auth.actorUuid,
@@ -66,6 +102,8 @@ export function swarmWorkerAudit(auth: SwarmWorkerAuthContext): {
     runUuid: auth.swarmWorker.runUuid,
     workerUuid: auth.swarmWorker.workerUuid,
     attempt: auth.swarmWorker.attempt,
+    initiatorAgentUuid: delegator?.initiatorAgentUuid ?? auth.actorUuid,
+    executorAgentUuid: auth.actorUuid,
   };
 }
 
@@ -281,14 +319,19 @@ export async function recordStaleRejection(
     const { appendEvent, lockRun } = await import("@/services/swarm-run.service");
     const result = await prisma.$transaction(async (tx) => {
       const run = await lockRun(tx, credential.companyUuid, credential.runUuid);
-      const [worker, agent] = await Promise.all([
+      const [worker, agent, delegator] = await Promise.all([
         tx.swarmWorker.findFirst({ where: { uuid: credential.workerUuid, companyUuid: credential.companyUuid }, select: { index: true } }),
         tx.agent.findFirst({ where: { uuid: credential.agentUuid, companyUuid: credential.companyUuid }, select: { name: true } }),
+        resolveSwarmDelegator(tx, run, credential.agentUuid),
       ]);
       const { duplicate } = await appendEvent(tx, run, {
         type: "delivery_rejected_stale",
         dedupeKey,
-        actor: { actorType: "worker", actorUuid: credential.agentUuid, actorLabel: swarmWorkerLabel(agent?.name, worker?.index) },
+        actor: {
+          actorType: "worker",
+          actorUuid: credential.agentUuid,
+          actorLabel: swarmWorkerLabel(agent?.name, worker?.index, delegator.initiatorName),
+        },
         workerUuid: credential.workerUuid,
         attempt: credential.attempt,
         payload: {
