@@ -94,11 +94,14 @@ describe("swarm executor recommendation on a real database", () => {
     }
   });
 
+  // The git common dir every connection serves unless a test says otherwise.
+  const REPO = "gitCommonDir=/repo/.git";
+
   async function connect(agentUuid: string, options: { host?: string; capabilities?: string[]; online?: boolean } = {}) {
     await db.daemonConnection.create({ data: {
       companyUuid, agentUuid, clientType: "claude_code", status: options.online === false ? "offline" : "online",
       host: options.host ?? "box", cwd: `/repo-${agentUuid.slice(0, 4)}`, lastSeenAt: new Date(),
-      capabilities: options.capabilities ?? ["swarmWorker"],
+      capabilities: options.capabilities ?? ["swarmWorker", REPO],
     } });
   }
 
@@ -200,6 +203,18 @@ describe("swarm executor recommendation on a real database", () => {
     await bindTeam({ development: [leoUuid, tomUuid] });
     await connect(leoUuid, { host: "elsewhere" });
     await connect(tomUuid, { capabilities: ["swarmWorker", "swarmReadonlyOnly"] });
+    const detail = await startOnTask(writable({ candidateAgentUuids: [leoUuid, tomUuid], maxWorkers: 1 }, 1));
+    expect(picks(detail)).toEqual([[mainUuid, "default", "main_agent_minimum_load"]]);
+  });
+
+  it("writable: a delegate in another repository, or reporting none, is never recommended", async () => {
+    await bindTeam({ development: [leoUuid, tomUuid] });
+    await connect(leoUuid, { capabilities: ["swarmWorker", "gitCommonDir=/other-clone/.git"] });
+    await connect(tomUuid, { capabilities: ["swarmWorker"] });
+    const listed = await executors.listSwarmExecutors(main, { targetType: "task", targetUuid: taskUuid, mode: "writable" });
+    const byUuid = new Map(listed.candidates.map((c) => [c.agentUuid, c]));
+    expect(byUuid.get(leoUuid)).toMatchObject({ swarmCapable: true, writableCapable: false });
+    expect(byUuid.get(tomUuid)).toMatchObject({ swarmCapable: true, writableCapable: false });
     const detail = await startOnTask(writable({ candidateAgentUuids: [leoUuid, tomUuid], maxWorkers: 1 }, 1));
     expect(picks(detail)).toEqual([[mainUuid, "default", "main_agent_minimum_load"]]);
   });

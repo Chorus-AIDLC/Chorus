@@ -23,7 +23,7 @@ import { AGENT_TEAM_ROLES, type AgentTeamRole } from "@/lib/agent-team-roles";
 import type { AuthContext } from "@/types/auth";
 import type { ProjectAgentTeamDto } from "@/types/project-agent-team";
 import { canActorAccessProject, requireEntityAccess } from "@/services/project-access.service";
-import { isEffectivelyOnline } from "@/services/daemon-connection.service";
+import { gitCommonDirOf, isEffectivelyOnline } from "@/services/daemon-connection.service";
 import { enrichAgentLiveness, type Mentionable } from "@/services/mention.service";
 import { getProjectAgentTeam } from "@/services/project-agent-team.service";
 import { getIdeaTeamContext } from "@/services/idea-team.service";
@@ -182,15 +182,28 @@ async function loadExecutorFacts(input: {
   const now = Date.now();
   const defaultPool = new Set([mainAgentUuid, ...(team?.roles.worker ?? []).map((member) => member.agentUuid)]);
 
+  const isLiveWritable = (row: (typeof connections)[number]) =>
+    isEffectivelyOnline(row.status, row.lastSeenAt, now) && !row.capabilities.includes(SWARM_READONLY_ONLY_CAPABILITY);
+  // The repositories the main agent serves on the run host (each connection's reported
+  // `gitCommonDir`). A delegate writes into the main agent's repository, so it must be on the
+  // same host AND report one of these — the dispatcher otherwise fails it
+  // `executor_repo_mismatch` (design §5), so listing it as writable would only invite that.
+  const mainRepos = new Set(connections
+    .filter((row) => row.agentUuid === mainAgentUuid && row.host === input.executionHost && isLiveWritable(row))
+    .map((row) => gitCommonDirOf(row.capabilities))
+    .filter((dir): dir is string => dir !== null));
+
   const candidates = new Map<string, SwarmExecutorCandidate>();
   for (const agent of sameOwner) {
     const live = connections.filter((row) => row.agentUuid === agent.uuid && isEffectivelyOnline(row.status, row.lastSeenAt, now));
     const writableRows = live.filter((row) => !row.capabilities.includes(SWARM_READONLY_ONLY_CAPABILITY));
     const isMainAgent = agent.uuid === mainAgentUuid;
-    // A delegate writes into the main agent's repository, so it must be on the same host.
     const writableCapable = isMainAgent
       ? writableRows.length > 0
-      : input.executionHost !== null && writableRows.some((row) => row.host === input.executionHost);
+      : input.executionHost !== null && writableRows.some((row) => {
+        const repo = gitCommonDirOf(row.capabilities);
+        return row.host === input.executionHost && repo !== null && mainRepos.has(repo);
+      });
     const eligible = isMainAgent || ((await isAgentOwnerEligible(agent)) &&
       (await canActorAccessProject(companyUuid, { type: "agent", uuid: agent.uuid }, projectUuid, "viewer")));
     const liveness = presence.find((entry) => entry.uuid === agent.uuid);
