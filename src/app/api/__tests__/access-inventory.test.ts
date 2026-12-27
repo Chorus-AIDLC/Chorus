@@ -101,6 +101,7 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/swarm-runs/[uuid]/events/route.ts": "swarm event log; run project viewer access checked in swarm-run.service",
   "src/app/api/swarm-runs/[uuid]/confirm/route.ts": "swarm confirm; user editor access on project and target checked in swarm-run.service",
   "src/app/api/swarm-runs/[uuid]/cancel/route.ts": "swarm cancel; main agent / project editor checked in swarm-run.service",
+  "src/app/api/swarm-runs/[uuid]/revoked-merge/route.ts": "revoked-branch merge confirmation; run project viewer / editor access + main agent owner checked in swarm-revoked-merge.service",
   "src/app/api/daemon/swarm-attempts/[uuid]/received/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
   "src/app/api/daemon/swarm-attempts/[uuid]/ack/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
   "src/app/api/daemon/swarm-attempts/[uuid]/exit/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",

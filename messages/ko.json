@@ -2737,7 +2737,10 @@
       "attempt_lost": "시도 유실",
       "attempt_timed_out": "시도 시간 초과",
       "request_created": "목표 요청됨",
-      "launched": "에이전트가 시작함"
+      "launched": "에이전트가 시작함",
+      "executor_revoked": "실행 에이전트 취소",
+      "swarm_delegation_dispatched": "위임됨",
+      "revoked_merge_confirmed": "취소된 브랜치 병합 허용"
     },
     "eligibility": {
       "checking": "Swarm을 사용할 수 있는지 확인하는 중…",
@@ -2764,7 +2767,10 @@
       "not_main_agent": "메인 에이전트만 이 작업을 할 수 있습니다",
       "no_capable_daemon": "메인 에이전트에 온라인 상태의 Swarm 지원 데몬이 없습니다",
       "no_root_idea": "대상이 Idea에 연결되어 있지 않습니다",
-      "unauthorized": "세션이 만료되었습니다. 다시 로그인하세요"
+      "unauthorized": "세션이 만료되었습니다. 다시 로그인하세요",
+      "executor_not_same_owner": "워커는 메인 에이전트와 소유자가 같은 에이전트에서만 실행할 수 있습니다.",
+      "executor_not_in_pool": "해당 에이전트는 이 실행의 에이전트 풀에 없습니다.",
+      "executor_ineligible": "해당 에이전트는 여기서 실행할 수 없습니다(프로젝트 권한이 없거나 소유자가 비활성 상태)."
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3009,7 +3015,9 @@
       "completed": "모든 워커가 끝났고 에이전트가 결과를 검토하고 있습니다",
       "finalized": "에이전트가 최종 결과를 작성했습니다",
       "cancelled": "Swarm이 취소되었습니다",
-      "withReason": "{text}: {reason}"
+      "withReason": "{text}: {reason}",
+      "executor_revoked": "{worker}의 실행 에이전트가 권한을 잃었습니다",
+      "revoked_merge_confirmed": "소유자가 {worker}의 보존된 브랜치 병합을 허용했습니다"
     },
     "cancel": {
       "run": "실행 취소",
@@ -3070,7 +3078,11 @@
         "aggregation_timeout": "메인 에이전트가 24시간 이내에 마무리하지 않음",
         "worktree_dirty": "워크트리에 커밋되지 않은 변경 사항이 있음",
         "start_head_diverged": "워크트리 HEAD가 더 이상 기준 커밋에서 파생되지 않음",
-        "writable_requires_yolo": "데몬이 chorus 모드(읽기 전용)로 실행 중입니다. 쓰기 가능 실행에는 yolo 모드 데몬이 필요합니다"
+        "writable_requires_yolo": "데몬이 chorus 모드(읽기 전용)로 실행 중입니다. 쓰기 가능 실행에는 yolo 모드 데몬이 필요합니다",
+        "executor_revoked": "실행 에이전트의 권한이 취소되었습니다",
+        "executor_repo_mismatch": "실행 에이전트가 메인 에이전트의 저장소에 없습니다",
+        "no_capable_daemon": "사용 가능한 에이전트 컴퓨터가 없습니다",
+        "project_access_lost": "프로젝트 권한을 잃었습니다"
       },
       "worktree": {
         "active": "사용 중",
@@ -3102,6 +3114,85 @@
     "sessionLink": {
       "partOf": "소속 Swarm: {goal}"
     },
-    "theAgentSubject": "에이전트"
+    "theAgentSubject": "에이전트",
+    "executor": {
+      "label": "실행 에이전트",
+      "unknown": "알 수 없는 에이전트",
+      "kind": {
+        "research": "조사",
+        "development": "개발",
+        "review": "리뷰"
+      },
+      "source": {
+        "plan": "지정",
+        "recommended": "추천",
+        "default": "기본"
+      },
+      "enforcement": "읽기 전용: {readonly} · 예산: {budget}",
+      "enforcementPending": "시작 후 제약 수준 표시",
+      "reconfirm": "이 계획 버전에서 실행 에이전트가 변경되었습니다. 실행 전에 다시 확인하세요.",
+      "enforcementWritable": "쓰기 가능 · 예산: {budget}"
+    },
+    "agents": {
+      "title": "에이전트",
+      "hint": "워커는 선택한 에이전트에서 실행될 수 있습니다. 담당자는 항상 포함됩니다.",
+      "selected": "에이전트 {count}개 선택됨",
+      "loading": "에이전트를 불러오는 중…",
+      "teamPaused": "이 아이디어의 Team이 일시 중지되어 모든 워커를 담당자가 실행합니다.",
+      "group": {
+        "assignee": "담당자",
+        "worker": "Team · 워커",
+        "development": "Team · 개발",
+        "review": "Team · 리뷰",
+        "product": "Team · 프로덕트",
+        "other": "내 다른 에이전트"
+      },
+      "online": "온라인",
+      "offline": "오프라인",
+      "fixed": "항상 포함",
+      "capable": "swarm 지원",
+      "notCapable": "swarm 미지원",
+      "load": "{count, plural, =0 {대기 중} other {#개 실행 중}}",
+      "reason": {
+        "ineligible": "여기서 실행할 수 없음: 프로젝트 권한이 없거나 소유자가 비활성 상태입니다",
+        "offline": "오프라인: 이 에이전트의 데몬을 시작해야 선택할 수 있습니다",
+        "not_capable": "데몬이 이 모드의 swarm 워커를 실행할 수 없습니다"
+      }
+    },
+    "diagnostic": {
+      "title": "종료 진단",
+      "exitCode": "종료 코드 {code}",
+      "signal": "시그널 {signal}"
+    },
+    "revoked": {
+      "title": "실행 에이전트 권한 취소 후 보존된 브랜치",
+      "description": "실행 에이전트가 {branch}에 커밋한 뒤 권한을 잃었습니다. 브랜치와 워크트리는 보존되며 소유자가 확인한 후에만 병합됩니다.",
+      "merge": "보존된 브랜치 병합",
+      "confirmTitle": "이 브랜치 병합을 허용할까요?",
+      "confirmDescription": "메인 에이전트가 실행을 마무리할 때 {worker}의 {branch}를 병합할 수 있게 됩니다. 이 커밋은 나중에 권한이 취소된 실행 에이전트가 만든 것이므로 먼저 검토하세요.",
+      "keep": "병합하지 않음",
+      "confirmed": "병합을 허용했습니다. 메인 에이전트가 이제 브랜치를 병합할 수 있습니다.",
+      "confirmedBadge": "병합 허용됨",
+      "ownerOnly": "메인 에이전트의 소유자만 이 병합을 허용할 수 있습니다.",
+      "closed": "이 실행은 더 이상 브랜치를 병합할 수 없습니다."
+    }
+  },
+  "ideaTeamSection": {
+    "title": "Team",
+    "state": {
+      "active": "활성",
+      "paused": "일시 중지"
+    },
+    "pausedBecause": "일시 중지: {reason}",
+    "reason": {
+      "orchestrator_ineligible": "오케스트레이터가 더 이상 이 프로젝트의 아이디어를 편집할 수 없습니다",
+      "unknown": "알 수 없는 이유"
+    },
+    "orchestrator": "오케스트레이터",
+    "productDelegate": "프로덕트 위임",
+    "noProductDelegate": "위임 안 됨",
+    "none": "없음",
+    "onlinePerRole": "역할별 온라인 에이전트",
+    "onlineCount": "{online}/{total} 온라인"
   }
 }

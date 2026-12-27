@@ -2737,7 +2737,10 @@
       "attempt_lost": "尝试丢失",
       "attempt_timed_out": "尝试超时",
       "request_created": "已提交目标",
-      "launched": "智能体已启动"
+      "launched": "智能体已启动",
+      "executor_revoked": "执行 Agent 被撤销",
+      "swarm_delegation_dispatched": "已委派",
+      "revoked_merge_confirmed": "已允许合并撤销分支"
     },
     "eligibility": {
       "checking": "正在检查是否可以使用 Swarm…",
@@ -2764,7 +2767,10 @@
       "not_main_agent": "只有主 Agent 可以执行此操作",
       "no_capable_daemon": "主 Agent 当前没有在线的、支持 Swarm 的守护进程",
       "no_root_idea": "该目标未关联到 Idea",
-      "unauthorized": "会话已过期，请重新登录"
+      "unauthorized": "会话已过期，请重新登录",
+      "executor_not_same_owner": "worker 只能在与主 Agent 同一所有者的 Agent 上运行。",
+      "executor_not_in_pool": "该 Agent 不在此运行的 Agent 池中。",
+      "executor_ineligible": "该 Agent 无法在此运行（没有项目权限，或其所有者已停用）。"
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3009,7 +3015,9 @@
       "completed": "所有工作者已完成，智能体正在审阅结果",
       "finalized": "智能体已写出最终结果",
       "cancelled": "Swarm 已取消",
-      "withReason": "{text}：{reason}"
+      "withReason": "{text}：{reason}",
+      "executor_revoked": "{worker} 的执行 Agent 失去了权限",
+      "revoked_merge_confirmed": "所有者允许合并 {worker} 保留的分支"
     },
     "cancel": {
       "run": "取消运行",
@@ -3070,7 +3078,11 @@
         "aggregation_timeout": "主 Agent 未在 24 小时内完成汇总",
         "worktree_dirty": "工作树中有未提交的更改",
         "start_head_diverged": "工作树 HEAD 已不再基于基准提交",
-        "writable_requires_yolo": "守护进程运行在 chorus 模式（仅只读）；可写运行需要 yolo 模式的守护进程"
+        "writable_requires_yolo": "守护进程运行在 chorus 模式（仅只读）；可写运行需要 yolo 模式的守护进程",
+        "executor_revoked": "执行 Agent 的权限已被撤销",
+        "executor_repo_mismatch": "执行 Agent 不在主 Agent 的代码仓库上",
+        "no_capable_daemon": "没有可用的 Agent 电脑",
+        "project_access_lost": "已失去项目权限"
       },
       "worktree": {
         "active": "使用中",
@@ -3102,6 +3114,85 @@
     "sessionLink": {
       "partOf": "所属 Swarm：{goal}"
     },
-    "theAgentSubject": "智能体"
+    "theAgentSubject": "智能体",
+    "executor": {
+      "label": "执行 Agent",
+      "unknown": "未知 Agent",
+      "kind": {
+        "research": "调研",
+        "development": "开发",
+        "review": "评审"
+      },
+      "source": {
+        "plan": "指定",
+        "recommended": "推荐",
+        "default": "默认"
+      },
+      "enforcement": "只读：{readonly} · 预算：{budget}",
+      "enforcementPending": "开始运行后显示约束级别",
+      "reconfirm": "此版本计划更换了执行 Agent，运行前需要重新确认。",
+      "enforcementWritable": "可写 · 预算：{budget}"
+    },
+    "agents": {
+      "title": "Agent",
+      "hint": "worker 可在所选 Agent 上运行。负责人始终包含在内。",
+      "selected": "已选 {count} 个 Agent",
+      "loading": "正在加载你的 Agent…",
+      "teamPaused": "此想法的 Team 已暂停，所有 worker 由负责人运行。",
+      "group": {
+        "assignee": "负责人",
+        "worker": "Team · 执行者",
+        "development": "Team · 开发",
+        "review": "Team · 评审",
+        "product": "Team · 产品",
+        "other": "你的其他 Agent"
+      },
+      "online": "在线",
+      "offline": "离线",
+      "fixed": "始终包含",
+      "capable": "支持 swarm",
+      "notCapable": "不支持 swarm",
+      "load": "{count, plural, =0 {空闲} other {# 个进行中}}",
+      "reason": {
+        "ineligible": "无法在此运行：没有项目权限，或其所有者已停用",
+        "offline": "离线：启动此 Agent 的守护进程后才能选择",
+        "not_capable": "其守护进程无法以此模式运行 swarm worker"
+      }
+    },
+    "diagnostic": {
+      "title": "退出诊断",
+      "exitCode": "退出码 {code}",
+      "signal": "信号 {signal}"
+    },
+    "revoked": {
+      "title": "执行 Agent 权限被撤销后保留的分支",
+      "description": "执行 Agent 已提交到 {branch}，随后失去了权限。分支和工作树已保留，只有所有者确认后才会合并。",
+      "merge": "合并保留的分支",
+      "confirmTitle": "允许合并此分支？",
+      "confirmDescription": "主 Agent 在完成运行时将被允许合并 {worker} 的 {branch}。该提交由之后被撤销权限的执行 Agent 完成，请先审查。",
+      "keep": "保持不合并",
+      "confirmed": "已允许合并，主 Agent 现在可以合并该分支。",
+      "confirmedBadge": "已允许合并",
+      "ownerOnly": "只有主 Agent 的所有者可以允许此合并。",
+      "closed": "此运行已无法再合并分支。"
+    }
+  },
+  "ideaTeamSection": {
+    "title": "Team",
+    "state": {
+      "active": "运行中",
+      "paused": "已暂停"
+    },
+    "pausedBecause": "已暂停：{reason}",
+    "reason": {
+      "orchestrator_ineligible": "编排者已无法编辑此项目的想法",
+      "unknown": "未知原因"
+    },
+    "orchestrator": "编排者",
+    "productDelegate": "产品委派",
+    "noProductDelegate": "未委派",
+    "none": "无",
+    "onlinePerRole": "各角色在线 Agent",
+    "onlineCount": "{online}/{total} 在线"
   }
 }

@@ -35,13 +35,14 @@ import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
-import type { SwarmMode, SwarmPlanInput, SwarmRunDetailDTO } from "@/services/swarm-run.types";
+import type { SwarmMode, SwarmPlanInput, SwarmRunDetailDTO, SwarmRunEventDTO } from "@/services/swarm-run.types";
 import {
   cancelSwarmRun,
   confirmSwarmRun,
   fetchSwarmEligibility,
   fetchSwarmRun,
   newIdempotencyKey,
+  replaySwarmEvents,
   requestSwarmRun,
   startSwarmRun,
   swarmErrorText,
@@ -51,6 +52,8 @@ import {
 import { useSwarmModalOptional, type SwarmPlanTarget } from "./swarm-modal-context";
 import { BudgetLine, PlanSummary, planSummaryFromRun } from "./plan-summary";
 import { deriveSwarmHealth, HEALTH_PILL } from "./swarm-health";
+import { AgentPoolSelect, useAgentPool } from "./agent-pool-select";
+import { executorsChangedInLatestPlan } from "./executor-chip";
 import { BUDGET_TIERS, DEFAULT_TIER, SWARM_CALLOUT, SWARM_CONFIRM_BUTTON, tierBudgets, type BudgetTierName } from "./swarm-status";
 
 export { usdEnforcementFor } from "./plan-summary";
@@ -197,6 +200,9 @@ function CreatePlanDialog({
   const writableUnavailable = eligibility?.writableAvailable === false;
   const clientType = eligibility?.connection?.clientType ?? null;
   const budgets = tierBudgets(tier, draft.workers.length, Math.floor(Number(draft.maxAttempts) || 1));
+  // The owner's Agents multi-select (hidden for anyone else: their run uses the default pool).
+  const pool = useAgentPool(target.targetType, target.targetUuid, ownPlan ? draft.mode : "readonly");
+  const candidateAgentUuids = pool.selection.visible ? pool.selection.candidateAgentUuids : undefined;
 
   const submit = async () => {
     if (inFlight.current || problem) return;
@@ -204,8 +210,14 @@ function CreatePlanDialog({
     setSubmitting(true);
     setError(null);
     const result = ownPlan
-      ? await startSwarmRun({ targetType: target.targetType, targetUuid: target.targetUuid, plan: draftToPlan(draft, tier), idempotencyKey })
-      : await requestSwarmRun({ targetType: target.targetType, targetUuid: target.targetUuid, request: { goal: goal.trim(), budgetTier: tier }, idempotencyKey });
+      ? await startSwarmRun({
+        targetType: target.targetType, targetUuid: target.targetUuid, idempotencyKey,
+        plan: { ...draftToPlan(draft, tier), ...(candidateAgentUuids ? { candidateAgentUuids } : {}) },
+      })
+      : await requestSwarmRun({
+        targetType: target.targetType, targetUuid: target.targetUuid, idempotencyKey,
+        request: { goal: goal.trim(), budgetTier: tier, ...(candidateAgentUuids ? { candidateAgentUuids } : {}) },
+      });
     if (result.ok) {
       toast.success(t(ownPlan ? "plan.started" : "request.submitted"));
       onClose();
@@ -283,6 +295,16 @@ function CreatePlanDialog({
             <p className="text-xs text-muted-foreground" data-testid="swarm-request-hint">
               {t("request.hint", { maxWorkers: PLAN_LIMITS.maxWorkers })}
             </p>
+
+            {pool.state !== "hidden" && (
+              <AgentPoolSelect
+                list={pool.list}
+                mode={ownPlan ? draft.mode : "readonly"}
+                selected={pool.selected}
+                onChange={pool.setSelected}
+                loading={pool.state === "loading"}
+              />
+            )}
 
             <Collapsible open={ownPlan} onOpenChange={(open) => { setOwnPlan(open); setError(null); }}>
               <CollapsibleTrigger asChild>
@@ -457,6 +479,7 @@ function ConfirmPlanDialog({
   const [run, setRun] = useState<SwarmRunDetailDTO | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [eligibility, setEligibility] = useState<SwarmEligibility | null>(null);
+  const [events, setEvents] = useState<SwarmRunEventDTO[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"confirm" | "cancel" | null>(null);
   const [idempotencyKey] = useState(newIdempotencyKey);
@@ -470,6 +493,10 @@ function ConfirmPlanDialog({
         setRun(r.data);
         void fetchSwarmEligibility(r.data.targetType as SwarmPlanTarget["targetType"], r.data.targetUuid).then((e) => {
           if (!cancelled && e.ok) setEligibility(e.data);
+        });
+        // The plan history says whether the latest version changed an executor.
+        void replaySwarmEvents(r.data.uuid, 0).then((e) => {
+          if (!cancelled && e.ok) setEvents(e.data);
         });
       } else setLoadError(serverError(r));
     });
@@ -527,7 +554,12 @@ function ConfirmPlanDialog({
                     {t("plan.writableUnavailable")}
                   </p>
                 )}
-                <PlanSummary plan={planSummaryFromRun(run)} clientType={eligibility?.connection?.clientType ?? null} planVersion={run.planVersion} />
+                <PlanSummary
+                  plan={planSummaryFromRun(run)}
+                  clientType={eligibility?.connection?.clientType ?? null}
+                  planVersion={run.planVersion}
+                  executorsChanged={pending && executorsChangedInLatestPlan(events)}
+                />
                 {!pending && <p className="text-xs text-muted-foreground">{t("plan.notPending")}</p>}
               </>
             )}

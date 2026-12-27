@@ -61,7 +61,11 @@ import type {
   SwarmUsageDTO,
   SwarmWorkerDTO,
 } from "@/services/swarm-run.types";
-import { cancelSwarmRun, fetchIdeaSwarmRuns, fetchSwarmRun, mergeEvents, replaySwarmEvents, swarmErrorText } from "./swarm-client";
+import {
+  cancelSwarmRun, confirmRevokedMerge, fetchIdeaSwarmRuns, fetchRevokedMergeAccess, fetchSwarmRun, mergeEvents, replaySwarmEvents,
+  swarmErrorText,
+} from "./swarm-client";
+import { ExecutorCell, executorInfoOf, executorsChangedInLatestPlan } from "./executor-chip";
 import { useSwarmModalOptional } from "./swarm-modal-context";
 import { codeLabel, enumLabel, useSwarmFormat, type SwarmFormat } from "./swarm-format";
 import {
@@ -106,8 +110,40 @@ const AGGREGATION_TTL_MS = 24 * 60 * 60 * 1000; // SWARM_AGGREGATION_TTL_MS
 export const NOTABLE_EVENTS = new Set([
   "request_created", "launched", "confirmed", "retry", "heartbeat_stalled", "no_capable_daemon", "budget_warning",
   "worker_succeeded", "worker_failed", "worker_cancelled", "attempt_lost", "attempt_timed_out", "conflict",
-  "worktree_retained", "completed", "finalized", "cancelled",
+  "worktree_retained", "completed", "finalized", "cancelled", "executor_revoked", "revoked_merge_confirmed",
 ]);
+
+export interface ExitDiagnostic {
+  exitCode: number | null;
+  signal: string | null;
+  reason: string | null;
+  summary: string | null;
+}
+
+/** The redacted exit diagnostic an attempt-end event carries (add-swarm-cross-agent-delegation §7). */
+export function diagnosticOf(payload: unknown): ExitDiagnostic | null {
+  const raw = payload && typeof payload === "object" ? (payload as { diagnostic?: unknown }).diagnostic : null;
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as Record<string, unknown>;
+  const diagnostic: ExitDiagnostic = {
+    exitCode: typeof d.exitCode === "number" ? d.exitCode : null,
+    signal: typeof d.signal === "string" && d.signal ? d.signal : null,
+    reason: typeof d.reason === "string" && d.reason ? d.reason : null,
+    summary: typeof d.summary === "string" && d.summary ? d.summary : null,
+  };
+  return diagnostic.exitCode === null && !diagnostic.signal && !diagnostic.summary && !diagnostic.reason ? null : diagnostic;
+}
+
+/** The newest diagnostic for a worker (optionally one attempt). */
+export function latestDiagnostic(events: readonly SwarmRunEventDTO[], workerUuid: string, attempt?: number): ExitDiagnostic | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.workerUuid !== workerUuid || (attempt !== undefined && e.attempt !== attempt)) continue;
+    const diagnostic = diagnosticOf(e.payload);
+    if (diagnostic) return diagnostic;
+  }
+  return null;
+}
 
 function subscribeMobile(onChange: () => void) {
   if (typeof window === "undefined" || !window.matchMedia) return () => {};
@@ -709,6 +745,7 @@ function WorkerNavRow({ worker, health, selected, onClick, now, f }: {
       data-worker={worker.uuid}
     >
       <span className={cn("line-clamp-2 text-sm text-foreground", WRAP)} data-testid="swarm-worker-row-goal">{worker.goal}</span>
+      {executorInfoOf(worker) && <ExecutorCell executor={executorInfoOf(worker)!} mode="" compact />}
       <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
         <span className="shrink-0">{t("workerLabel", { index: worker.index })}</span>
         {time && <span className="min-w-0 truncate tabular-nums">{t("sep")}{time}</span>}
@@ -858,10 +895,14 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
                   </Button>
                   <span className="ml-auto shrink-0 text-muted-foreground">{workerDuration(worker, now, f)}</span>
                 </div>
+                {executorInfoOf(worker) && <ExecutorCell executor={executorInfoOf(worker)!} mode={run.mode} />}
                 {delivery ? (
                   <p className={cn("line-clamp-3 text-muted-foreground", WRAP)}>{plainPreview(delivery.summary)}</p>
                 ) : worker.failureReason ? (
-                  <p className={cn("line-clamp-3 text-destructive", WRAP)} title={codeLabel(t, "reason", worker.failureReason)}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
+                  <>
+                    <p className={cn("line-clamp-3 text-destructive", WRAP)} title={codeLabel(t, "reason", worker.failureReason)}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
+                    <DiagnosticBlock diagnostic={latestDiagnostic(events, worker.uuid)} compact />
+                  </>
                 ) : (
                   <p className="text-muted-foreground">{t("worker.noOutput")}</p>
                 )}
@@ -969,7 +1010,9 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
                     {health.retries > 0 && <Badge variant="outline" className="text-[10px]">{t("worker.retried", { count: health.retries })}</Badge>}
                     <span className="ml-auto shrink-0 text-muted-foreground">{progress ? f.ago(progress.createdAt, now) : workerDuration(worker, now, f)}</span>
                   </div>
+                  {executorInfoOf(worker) && <ExecutorCell executor={executorInfoOf(worker)!} mode={run.mode} />}
                   <p className={cn("line-clamp-2 text-muted-foreground", WRAP)} title={line}>{line}</p>
+                  {worker.failureReason && <DiagnosticBlock diagnostic={latestDiagnostic(events, worker.uuid)} compact />}
                 </div>
               );
             })}
@@ -985,7 +1028,12 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
           </Button>
         </CollapsibleTrigger>
         <CollapsibleContent className="pt-2">
-          <PlanSummary plan={planSummaryFromRun(run)} clientType={clientType} planVersion={run.planVersion} />
+          <PlanSummary
+            plan={planSummaryFromRun(run)}
+            clientType={clientType}
+            planVersion={run.planVersion}
+            executorsChanged={run.status === "pending_confirmation" && executorsChangedInLatestPlan(events)}
+          />
         </CollapsibleContent>
       </Collapsible>
     </div>
@@ -1039,6 +1087,7 @@ function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
         </div>
         <h3 className={cn("whitespace-pre-wrap text-base font-semibold text-foreground", WRAP)} data-testid="swarm-worker-goal">{worker.goal}</h3>
         <p className={cn("text-xs text-muted-foreground", WRAP)}>{t("planSummary.expects", { output: worker.expectedOutput })}</p>
+        {executorInfoOf(worker) && <ExecutorCell executor={executorInfoOf(worker)!} mode={run.mode} className="pt-1" />}
         {health.reason && <p className={cn(SWARM_CALLOUT.AMBER, "mt-1 px-3 py-2 text-xs", WRAP)}>{t(`attention.${health.reason}`)}</p>}
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {openSession ? (
@@ -1057,6 +1106,8 @@ function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
         </div>
       </div>
 
+      {worker.revokedBranch && <RevokedBranchCallout run={run} worker={worker} events={events} />}
+
       <section className="flex min-w-0 flex-col gap-2" data-testid="swarm-worker-output">
         <h4 className="text-sm font-semibold text-foreground">{t("worker.output")}</h4>
         {delivery ? (
@@ -1065,7 +1116,10 @@ function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
             <MarkdownContent>{delivery.summary}</MarkdownContent>
           </div>
         ) : worker.failureReason ? (
-          <p className={cn(SWARM_CALLOUT.RED, "px-3 py-2 text-xs", WRAP)}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
+          <div className={cn(SWARM_CALLOUT.RED, "flex min-w-0 flex-col gap-1.5 px-3 py-2 text-xs", WRAP)}>
+            <p>{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
+            <DiagnosticBlock diagnostic={latestDiagnostic(events, worker.uuid)} />
+          </div>
         ) : (
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
             <p>{t(TERMINAL_WORKER.has(worker.status) ? "worker.noOutput" : "worker.stillWorking")}</p>
@@ -1123,6 +1177,7 @@ function WorkerDetails({ run, worker, events, now, f }: {
           current={attempt.attempt === worker.currentAttempt}
           deliveries={run.deliveries.filter((d) => d.workerUuid === worker.uuid && d.attempt === attempt.attempt)}
           events={events.filter((e) => e.workerUuid === worker.uuid && e.attempt === attempt.attempt && ATTEMPT_NOTABLE.has(e.type))}
+          diagnostic={latestDiagnostic(events, worker.uuid, attempt.attempt)}
           now={now}
           f={f}
         />
@@ -1164,8 +1219,9 @@ function WorkerDetails({ run, worker, events, now, f }: {
   );
 }
 
-function AttemptCard({ attempt, current, deliveries, events, now, f }: {
-  attempt: SwarmAttemptDTO; current: boolean; deliveries: SwarmDeliveryDTO[]; events: SwarmRunEventDTO[]; now: number; f: SwarmFormat;
+function AttemptCard({ attempt, current, deliveries, events, diagnostic, now, f }: {
+  attempt: SwarmAttemptDTO; current: boolean; deliveries: SwarmDeliveryDTO[]; events: SwarmRunEventDTO[];
+  diagnostic: ExitDiagnostic | null; now: number; f: SwarmFormat;
 }) {
   const t = useTranslations("swarm");
   const presence = useAgentPresenceOptional();
@@ -1228,6 +1284,7 @@ function AttemptCard({ attempt, current, deliveries, events, now, f }: {
             <Kv k={t("details.endedAt")} v={f.time(attempt.endedAt)} />
           </dl>
           {attempt.failureReason && <p className={cn("text-xs text-destructive", WRAP)}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", attempt.failureReason) })}</p>}
+          {diagnostic && <DiagnosticBlock diagnostic={diagnostic} />}
 
           {late.map((d) => (
             <div key={d.uuid} className="min-w-0 rounded-md border border-dashed border-border p-2 text-xs opacity-80" data-testid="swarm-delivery">
@@ -1253,6 +1310,117 @@ function AttemptCard({ attempt, current, deliveries, events, now, f }: {
         </CollapsibleContent>
       </section>
     </Collapsible>
+  );
+}
+
+/** The redacted exit diagnostic: exit code, signal, reason and the (redacted) error summary. */
+function DiagnosticBlock({ diagnostic, compact = false }: { diagnostic: ExitDiagnostic | null; compact?: boolean }) {
+  const t = useTranslations("swarm");
+  if (!diagnostic) return null;
+  const facts = [
+    diagnostic.exitCode !== null ? t("diagnostic.exitCode", { code: diagnostic.exitCode }) : null,
+    diagnostic.signal ? t("diagnostic.signal", { signal: diagnostic.signal }) : null,
+    diagnostic.reason ? codeLabel(t, "reason", diagnostic.reason) : null,
+  ].filter((x): x is string => !!x);
+  return (
+    <div className={cn("flex min-w-0 flex-col gap-1 text-[11px]", WRAP)} data-testid="swarm-diagnostic">
+      <p className="font-medium text-foreground">
+        {t("diagnostic.title")}
+        {facts.length > 0 && <span className="font-normal text-muted-foreground">{t("sep")}{facts.join(t("sep"))}</span>}
+      </p>
+      {diagnostic.summary && (
+        <pre
+          className={cn(
+            "min-w-0 whitespace-pre-wrap rounded bg-secondary px-2 py-1 font-mono text-[11px] text-foreground [overflow-wrap:anywhere]",
+            compact && "line-clamp-2",
+          )}
+          title={compact ? diagnostic.summary : undefined}
+          data-testid="swarm-diagnostic-summary"
+        >
+          {diagnostic.summary}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A writable branch committed by an executor whose access was revoked: kept, and merged only
+ * after the main agent's owner confirms ("Merge retained branch"). The confirmation is recorded
+ * server-side; the main agent then finalizes with `confirmRevokedMerge: true`.
+ */
+function RevokedBranchCallout({ run, worker, events }: { run: SwarmRunDetailDTO; worker: SwarmWorkerDTO; events: SwarmRunEventDTO[] }) {
+  const t = useTranslations("swarm");
+  const [canConfirm, setCanConfirm] = useState(false);
+  const [confirmedByServer, setConfirmedByServer] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const confirmedByEvent = events.some((e) => e.type === "revoked_merge_confirmed" && e.workerUuid === worker.uuid);
+  const confirmed = confirmedByEvent || confirmedByServer;
+  const merged = worker.worktreeState === "merged" || worker.worktreeState === "removed";
+  const open_ = run.status === "running" || run.status === "aggregating";
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchRevokedMergeAccess(run.uuid).then((r) => {
+      if (cancelled || !r.ok) return;
+      setCanConfirm(r.data.canConfirm);
+      if (r.data.confirmedWorkerUuids.includes(worker.uuid)) setConfirmedByServer(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [run.uuid, worker.uuid]);
+
+  const confirm = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const result = await confirmRevokedMerge(run.uuid, worker.uuid);
+      if (result.ok) {
+        setConfirmedByServer(true);
+        setOpen(false);
+        toast.success(t("revoked.confirmed"));
+      } else {
+        toast.error(swarmErrorText(t, result.code));
+      }
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className={cn(SWARM_CALLOUT.AMBER, "flex min-w-0 flex-col gap-2 px-3 py-2 text-xs", WRAP)} data-testid="swarm-revoked-branch">
+      <p className="font-medium">{t("revoked.title")}</p>
+      <p>{t("revoked.description", { branch: worker.branch ?? t("none") })}</p>
+      {merged ? null : confirmed ? (
+        <Badge className={cn("w-fit", SWARM_PILL.GREEN)} data-testid="swarm-revoked-confirmed">{t("revoked.confirmedBadge")}</Badge>
+      ) : canConfirm && open_ ? (
+        <Button size="sm" variant="outline" className="w-fit" onClick={() => setOpen(true)} data-testid="swarm-revoked-merge">
+          {t("revoked.merge")}
+        </Button>
+      ) : (
+        <p className="text-muted-foreground" data-testid="swarm-revoked-owner-only">{t(canConfirm ? "revoked.closed" : "revoked.ownerOnly")}</p>
+      )}
+      <AlertDialog open={open} onOpenChange={(o) => !o && !busy && setOpen(false)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("revoked.confirmTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("revoked.confirmDescription", { branch: worker.branch ?? t("none"), worker: t("workerLabel", { index: worker.index }) })}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>{t("revoked.keep")}</AlertDialogCancel>
+            <AlertDialogAction disabled={busy} onClick={(e) => { e.preventDefault(); void confirm(); }} data-testid="swarm-revoked-merge-confirm">
+              {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {t("revoked.merge")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
   );
 }
 
