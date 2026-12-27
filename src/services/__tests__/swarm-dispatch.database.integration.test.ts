@@ -1040,7 +1040,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       // No healthy row was touched.
       expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid, workerUuid: { startsWith: "filler-" }, status: "running" } })).toBe(filler);
       expect(await db.swarmWorker.count({ where: { runUuid: waiting.uuid, index: { gte: 100 }, status: "pending" } })).toBe(filler);
-    });
+    }, 30_000); // seeds a large backlog: slow under host load
 
     it("re-drives only completions and requests whose main agent is online, past any backlog of offline ones", async () => {
       const offlineAgent = (await db.agent.create({ data: { companyUuid, name: "Offline", ownerUuid: userUuid, roles: ["developer_agent"], permissions: [] } })).uuid;

@@ -377,71 +377,8 @@ export function classifySwarmExit({ killReason = null, nativeBudgetHit = false, 
 
 // ===== Exit diagnostics (add-swarm-cross-agent-delegation §7) =====
 
-export const SWARM_DIAGNOSTIC_LIMIT = 500;
-const DIAGNOSTIC_CONTROL_RE = /\u001b\][^\u0007]*(?:\u0007|\u001b\\)|\u001b\[[0-?]*[ -/]*[@-~]|[\u0000-\u0008\u000b-\u001f\u007f]/g;
-const DIAGNOSTIC_TOKEN_RE = /\b(?:cho|chw)_[A-Za-z0-9_-]+/g;
-const DIAGNOSTIC_BEARER_RE = /\bBearer[ \t]+[A-Za-z0-9._~+/=-]+/gi;
-const DIAGNOSTIC_ENV_PAIR_RE = /\b([A-Z_][A-Z0-9_]+)=(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'`]+)/g;
-const DIAGNOSTIC_PATH_RE = /(^|[\s"'`(=,[{<])((?:~|[A-Za-z]:)?[\\/][A-Za-z0-9._~@+-][^\s"'`()<>,;\]}]*)/g;
-
-/**
- * Redact one diagnostic text before it leaves the daemon — the same rules as the server's
- * `redactDiagnostic` (src/lib/swarm-diagnostic.ts), which re-applies them: `chw_` / `cho_`
- * tokens and Bearer values, `KEY=value` env pairs, absolute paths outside `allowedRoots`
- * (the attempt's worktree / cwd), then at most `limit` characters (`tail: true` keeps the
- * END — a stderr tail). Returns null for empty input.
- * @param {unknown} text
- * @param {{ allowedRoots?: string[], limit?: number, tail?: boolean }} [options]
- * @returns {string|null}
- */
-export function redactSwarmDiagnostic(text, { allowedRoots = [], limit = SWARM_DIAGNOSTIC_LIMIT, tail = false } = {}) {
-  if (typeof text !== "string") return null;
-  const roots = allowedRoots
-    .filter((root) => typeof root === "string" && root.trim().length > 1)
-    .map((root) => root.trim().replace(/\\/g, "/").replace(/\/+$/, ""))
-    .filter(Boolean);
-  const inside = (path) => {
-    const normalized = path.replace(/\\/g, "/");
-    return roots.some((root) => normalized === root || normalized.startsWith(`${root}/`));
-  };
-  const cleaned = text
-    .slice(-16_000)
-    .replace(DIAGNOSTIC_CONTROL_RE, "")
-    .replace(DIAGNOSTIC_TOKEN_RE, "[redacted]")
-    .replace(DIAGNOSTIC_BEARER_RE, "Bearer [redacted]")
-    .replace(DIAGNOSTIC_ENV_PAIR_RE, (_match, key) => `${key}=[redacted]`)
-    .replace(DIAGNOSTIC_PATH_RE, (_match, lead, path) => `${lead}${inside(path) ? path : "[path]"}`)
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  if (!cleaned) return null;
-  if (cleaned.length <= limit) return cleaned;
-  return tail ? `…${cleaned.slice(-(limit - 1))}` : `${cleaned.slice(0, limit - 1)}…`;
-}
-
-/**
- * The `wakeError` of a non-clean exit report: the process exit code / signal plus the
- * spawner's classified message and its stderr tail, each redacted and bounded. Null for a
- * clean exit with nothing to say.
- * @param {{ wakeError?: { message?: unknown, details?: unknown, exitCode?: unknown, signal?: unknown } | null,
- *   exitCode?: number|null, signal?: string|null, cwd?: string|null }} [input]
- * @returns {{ exitCode: number|null, signal: string|null, message?: string, details?: string } | null}
- */
-export function swarmExitWakeError({ wakeError = null, exitCode = null, signal = null, cwd = null } = {}) {
-  const allowedRoots = cwd ? [cwd] : [];
-  const code = Number.isSafeInteger(wakeError?.exitCode) ? wakeError.exitCode : Number.isSafeInteger(exitCode) ? exitCode : null;
-  const sig = typeof wakeError?.signal === "string" && wakeError.signal ? wakeError.signal
-    : typeof signal === "string" && signal ? signal : null;
-  const message = redactSwarmDiagnostic(wakeError?.message, { allowedRoots });
-  const details = redactSwarmDiagnostic(wakeError?.details, { allowedRoots, tail: true });
-  if (code === null && sig === null && !message && !details) return null;
-  return {
-    exitCode: code,
-    signal: sig ? sig.slice(0, 50) : null,
-    ...(message ? { message } : {}),
-    ...(details ? { details } : {}),
-  };
-}
+// One redaction for the daemon and the server: cli/swarm-diagnostic.mjs.
+export { SWARM_DIAGNOSTIC_LIMIT, redactSwarmDiagnostic, swarmExitWakeError } from "./swarm-diagnostic.mjs";
 
 // ===== REST =====
 
