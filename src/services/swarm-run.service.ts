@@ -38,6 +38,8 @@ import {
 import { createActivity } from "@/services/activity.service";
 import { isAgentOwnerEligible } from "@/lib/api-key";
 import { recommendSwarmExecutors } from "@/services/swarm-executor.service";
+import { projectTeamRolesByAgent } from "@/services/project-agent-team.service";
+import type { AgentTeamRole } from "@/lib/agent-team-roles";
 import type { SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
 import {
   isTargetActionable,
@@ -873,7 +875,7 @@ export async function proposePlan(
   const keyed: KeyedCreate = { targetType: input.targetType, targetUuid: input.targetUuid, kind: "plan" };
   if (key) {
     const replay = await findRunByKey(auth, key, keyed, "propose");
-    if (replay) return getRunDetail(auth.companyUuid, replay.uuid);
+    if (replay) return getRunDetail(auth.companyUuid, replay.uuid, auth);
   }
   const targetType = parseTargetType(input.targetType);
   const plan = parsePlan(input.plan);
@@ -926,12 +928,12 @@ export async function proposePlan(
   } catch (error) {
     if (key && isUniqueViolation(error)) {
       const winner = await findRunByKey(auth, key, keyed, "propose");
-      if (winner) return getRunDetail(auth.companyUuid, winner.uuid);
+      if (winner) return getRunDetail(auth.companyUuid, winner.uuid, auth);
     }
     throw error;
   }
   await afterCommit(run, { action: "created", actorUuid: auth.actorUuid });
-  return getRunDetail(auth.companyUuid, run.uuid);
+  return getRunDetail(auth.companyUuid, run.uuid, auth);
 }
 
 /**
@@ -947,7 +949,7 @@ export async function startPlan(
   const key = parseIdempotencyKey(input.idempotencyKey);
   const keyed: KeyedCreate = { targetType: input.targetType, targetUuid: input.targetUuid, kind: "plan" };
   const replay = await findRunByKey(auth, key, keyed);
-  if (replay) return getRunDetail(auth.companyUuid, replay.uuid);
+  if (replay) return getRunDetail(auth.companyUuid, replay.uuid, auth);
   const targetType = parseTargetType(input.targetType);
   const plan = parsePlan(input.plan);
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
@@ -1004,13 +1006,13 @@ export async function startPlan(
   } catch (error) {
     if (isUniqueViolation(error)) {
       const winner = await findRunByKey(auth, key, keyed);
-      if (winner) return getRunDetail(auth.companyUuid, winner.uuid);
+      if (winner) return getRunDetail(auth.companyUuid, winner.uuid, auth);
     }
     throw error;
   }
   await afterCommit(run, { action: "created", actorUuid: auth.actorUuid });
   await dispatchAfterStart(run);
-  return getRunDetail(auth.companyUuid, run.uuid);
+  return getRunDetail(auth.companyUuid, run.uuid, auth);
 }
 
 async function dispatchAfterStart(run: RunRow): Promise<void> {
@@ -1076,7 +1078,7 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
     return locked;
   });
   await afterCommit(run, { actorUuid: auth.actorUuid });
-  return getRunDetail(auth.companyUuid, runUuid);
+  return getRunDetail(auth.companyUuid, runUuid, auth);
 }
 
 /**
@@ -1095,7 +1097,7 @@ export async function confirmPlan(
   const byKey = await findRunByKey(auth, key);
   if (byKey) {
     if (byKey.uuid !== runUuid) throw new SwarmError("idempotency_conflict", "Idempotency key already used");
-    return getRunDetail(auth.companyUuid, runUuid);
+    return getRunDetail(auth.companyUuid, runUuid, auth);
   }
   const pre = await loadRun(auth.companyUuid, runUuid);
   await requireProjectAccess(auth, pre.projectUuid, "editor");
@@ -1203,7 +1205,7 @@ export async function confirmPlan(
     await afterCommit(outcome.run, { actorUuid: auth.actorUuid });
     await dispatchAfterStart(outcome.run);
   }
-  return getRunDetail(auth.companyUuid, runUuid);
+  return getRunDetail(auth.companyUuid, runUuid, auth);
 }
 
 // ===== Goal request (simplify-swarm-goal-entry) =====
@@ -1265,7 +1267,7 @@ export async function requestRun(
   const key = parseIdempotencyKey(input.idempotencyKey);
   const keyed: KeyedCreate = { targetType: input.targetType, targetUuid: input.targetUuid, kind: "request" };
   const replay = await findRunByKey(auth, key, keyed);
-  if (replay) return getRunDetail(auth.companyUuid, replay.uuid);
+  if (replay) return getRunDetail(auth.companyUuid, replay.uuid, auth);
   const targetType = parseTargetType(input.targetType);
   const request = parseRequest(input.request);
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
@@ -1318,7 +1320,7 @@ export async function requestRun(
   } catch (error) {
     if (isUniqueViolation(error)) {
       const winner = await findRunByKey(auth, key, keyed);
-      if (winner) return getRunDetail(auth.companyUuid, winner.uuid);
+      if (winner) return getRunDetail(auth.companyUuid, winner.uuid, auth);
     }
     throw error;
   }
@@ -1329,7 +1331,7 @@ export async function requestRun(
     // The request is committed; the sweeper re-drives the wake.
     swarmLogger.error({ err: error, runUuid: run.uuid }, "Swarm request wake failed; sweeper will retry");
   }
-  return getRunDetail(auth.companyUuid, run.uuid);
+  return getRunDetail(auth.companyUuid, run.uuid, auth);
 }
 
 /**
@@ -1486,7 +1488,7 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
     throw new SwarmError("not_main_agent", "Only the run's main agent can launch it");
   }
   await requireProjectAccess(auth, pre.projectUuid, "editor");
-  if (wasLaunched(pre)) return getRunDetail(auth.companyUuid, runUuid);
+  if (wasLaunched(pre)) return getRunDetail(auth.companyUuid, runUuid, auth);
   const plan = parsePlan(rawPlan);
   // Re-resolve the owner AS the caller (like proposePlan). If the target was reassigned since
   // the request, the caller is no longer its main agent: the request is cancelled
@@ -1580,7 +1582,7 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
     await afterCommit(outcome.run, { actorUuid: auth.actorUuid });
     await dispatchAfterStart(outcome.run);
   }
-  return getRunDetail(auth.companyUuid, runUuid);
+  return getRunDetail(auth.companyUuid, runUuid, auth);
 }
 
 /** Sweeper: cancel goal requests that were not launched within 24 hours (`request_expired`). */
@@ -1705,7 +1707,7 @@ export async function cancelRun(auth: AuthContext, runUuid: string, options: { r
       await notifyRequestCancelled(result.run, result.reason!, actor);
     }
   }
-  return getRunDetail(auth.companyUuid, runUuid);
+  return getRunDetail(auth.companyUuid, runUuid, auth);
 }
 
 export async function cancelWorker(auth: AuthContext, workerUuid: string): Promise<SwarmRunDetailDTO> {
@@ -1727,7 +1729,7 @@ export async function cancelWorker(auth: AuthContext, workerUuid: string): Promi
   if (result.attempts) {
     await afterCommit(result.run, { actorUuid: auth.actorUuid, interrupt: result.attempts, completed: result.completed });
   }
-  return getRunDetail(auth.companyUuid, worker.runUuid);
+  return getRunDetail(auth.companyUuid, worker.runUuid, auth);
 }
 
 // ===== System-side worker termination (dispatcher / sweeper, Task 3) =====
@@ -2291,7 +2293,7 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     return { run, changed: true };
   });
   if (result.changed) await afterCommit(result.run, { actorUuid: auth.actorUuid });
-  return getRunDetail(auth.companyUuid, runUuid);
+  return getRunDetail(auth.companyUuid, runUuid, auth);
 }
 
 // ===== Aggregation TTL (sweeper) =====
@@ -2634,7 +2636,12 @@ export function toAttemptDTO(attempt: AttemptRow): SwarmAttemptDTO {
   };
 }
 
-function toWorkerDTO(worker: WorkerRow, attempts: AttemptRow[], agentNames: ReadonlyMap<string, string> = new Map()): SwarmWorkerDTO {
+function toWorkerDTO(
+  worker: WorkerRow,
+  attempts: AttemptRow[],
+  agentNames: ReadonlyMap<string, string> = new Map(),
+  teamRoles: ReadonlyMap<string, AgentTeamRole[]> | null = null,
+): SwarmWorkerDTO {
   return {
     uuid: worker.uuid,
     runUuid: worker.runUuid,
@@ -2653,6 +2660,7 @@ function toWorkerDTO(worker: WorkerRow, attempts: AttemptRow[], agentNames: Read
     acceptedDeliveryUuid: worker.acceptedDeliveryUuid,
     executorAgentUuid: worker.executorAgentUuid,
     executorName: agentNames.get(worker.executorAgentUuid) ?? null,
+    executorTeamRoles: teamRoles ? teamRoles.get(worker.executorAgentUuid) ?? [] : null,
     kind: worker.kind,
     executorSource: worker.executorSource,
     recommendReason: worker.recommendReason,
@@ -2697,7 +2705,28 @@ export function toEventDTO(event: EventRow): SwarmRunEventDTO {
   };
 }
 
-async function getRunDetail(companyUuid: string, runUuid: string): Promise<SwarmRunDetailDTO> {
+/**
+ * Executor Team roles for the run detail (spec swarm-delegation-ui "Team role tag"): the roles
+ * each executor holds in the main agent's owner's project Team. The Team roster is owner-private,
+ * so only that owner (or the owner's agents) gets them; everyone else gets null.
+ */
+async function executorTeamRolesFor(
+  viewer: Pick<AuthContext, "type" | "actorUuid" | "ownerUuid"> | undefined,
+  run: RunRow,
+): Promise<Map<string, AgentTeamRole[]> | null> {
+  const viewerOwner = viewer?.type === "user" ? viewer.actorUuid : viewer?.type === "agent" ? viewer.ownerUuid ?? null : null;
+  if (!viewerOwner) return null;
+  try {
+    const main = await prisma.agent.findFirst({ where: { companyUuid: run.companyUuid, uuid: run.mainAgentUuid }, select: { ownerUuid: true } });
+    if (!main?.ownerUuid || main.ownerUuid !== viewerOwner) return null;
+    return await projectTeamRolesByAgent(run.companyUuid, viewerOwner, run.projectUuid);
+  } catch (error) {
+    swarmLogger.warn({ err: error, runUuid: run.uuid }, "Swarm executor Team roles lookup failed");
+    return null;
+  }
+}
+
+async function getRunDetail(companyUuid: string, runUuid: string, viewer?: Pick<AuthContext, "type" | "actorUuid" | "ownerUuid">): Promise<SwarmRunDetailDTO> {
   const run = await loadRun(companyUuid, runUuid);
   const [workers, attempts, deliveries, usage] = await Promise.all([
     prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, orderBy: { index: "asc" } }),
@@ -2705,6 +2734,7 @@ async function getRunDetail(companyUuid: string, runUuid: string): Promise<Swarm
     prisma.swarmDelivery.findMany({ where: { runUuid, companyUuid }, orderBy: { createdAt: "asc" } }),
     computeUsageBreakdown(companyUuid, run),
   ]);
+  const teamRoles = await executorTeamRolesFor(viewer, run);
   const executors = [...new Set(workers.map((worker) => worker.executorAgentUuid))];
   const agentNames = executors.length === 0 ? new Map<string, string>() : new Map(
     (await prisma.agent.findMany({ where: { companyUuid, uuid: { in: executors } }, select: { uuid: true, name: true } }))
@@ -2712,7 +2742,7 @@ async function getRunDetail(companyUuid: string, runUuid: string): Promise<Swarm
   );
   return {
     ...toRunDTO(run, workers),
-    workers: workers.map((worker) => toWorkerDTO(worker, attempts, agentNames)),
+    workers: workers.map((worker) => toWorkerDTO(worker, attempts, agentNames, teamRoles)),
     deliveries: deliveries.map(toDeliveryDTO),
     usage: usage.total,
     workerUsage: usage.byWorker,
@@ -2729,7 +2759,7 @@ async function loadReadableRun(auth: AuthContext, runUuid: string): Promise<RunR
 /** Run + workers + attempts + deliveries + cost rollup (project viewers). */
 export async function getRun(auth: AuthContext, runUuid: string): Promise<SwarmRunDetailDTO> {
   await loadReadableRun(auth, runUuid);
-  return getRunDetail(auth.companyUuid, runUuid);
+  return getRunDetail(auth.companyUuid, runUuid, auth);
 }
 
 /** The drawer lists at most this many runs of one Idea (newest first). */

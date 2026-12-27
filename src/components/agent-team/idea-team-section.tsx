@@ -4,8 +4,10 @@
 // add-swarm-cross-agent-delegation §9 / spec swarm-delegation-ui "Team section on the Idea
 // panel". A compact card above the Idea's swarm runs: the orchestrator, the product delegate,
 // the active / paused state (with its reason) and the online count per Team role. Private to
-// the Team owner — it renders only when the Idea team context carries `routing` (the server
-// returns the roster to the owner only), so anyone without a Team on the project sees nothing.
+// the Team owner — on a managed Idea it renders only when the context carries `routing`; on an
+// unmanaged Idea it renders from `viewerTeam` (the viewer's own Team on the project, which swarm
+// recommendations read) with an "Unmanaged" state and no orchestrator / product delegate. The
+// server returns either roster to the owner only, so anyone without a Team there sees nothing.
 
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -19,9 +21,10 @@ import { fetchIdeaTeamContext } from "@/components/swarm/swarm-client";
 import { SWARM_PILL } from "@/components/swarm/swarm-status";
 import { roleIcons } from "./role-icons";
 
-const STATE_PILL: Record<"active" | "paused", string> = {
+const STATE_PILL: Record<"active" | "paused" | "unmanaged", string> = {
   active: SWARM_PILL.GREEN,
   paused: SWARM_PILL.AMBER,
+  unmanaged: SWARM_PILL.GREY,
 };
 
 export function IdeaTeamSection({ ideaUuid }: { ideaUuid: string }) {
@@ -44,10 +47,13 @@ export function IdeaTeamSection({ ideaUuid }: { ideaUuid: string }) {
     if (event.entityUuid === ideaUuid) void load();
   });
 
-  const routing = context?.routing ?? null;
-  if (!context || !routing || context.state === "unmanaged") return null;
+  if (!context) return null;
   const state = context.state;
-  const product = routing.productAgentUuid
+  const managed = state !== "unmanaged";
+  const routing = managed ? context.routing : null;
+  const roster = managed ? routing?.roles : context.viewerTeam?.roles;
+  if (!roster) return null;
+  const product = routing?.productAgentUuid
     ? routing.roles.product.find((m) => m.agentUuid === routing.productAgentUuid) ?? null
     : null;
 
@@ -65,7 +71,12 @@ export function IdeaTeamSection({ ideaUuid }: { ideaUuid: string }) {
             {t("pausedBecause", { reason: context.reason && t.has(`reason.${context.reason}`) ? t(`reason.${context.reason}`) : (context.reason ?? t("reason.unknown")) })}
           </p>
         )}
-        <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5">
+        {!managed && (
+          <p className="text-muted-foreground [overflow-wrap:anywhere]" data-testid="idea-team-unmanaged-hint">
+            {t("unmanagedHint")}
+          </p>
+        )}
+        {managed && <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5">
           <dt className="text-muted-foreground">{t("orchestrator")}</dt>
           <dd className="flex min-w-0 items-center gap-1.5 text-foreground" data-testid="idea-team-orchestrator">
             {context.orchestrator ? (
@@ -84,10 +95,10 @@ export function IdeaTeamSection({ ideaUuid }: { ideaUuid: string }) {
               </>
             ) : <span className="text-muted-foreground">{t("noProductDelegate")}</span>}
           </dd>
-        </dl>
+        </dl>}
         <ul className="flex min-w-0 flex-wrap gap-1.5" aria-label={t("onlinePerRole")} data-testid="idea-team-roles">
           {AGENT_TEAM_ROLES.map((role) => {
-            const members = routing.roles[role] ?? [];
+            const members = roster[role] ?? [];
             const online = members.filter((m) => m.online).length;
             const Icon = roleIcons[role];
             return (

@@ -262,7 +262,7 @@ describe("Executor column", () => {
   it("the plan card shows each worker's executor with role tag, source chip and enforcement, and a re-confirm notice after an executor change", async () => {
     const pending = runDetail({
       status: "pending_confirmation", planVersion: 2, confirmedVersion: null,
-      workers: [worker({ status: "pending", attempts: [], executorSource: "recommended", kind: "development" })],
+      workers: [worker({ status: "pending", attempts: [], executorSource: "recommended", kind: "development", executorTeamRoles: ["development", "worker"] })],
     });
     handler = (url) => {
       if (url === "/api/swarm-runs/r1") return ok(pending);
@@ -281,7 +281,9 @@ describe("Executor column", () => {
     fireEvent.click(screen.getByText("open-confirm"));
     const cell = await screen.findByTestId("swarm-executor");
     expect(within(cell).getByTestId("swarm-executor-name").textContent).toBe("Wes");
-    expect(within(cell).getByTestId("swarm-executor-role").textContent).toBe("Development");
+    // Role tags are the executor's Team roles; the worker kind is a separate tag.
+    expect(within(cell).getAllByTestId("swarm-executor-role").map((r) => r.textContent)).toEqual(["Development", "Worker"]);
+    expect(within(cell).getByTestId("swarm-executor-kind").textContent).toBe("Development");
     expect(within(cell).getByTestId("swarm-executor-source").textContent).toBe("Recommended");
     expect(within(cell).getByTestId("swarm-executor-enforcement").textContent).toBe(en.swarm.executor.enforcementPending);
     expect(await screen.findByTestId("swarm-executor-reconfirm")).toBeTruthy();
@@ -289,7 +291,7 @@ describe("Executor column", () => {
 
   it("the run modal's worker shows executor, role, source and the attempt's enforcement level", async () => {
     handler = (url) => {
-      if (url === "/api/swarm-runs/r1") return ok(runDetail({ workers: [worker({ executorSource: "plan", kind: "review" })] }));
+      if (url === "/api/swarm-runs/r1") return ok(runDetail({ workers: [worker({ executorSource: "plan", kind: "review", executorTeamRoles: ["worker"] })] }));
       if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [], lastSeq: 0 });
     };
     renderShell({ runUuid: "r1", workerUuid: "w1" });
@@ -297,11 +299,28 @@ describe("Executor column", () => {
     const detail = await screen.findByTestId("swarm-worker-detail");
     const cell = within(detail).getByTestId("swarm-executor");
     expect(within(cell).getByTestId("swarm-executor-source").textContent).toBe("Assigned");
-    expect(within(cell).getByTestId("swarm-executor-role").textContent).toBe("Review");
+    expect(within(cell).getAllByTestId("swarm-executor-role").map((r) => r.getAttribute("data-role"))).toEqual(["worker"]);
+    expect(within(cell).getByTestId("swarm-executor-kind").textContent).toBe("Review");
     expect(within(cell).getByTestId("swarm-executor-enforcement").textContent).toBe("Read-only: harness sandbox · Budget: usage probe");
     // The worker list rows carry the compact executor too.
     const nav = screen.getByTestId("swarm-run-list");
     expect(within(nav).getByTestId("swarm-executor-name").textContent).toBe("Wes");
+  });
+
+  it("an executor with no Team role (or a non-owner viewer, null) shows no role tag but still its kind", async () => {
+    for (const executorTeamRoles of [[], null]) {
+      handler = (url) => {
+        if (url === "/api/swarm-runs/r1") return ok(runDetail({ workers: [worker({ executorSource: "plan", kind: "research", executorTeamRoles })] }));
+        if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [], lastSeq: 0 });
+      };
+      renderShell({ runUuid: "r1", workerUuid: "w1" });
+      fireEvent.click(screen.getByText("open-run"));
+      const detail = await screen.findByTestId("swarm-worker-detail");
+      const cell = within(detail).getByTestId("swarm-executor");
+      expect(within(cell).queryByTestId("swarm-executor-role")).toBeNull();
+      expect(within(cell).getByTestId("swarm-executor-kind").textContent).toBe("Research");
+      cleanup();
+    }
   });
 
   it("executorsChangedInLatestPlan only flags an executor change in the latest plan update", () => {
@@ -419,6 +438,46 @@ describe("Idea panel Team section", () => {
     renderSection();
     expect((await screen.findByTestId("idea-team-state")).textContent).toBe("Paused");
     expect(screen.getByTestId("idea-team-reason").textContent).toContain(en.ideaTeamSection.reason.orchestrator_ineligible);
+  });
+
+  it("an unmanaged Idea shows the viewer's own Team with an Unmanaged state and no orchestrator / product delegate", async () => {
+    const { routing } = context() as { routing: { roles: unknown } };
+    handler = (url) => (url === "/api/ideas/i1/team-context"
+      ? ok(context({ managed: false, state: "unmanaged", orchestrator: null, routing: null, viewerTeam: { ownerUuid: "u1", roles: routing.roles } }))
+      : undefined);
+    renderSection();
+    const section = await screen.findByTestId("idea-team-section");
+    const state = within(section).getByTestId("idea-team-state");
+    expect(state.textContent).toBe("Unmanaged");
+    expect(state.getAttribute("data-state")).toBe("unmanaged");
+    expect(within(section).getByTestId("idea-team-unmanaged-hint").textContent).toBe(en.ideaTeamSection.unmanagedHint);
+    expect(within(section).queryByTestId("idea-team-orchestrator")).toBeNull();
+    expect(within(section).queryByTestId("idea-team-product")).toBeNull();
+    const roles = within(section).getAllByTestId("idea-team-role");
+    expect(roles).toHaveLength(5);
+    expect(roles[1].textContent).toContain("1/2 online");
+    expect(roles[4].textContent).toContain("0/1 online");
+  });
+
+  it("an unmanaged Idea is hidden when the viewer has no Team on the project (or is not its owner)", async () => {
+    handler = (url) => (url === "/api/ideas/i1/team-context"
+      ? ok(context({ managed: false, state: "unmanaged", orchestrator: null, routing: null, viewerTeam: null }))
+      : undefined);
+    renderSection();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByTestId("idea-team-section")).toBeNull();
+  });
+
+  it("a managed Idea ignores viewerTeam: hidden for a non-owner without routing", async () => {
+    const { routing } = context() as { routing: { roles: unknown } };
+    handler = (url) => (url === "/api/ideas/i1/team-context"
+      ? ok(context({ routing: null, viewerTeam: { ownerUuid: "u2", roles: routing.roles } }))
+      : undefined);
+    renderSection();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByTestId("idea-team-section")).toBeNull();
   });
 
   it("is hidden without a private roster (viewer has no Team on the project)", async () => {

@@ -3132,7 +3132,9 @@
       "enforcement": "只读：{readonly} · 预算：{budget}",
       "enforcementPending": "开始运行后显示约束级别",
       "reconfirm": "此版本计划更换了执行 Agent，运行前需要重新确认。",
-      "enforcementWritable": "可写 · 预算：{budget}"
+      "enforcementWritable": "可写 · 预算：{budget}",
+      "teamRole": "Team 角色",
+      "kindLabel": "Worker 类型"
     },
     "agents": {
       "title": "Agent",
@@ -3182,7 +3184,8 @@
     "title": "Team",
     "state": {
       "active": "运行中",
-      "paused": "已暂停"
+      "paused": "已暂停",
+      "unmanaged": "未托管"
     },
     "pausedBecause": "已暂停：{reason}",
     "reason": {
@@ -3194,6 +3197,7 @@
     "noProductDelegate": "未委派",
     "none": "无",
     "onlinePerRole": "各角色在线 Agent",
-    "onlineCount": "{online}/{total} 在线"
+    "onlineCount": "{online}/{total} 在线",
+    "unmanagedHint": "此想法不由 Team 托管。swarm 执行 Agent 的推荐仍来自你在此项目上的 Team。"
   }
 }

@@ -199,7 +199,13 @@ export async function getIdeaTeamContext(auth: AuthContext, ideaUuid: string): P
   const orchestrator = state.orchestratorUuid && state.managed
     ? await prisma.agent.findFirst({ where: { uuid: state.orchestratorUuid, companyUuid: auth.companyUuid }, select: { uuid: true, name: true } })
     : null;
-  const owner = state.managed && callerOwnerUuid(auth) === state.ownerUuid;
+  const callerOwner = callerOwnerUuid(auth);
+  const owner = state.managed && callerOwner === state.ownerUuid;
+  // Unmanaged Idea: the caller's own project Team still drives swarm recommendations, so its
+  // owner sees the roster (read as the owner, like recommendation does). Others get null.
+  const viewerTeam = !state.managed && callerOwner
+    ? await getProjectAgentTeam({ type: "user", companyUuid: auth.companyUuid, actorUuid: callerOwner }, state.projectUuid, prisma).catch(() => null)
+    : null;
   return {
     ideaUuid,
     managed: state.managed,
@@ -208,6 +214,7 @@ export async function getIdeaTeamContext(auth: AuthContext, ideaUuid: string): P
     orchestrator: orchestrator ? { agentUuid: orchestrator.uuid, agentName: orchestrator.name } : null,
     yolo: state.yolo,
     routing: owner && state.team && state.ownerUuid ? { ownerUuid: state.ownerUuid, productAgentUuid: state.productAgentUuid, roles: state.team.roles } : null,
+    viewerTeam: viewerTeam ? { ownerUuid: callerOwner!, roles: viewerTeam.roles } : null,
   };
 }
 

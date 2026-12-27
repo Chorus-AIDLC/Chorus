@@ -3132,7 +3132,9 @@
       "enforcement": "読み取り専用: {readonly} · 予算: {budget}",
       "enforcementPending": "開始後に制約レベルを表示",
       "reconfirm": "このバージョンで実行エージェントが変更されました。実行前にもう一度確認してください。",
-      "enforcementWritable": "書き込み可 · 予算: {budget}"
+      "enforcementWritable": "書き込み可 · 予算: {budget}",
+      "teamRole": "Team ロール",
+      "kindLabel": "Worker の種類"
     },
     "agents": {
       "title": "エージェント",
@@ -3182,7 +3184,8 @@
     "title": "Team",
     "state": {
       "active": "稼働中",
-      "paused": "一時停止"
+      "paused": "一時停止",
+      "unmanaged": "管理対象外"
     },
     "pausedBecause": "一時停止: {reason}",
     "reason": {
@@ -3194,6 +3197,7 @@
     "noProductDelegate": "未委任",
     "none": "なし",
     "onlinePerRole": "ロール別オンラインエージェント",
-    "onlineCount": "{online}/{total} オンライン"
+    "onlineCount": "{online}/{total} オンライン",
+    "unmanagedHint": "このアイデアは Team の管理対象ではありません。swarm 実行エージェントの推薦は、引き続きこのプロジェクトのあなたの Team から行われます。"
   }
 }

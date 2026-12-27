@@ -176,6 +176,19 @@ describe("swarm executor recommendation on a real database", () => {
     expect(created.payload).toMatchObject({ workers: [{ executorAgentUuid: wesUuid, executorName: "Wes", executorSource: "recommended", recommendReason: "role_minimum_load" }, {}] });
   });
 
+  it("run detail carries each executor's Team roles to the owner and the owner's agents only", async () => {
+    await bindTeam({ worker: [wesUuid], development: [wesUuid] });
+    await connect(wesUuid);
+    const detail = await proposeOnTask({ ...PLAN, workers: [{ ...PLAN.workers[0], executorAgentUuid: mainUuid }, PLAN.workers[1]] });
+    // The main agent (no Team role) gets [], Wes gets his roles in AGENT_TEAM_ROLES order.
+    expect(detail.workers.map((w) => [w.executorAgentUuid, w.executorTeamRoles])).toEqual([[mainUuid, []], [wesUuid, ["development", "worker"]]]);
+    expect((await run.getRun(user, detail.uuid)).workers.map((w) => w.executorTeamRoles)).toEqual([[], ["development", "worker"]]);
+    // Another project viewer (not the main agent's owner) never sees the owner-private roster.
+    await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: strangerUuid, role: "viewer" } });
+    const stranger = { type: "user", companyUuid, actorUuid: strangerUuid, name: "Bob" } as Auth;
+    expect((await run.getRun(stranger, detail.uuid)).workers.map((w) => w.executorTeamRoles)).toEqual([null, null]);
+  });
+
   it("start (user plan card): writable in-plan load accounting over development members", async () => {
     await bindTeam({ development: [leoUuid, tomUuid] });
     await connect(leoUuid);

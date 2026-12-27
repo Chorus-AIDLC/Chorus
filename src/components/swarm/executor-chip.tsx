@@ -2,22 +2,27 @@
 
 // src/components/swarm/executor-chip.tsx
 // add-swarm-cross-agent-delegation §9 — the executor column of the plan card and the run
-// modal's Workers table: avatar, name, role tag (the worker's kind), source chip (Assigned /
-// Recommended / Default) and the readonly / budget enforcement level of its current attempt.
-// Source chips use the swarm pill palette (light + hue-matched dark: pairs); the role tag is a
-// token-only outline badge, so both read in light and dark themes.
+// modal's Workers table: avatar, name, Team role tag(s) (the executor's roles in the owner's
+// project Team; none when it has no role or the viewer is not the owner), the worker's kind,
+// source chip (Assigned / Recommended / Default) and the readonly / budget enforcement level of
+// its current attempt. Source chips use the swarm pill palette (light + hue-matched dark: pairs);
+// role tags and the kind tag are token-only badges, so all read in light and dark themes.
 
 import { useTranslations } from "next-intl";
 import { Badge } from "@/components/ui/badge";
 import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { cn } from "@/lib/utils";
 import type { SwarmRunEventDTO } from "@/services/swarm-run.types";
+import { AGENT_TEAM_ROLES, type AgentTeamRole } from "@/lib/agent-team-roles";
+import { roleIcons } from "@/components/agent-team/role-icons";
 import { codeLabel } from "./swarm-format";
 import { SWARM_PILL } from "./swarm-status";
 
 export interface ExecutorInfo {
   executorAgentUuid: string;
   executorName: string | null;
+  /** The executor's Team roles (owner's project Team); [] / null show no role tag. */
+  teamRoles: string[] | null;
   kind: string | null;
   executorSource: string;
   /** The current attempt's enforcement levels (null before any attempt). */
@@ -43,6 +48,7 @@ export function effectiveKind(kind: string | null | undefined, mode: string): st
 export function executorInfoOf(worker: {
   executorAgentUuid?: string | null;
   executorName?: string | null;
+  executorTeamRoles?: string[] | null;
   kind?: string | null;
   executorSource?: string | null;
   currentAttempt?: number;
@@ -53,6 +59,7 @@ export function executorInfoOf(worker: {
   return {
     executorAgentUuid: worker.executorAgentUuid,
     executorName: worker.executorName ?? null,
+    teamRoles: worker.executorTeamRoles ?? null,
     kind: worker.kind ?? null,
     executorSource: worker.executorSource ?? "default",
     readonlyEnforcement: current?.readonlyEnforcement ?? null,
@@ -70,9 +77,11 @@ export function ExecutorSourceChip({ source, className }: { source: string; clas
   );
 }
 
+const isTeamRole = (role: string): role is AgentTeamRole => (AGENT_TEAM_ROLES as readonly string[]).includes(role);
+
 /**
  * One executor cell. `compact` (list rows) shows avatar, name and source; the full cell adds
- * the role tag and the enforcement level.
+ * the Team role tag(s), the worker kind and the enforcement level.
  */
 export function ExecutorCell({ executor, mode, compact = false, className }: {
   executor: ExecutorInfo;
@@ -81,16 +90,40 @@ export function ExecutorCell({ executor, mode, compact = false, className }: {
   className?: string;
 }) {
   const t = useTranslations("swarm");
+  const roleNames = useTranslations("settings.teams.roles");
   const name = executor.executorName ?? t("executor.unknown");
   const kind = effectiveKind(executor.kind, mode);
+  const teamRoles = (executor.teamRoles ?? []).filter(isTeamRole);
   const enforced = executor.readonlyEnforcement || executor.budgetEnforcement;
   return (
     <div className={cn("flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]", className)} data-testid="swarm-executor" data-executor={executor.executorAgentUuid}>
       <span className="sr-only">{t("executor.label")}</span>
       <AgentAvatar name={executor.executorName ?? executor.executorAgentUuid} size="xs" animate={false} className="shrink-0" />
       <span className="min-w-0 truncate font-medium text-foreground" title={name} data-testid="swarm-executor-name">{name}</span>
+      {!compact && teamRoles.map((role) => {
+        const Icon = roleIcons[role];
+        return (
+          <Badge
+            key={role}
+            variant="outline"
+            className="gap-1 border-border bg-secondary text-[10px] font-normal text-foreground"
+            title={t("executor.teamRole")}
+            data-testid="swarm-executor-role"
+            data-role={role}
+          >
+            <Icon className="h-3 w-3" aria-hidden />
+            {roleNames(`${role}.name`)}
+          </Badge>
+        );
+      })}
       {!compact && (
-        <Badge variant="outline" className="border-border text-[10px] font-normal text-muted-foreground" data-testid="swarm-executor-role">
+        <Badge
+          variant="outline"
+          className="border-dashed border-border text-[10px] font-normal text-muted-foreground"
+          title={t("executor.kindLabel")}
+          data-testid="swarm-executor-kind"
+          data-kind={kind}
+        >
           {t(`executor.kind.${KIND_KEYS.has(kind) ? kind : "research"}`)}
         </Badge>
       )}

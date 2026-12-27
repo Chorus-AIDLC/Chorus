@@ -85,7 +85,7 @@ export function planSummaryFromRun(run: {
   budgetTokens: number | null; workerBudgetTokens: number | null; workerBudgetUsd: number | null;
   workers: Array<{
     uuid: string; index: number; goal: string; expectedOutput: string; writeScope: string[];
-    executorAgentUuid?: string | null; executorName?: string | null; kind?: string | null; executorSource?: string | null;
+    executorAgentUuid?: string | null; executorName?: string | null; executorTeamRoles?: string[] | null; kind?: string | null; executorSource?: string | null;
     currentAttempt?: number;
     attempts?: Array<{ attempt: number; readonlyEnforcement: string | null; budgetEnforcement: string | null }>;
   }>;

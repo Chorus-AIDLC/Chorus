@@ -3132,7 +3132,9 @@
       "enforcement": "읽기 전용: {readonly} · 예산: {budget}",
       "enforcementPending": "시작 후 제약 수준 표시",
       "reconfirm": "이 계획 버전에서 실행 에이전트가 변경되었습니다. 실행 전에 다시 확인하세요.",
-      "enforcementWritable": "쓰기 가능 · 예산: {budget}"
+      "enforcementWritable": "쓰기 가능 · 예산: {budget}",
+      "teamRole": "Team 역할",
+      "kindLabel": "Worker 유형"
     },
     "agents": {
       "title": "에이전트",
@@ -3182,7 +3184,8 @@
     "title": "Team",
     "state": {
       "active": "활성",
-      "paused": "일시 중지"
+      "paused": "일시 중지",
+      "unmanaged": "관리 안 됨"
     },
     "pausedBecause": "일시 중지: {reason}",
     "reason": {
@@ -3194,6 +3197,7 @@
     "noProductDelegate": "위임 안 됨",
     "none": "없음",
     "onlinePerRole": "역할별 온라인 에이전트",
-    "onlineCount": "{online}/{total} 온라인"
+    "onlineCount": "{online}/{total} 온라인",
+    "unmanagedHint": "이 아이디어는 Team이 관리하지 않습니다. swarm 실행 에이전트 추천은 여전히 이 프로젝트의 내 Team에서 가져옵니다."
   }
 }

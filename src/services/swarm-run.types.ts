@@ -458,6 +458,11 @@ export interface SwarmWorkerDTO {
   /** The agent whose daemon runs this worker (the main agent unless delegated). */
   executorAgentUuid: string;
   executorName: string | null;
+  /**
+   * The executor's roles in the main agent's owner's project Team ([] = none). Owner-private:
+   * null for viewers other than that owner and the owner's agents.
+   */
+  executorTeamRoles?: string[] | null;
   kind: string | null;
   executorSource: string;
   recommendReason: string | null;

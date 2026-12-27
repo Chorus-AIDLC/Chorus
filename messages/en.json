@@ -3132,7 +3132,9 @@
       "enforcement": "Read-only: {readonly} · Budget: {budget}",
       "enforcementPending": "Enforcement known once it starts",
       "reconfirm": "An executor changed in this plan version. Confirm the plan again before it runs.",
-      "enforcementWritable": "Writable · Budget: {budget}"
+      "enforcementWritable": "Writable · Budget: {budget}",
+      "teamRole": "Team role",
+      "kindLabel": "Worker kind"
     },
     "agents": {
       "title": "Agents",
@@ -3182,7 +3184,8 @@
     "title": "Team",
     "state": {
       "active": "Active",
-      "paused": "Paused"
+      "paused": "Paused",
+      "unmanaged": "Unmanaged"
     },
     "pausedBecause": "Paused: {reason}",
     "reason": {
@@ -3194,6 +3197,7 @@
     "noProductDelegate": "Not delegated",
     "none": "None",
     "onlinePerRole": "Online agents per role",
-    "onlineCount": "{online}/{total} online"
+    "onlineCount": "{online}/{total} online",
+    "unmanagedHint": "This Idea is not Team-managed. Swarm executor recommendations still come from your Team on this project."
   }
 }
