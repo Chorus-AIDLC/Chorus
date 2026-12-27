@@ -58,13 +58,14 @@ export async function getOidcUser(): Promise<User | null> {
 //
 // Returns true when a recovery request was made and accepted; false when there is
 // nothing to recover from (no stored user / no refresh token) or the server declined.
-export async function resyncRefreshTokenFromStore(): Promise<boolean> {
+export async function resyncRefreshTokenFromStore(signal?: AbortSignal): Promise<boolean> {
   const user = await getOidcUser();
-  if (!user?.refresh_token || !user.access_token) return false;
+  if (signal?.aborted || !user?.refresh_token || !user.access_token) return false;
   try {
     const response = await fetch("/api/auth/sync-token", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      ...(signal ? { signal } : {}),
       body: JSON.stringify({
         accessToken: user.access_token,
         refreshToken: user.refresh_token,

@@ -14,6 +14,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { success, errors } from "@/lib/api-response";
 import { getAuthContext, isUser } from "@/lib/auth";
 import { swarmWorkerForbiddenResponse } from "@/lib/swarm-worker-guard";
+import { canViewAgentDashboard } from "@/lib/agent-dashboard-access";
+import { AGENT_DASHBOARD_ACCESS_HEADER } from "@/types/auth";
 import { clearUserSessionCookies } from "@/lib/user-session";
 import { getUserByUuid } from "@/services/user.service";
 
@@ -44,7 +46,7 @@ export async function GET(request: NextRequest) {
     return response;
   }
 
-  return success({
+  const response = success({
     user: {
       uuid: user.uuid,
       email: user.email,
@@ -56,6 +58,11 @@ export async function GET(request: NextRequest) {
       name: user.company.name,
     },
   });
+  response.headers.set("Cache-Control", "private, no-store");
+  if (await canViewAgentDashboard(auth)) {
+    response.headers.set(AGENT_DASHBOARD_ACCESS_HEADER, "true");
+  }
+  return response;
 }
 
 // DELETE /api/session - Logout (clears superadmin cookies if present)
