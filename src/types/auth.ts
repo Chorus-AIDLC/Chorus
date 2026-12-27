@@ -4,6 +4,8 @@
 
 import type { Permission } from "@/lib/authz/types";
 
+export const AGENT_DASHBOARD_ACCESS_HEADER = "X-Chorus-Agent-Dashboard";
+
 export type ActorType = "user" | "agent" | "super_admin";
 export type AgentRole = "pm" | "developer" | "admin" | "pm_agent" | "developer_agent" | "admin_agent";
 

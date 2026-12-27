@@ -139,6 +139,7 @@ model Agent {
   daemonConnections          DaemonConnection[]
   daemonExecutions           DaemonExecution[]
   daemonSessions             DaemonSession[]
+  sessionIntervals           AgentSessionInterval[]
   agentInstances             AgentInstance[]
   projectAgentCwdPreferences ProjectAgentCwdPreference[]
   daemonDirectoryRequests    DaemonDirectoryRequest[]
@@ -608,6 +609,7 @@ model AgentSession {
   createdAt    DateTime             @default(now())
   updatedAt    DateTime             @updatedAt
   taskCheckins SessionTaskCheckin[]
+  intervals    AgentSessionInterval[]
 
   @@index([companyUuid])
   @@index([agentUuid])
@@ -628,6 +630,25 @@ model SessionTaskCheckin {
   @@unique([sessionUuid, taskUuid])
   @@index([sessionUuid])
   @@index([taskUuid])
+}
+
+// One active stretch of an AgentSession: opened on create/reopen, closed on close.
+model AgentSessionInterval {
+  id          Int          @id @default(autoincrement())
+  uuid        String       @unique @default(uuid())
+  companyUuid String
+  agentUuid   String
+  agent       Agent        @relation(fields: [agentUuid], references: [uuid], onDelete: Cascade)
+  sessionUuid String
+  session     AgentSession @relation(fields: [sessionUuid], references: [uuid], onDelete: Cascade)
+  startedAt   DateTime
+  endedAt     DateTime?
+  createdAt   DateTime     @default(now())
+
+  @@index([agentUuid, endedAt])
+  @@index([sessionUuid, endedAt])
+  @@index([companyUuid])
+  @@map("agent_session_interval")
 }
 
 // Daemon SSE connection registry — one row per long-lived daemon SSE connection.
@@ -951,6 +972,7 @@ model DaemonSessionTurn {
   @@unique([sessionUuid, seq])
   @@index([sessionUuid, status])
   @@index([wakeTargetConnectionUuid, status])
+  @@index([endedAt], map: "DaemonSessionTurn_endedAt_idx")
 }
 
 // A single user/assistant transcript message on a turn. Tool-call, tool-result,

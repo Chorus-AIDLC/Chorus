@@ -123,7 +123,7 @@ export function registerSessionTools(server: McpServer, auth: AgentAuthContext) 
       }),
     },
     async ({ sessionUuid }) => {
-      const session = await sessionService.getSession(auth.companyUuid, sessionUuid);
+      const session = await sessionService.getSessionOwnership(auth.companyUuid, sessionUuid);
       if (!session) {
         return { content: [{ type: "text", text: "Session not found" }], isError: true };
       }
@@ -150,7 +150,7 @@ export function registerSessionTools(server: McpServer, auth: AgentAuthContext) 
       }),
     },
     async ({ sessionUuid }) => {
-      const session = await sessionService.getSession(auth.companyUuid, sessionUuid);
+      const session = await sessionService.getSessionOwnership(auth.companyUuid, sessionUuid);
       if (!session) {
         return { content: [{ type: "text", text: "Session not found" }], isError: true };
       }

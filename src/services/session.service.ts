@@ -5,6 +5,7 @@
 import { prisma } from "@/lib/prisma";
 import { eventBus } from "@/lib/event-bus";
 import { claimTask } from "@/services/task.service";
+import { openSessionInterval, closeSessionIntervals } from "@/services/session-interval.service";
 
 // ===== Type Definitions =====
 
@@ -56,9 +57,8 @@ function freshSessionWhereClause() {
   };
 }
 
-// Single source of truth for refreshing lastActiveAt as a side-effect of
-// any session-touching operation. Skips the write when the session row is
-// already closed so closed sessions retain their final lastActiveAt.
+// Refreshes lastActiveAt for session-touching operations; skips closed rows.
+// closeSession writes lastActiveAt itself, inside its locked transaction.
 async function touchLastActiveAt(sessionUuid: string): Promise<void> {
   const session = await prisma.agentSession.findUnique({
     where: { uuid: sessionUuid },
@@ -112,14 +112,23 @@ function formatSessionResponse(
 
 // Create Session
 export async function createSession(params: SessionCreateParams): Promise<SessionResponse> {
-  const session = await prisma.agentSession.create({
-    data: {
-      companyUuid: params.companyUuid,
-      agentUuid: params.agentUuid,
-      name: params.name,
-      description: params.description ?? null,
-      status: "active",
-    },
+  const session = await prisma.$transaction(async (tx) => {
+    const created = await tx.agentSession.create({
+      data: {
+        companyUuid: params.companyUuid,
+        agentUuid: params.agentUuid,
+        name: params.name,
+        description: params.description ?? null,
+        status: "active",
+      },
+    });
+    await openSessionInterval(tx, {
+      companyUuid: created.companyUuid,
+      agentUuid: created.agentUuid,
+      sessionUuid: created.uuid,
+      startedAt: created.createdAt,
+    });
+    return created;
   });
 
   return formatSessionResponse(session);
@@ -156,6 +165,18 @@ export async function getSession(
   }
 
   return formatSessionResponse(session);
+}
+
+// Owner and status only, without getSession's lastActiveAt touch: close reads
+// lastActiveAt to cap a stale session's interval.
+export async function getSessionOwnership(
+  companyUuid: string,
+  sessionUuid: string
+): Promise<{ agentUuid: string; status: string } | null> {
+  return prisma.agentSession.findFirst({
+    where: { uuid: sessionUuid, companyUuid },
+    select: { agentUuid: true, status: true },
+  });
 }
 
 // List Agent's Sessions — unfiltered MCP/audit-trail entry point. Returns
@@ -207,9 +228,8 @@ export async function listAgentSessionsForUI(
   return sessions.map(formatSessionResponse);
 }
 
-// Close Session (status->closed, batch checkout all checkins).
-// Refreshes lastActiveAt before flipping to closed so the row's last
-// activity timestamp reflects the close itself.
+// Close Session: checks out all checkins, flips to closed and stamps lastActiveAt in one
+// transaction; closing an already-closed session is a no-op.
 export async function closeSession(
   companyUuid: string,
   sessionUuid: string
@@ -220,31 +240,39 @@ export async function closeSession(
 
   if (!session) throw new Error("Session not found");
 
-  // Query active checkins before batch checkout for event emission
-  const activeCheckins = await prisma.sessionTaskCheckin.findMany({
-    where: { sessionUuid, checkoutAt: null },
-    select: { task: { select: { uuid: true, projectUuid: true } } },
-  });
-
-  // Batch checkout all active checkins
-  await prisma.sessionTaskCheckin.updateMany({
-    where: { sessionUuid, checkoutAt: null },
-    data: { checkoutAt: new Date() },
-  });
-
-  // Refresh lastActiveAt while the row is still open, then flip to closed.
-  // touchLastActiveAt itself will no-op once status='closed', so this
-  // ordering is the correct way to capture the close timestamp.
-  await touchLastActiveAt(sessionUuid);
-
-  const updated = await prisma.agentSession.update({
-    where: { uuid: sessionUuid },
-    data: { status: "closed" },
-    include: {
-      taskCheckins: {
-        select: { taskUuid: true, checkinAt: true, checkoutAt: true },
-      },
-    },
+  const closeInclude = {
+    taskCheckins: { select: { taskUuid: true, checkinAt: true, checkoutAt: true } },
+  } as const;
+  // FOR UPDATE serializes close and reopen on this row, so the status read here stays true
+  // through the checkout, the flip and the interval close; an already-closed session is a no-op.
+  const { updated, activeCheckins } = await prisma.$transaction(async (tx) => {
+    const [prior] = await tx.$queryRaw<Array<{ status: string; lastActiveAt: Date }>>`
+      SELECT "status", "lastActiveAt" FROM "AgentSession" WHERE "uuid" = ${sessionUuid} FOR UPDATE`;
+    if (!prior) throw new Error("Session not found");
+    if (prior.status === "closed") {
+      const row = await tx.agentSession.findUniqueOrThrow({ where: { uuid: sessionUuid }, include: closeInclude });
+      return { updated: row, activeCheckins: [] };
+    }
+    const checkins = await tx.sessionTaskCheckin.findMany({
+      where: { sessionUuid, checkoutAt: null },
+      select: { task: { select: { uuid: true, projectUuid: true } } },
+    });
+    await tx.sessionTaskCheckin.updateMany({
+      where: { sessionUuid, checkoutAt: null },
+      data: { checkoutAt: new Date() },
+    });
+    const closed = await tx.agentSession.update({
+      where: { uuid: sessionUuid, status: prior.status },
+      data: { status: "closed", lastActiveAt: new Date() },
+      include: closeInclude,
+    });
+    // A stale session's interval ends at its stale cutoff, not at the close.
+    const intervalEnd = Math.min(
+      closed.lastActiveAt.getTime(),
+      prior.lastActiveAt.getTime() + SESSION_STALE_THRESHOLD_MS
+    );
+    await closeSessionIntervals(tx, sessionUuid, new Date(intervalEnd));
+    return { updated: closed, activeCheckins: checkins };
   });
 
   for (const checkin of activeCheckins) {
@@ -397,15 +425,28 @@ export async function reopenSession(
   if (!session) throw new Error("Session not found");
   if (session.status !== "closed") throw new Error("Only closed sessions can be reopened");
 
-  const updated = await prisma.agentSession.update({
-    where: { uuid: sessionUuid },
-    data: { status: "active", lastActiveAt: new Date() },
-    include: {
-      taskCheckins: {
-        where: { checkoutAt: null },
-        select: { taskUuid: true, checkinAt: true, checkoutAt: true },
+  const updated = await prisma.$transaction(async (tx) => {
+    // The status guard makes a concurrent reopen that loses the race fail (P2025) instead of opening a second interval.
+    const reopened = await tx.agentSession.update({
+      where: { uuid: sessionUuid, status: "closed" },
+      data: { status: "active", lastActiveAt: new Date() },
+      include: {
+        taskCheckins: {
+          where: { checkoutAt: null },
+          select: { taskUuid: true, checkinAt: true, checkoutAt: true },
+        },
       },
-    },
+    });
+    await openSessionInterval(tx, {
+      companyUuid: reopened.companyUuid,
+      agentUuid: reopened.agentUuid,
+      sessionUuid,
+      startedAt: reopened.lastActiveAt,
+    });
+    return reopened;
+  }).catch((err: unknown) => {
+    if ((err as { code?: string })?.code === "P2025") throw new Error("Only closed sessions can be reopened");
+    throw err;
   });
 
   return formatSessionResponse(updated);
