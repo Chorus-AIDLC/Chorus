@@ -68,6 +68,7 @@ All Agent roles can use the following tools for querying information and collabo
 
 | Tool | Purpose |
 |------|---------|
+| `chorus_report_capabilities` | Session collectors replace the caller’s inventory with `{claude_code_version, items: [{type, name, source}]}`. Send identifiers only, never settings values or secrets. Returns `reportedAt`. |
 | `chorus_checkin` | Call at session start: get Agent identity/permissions, active-project Idea counts, owner-private project Teams, and notification summary |
 
 The checkin response includes **owner/master information** for the agent:

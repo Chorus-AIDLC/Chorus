@@ -225,6 +225,8 @@ export async function syncApiKeyNames(agentUuid: string, name: string) {
 // transaction before anything changes; otherwise AgentManagementForbiddenError (403).
 export async function deleteAgent(companyUuid: string, agentUuid: string, actorUuid: string, manager?: AgentManager) {
   const result = await prisma.$transaction(async (tx) => {
+    // Lock before Prisma reads the capability snapshot for its emulated cascade.
+    await tx.$queryRaw`SELECT uuid FROM "Agent" WHERE uuid = ${agentUuid} AND "companyUuid" = ${companyUuid} FOR UPDATE`;
     const agent = await tx.agent.findFirst({
       where: { uuid: agentUuid, companyUuid },
       select: { uuid: true, ownerUuid: true },

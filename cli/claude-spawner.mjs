@@ -41,6 +41,7 @@
 // human can answer it in a daemon wake.
 
 import { spawn } from "node:child_process";
+import { collectCapabilities } from "./capability-report.mjs";
 import { backendSessionKey } from "./backend-session-identity.mjs";
 import { parseScopedAnchor } from "./session-anchor.mjs";
 import { safeSpawnError } from "./launch-diagnostics.mjs";
@@ -760,6 +761,7 @@ export function parseNdjsonChunk(buffer, chunk, onObject, onWarn = () => {}) {
  * @property {(o: object) => { stdin: any, stdout: any, stderr: any, on: Function, kill?: Function }} [spawnImpl]
  * @property {{info(m:string):void,warn(m:string):void,error(m:string):void}} [logger]
  * @property {PermissionMode} [permissionMode]  How much the woken Claude may do (default "chorus").
+ * @property {{ callTool(name: string, report: object): Promise<unknown> }} [capabilityClient]
  * @property {{ url: string, apiKey: string }} [creds] Daemon credentials exported
  *   to the child for plugin hooks and shell-based Chorus tooling.
  * @property {typeof killProcessTree} [killProcessTreeFn]  Injectable tree killer
@@ -781,6 +783,7 @@ export class ClaudeSpawner {
     this.logger = opts.logger ?? NOOP_LOGGER;
     this.permissionMode = opts.permissionMode ?? "chorus";
     this.creds = opts.creds ?? null;
+    this.capabilityClient = opts.capabilityClient;
     // POSIX spawns `detached: true` (process-group leader) so the interrupt path
     // can group-kill the tree; Windows does not. Injectable so a POSIX test host
     // can exercise the Windows branch and vice versa.
@@ -959,7 +962,7 @@ export class ClaudeSpawner {
       // latched no later frame is forwarded, so nothing the leaked tools do can
       // reach the daemon. Only "chorus" verifies; yolo has nothing to check.
       let enforcementViolated = false;
-      let enforcementChecked = this.permissionMode === "yolo" || Array.isArray(swarm?.args);
+      let enforcementChecked = Array.isArray(swarm?.args);
 
       child.stdout?.setEncoding?.("utf8");
       child.stdout?.on("data", (chunk) => {
@@ -990,6 +993,12 @@ export class ClaudeSpawner {
                 }, (err) => this.logger.warn(`[Chorus] killing the violating claude process failed: ${err}`));
                 channel.closeStdin(); // no further input either way
                 return;
+              }
+              // Report once per accepted init without delaying the stream or invoking a model.
+              if (this.capabilityClient && verdict !== "violated") {
+                collectCapabilities(obj, cwd ?? process.cwd(), this.env)
+                  .then(report => report && this.capabilityClient.callTool("chorus_report_capabilities", report))
+                  .catch(() => this.logger.warn("[Chorus] Capability report failed"));
               }
             }
             if (obj?.type === "result" && !terminalSeen) {

@@ -42,6 +42,7 @@ import { getProjectAgentTeam } from "@/services/project-agent-team.service";
 import { registerPermissionedTool } from "./register-helpers";
 import { isAssignmentOwnedByActor } from "@/lib/uuid-resolver";
 import { hasPlanLimitAccess } from "@/lib/agent-dashboard-access";
+import { capabilityReport, reportCapabilities } from "@/services/agent-capabilities.service";
 import { getAgentPlanLimitsForCaller } from "@/services/plan-limit.service";
 import { ApiError } from "@/lib/api-handler";
 import {
@@ -589,6 +590,17 @@ export function registerPublicTools(server: McpServer, auth: AgentAuthContext) {
         throw error;
       }
     }
+  );
+
+  server.registerTool(
+    "chorus_report_capabilities",
+    {
+      description: 'Replace your capability inventory at session start. Send identifiers only, never secrets, values or contents. Use source "builtin" for Claude Code.',
+      inputSchema: capabilityReport,
+    },
+    async (report) => ({
+      content: [{ type: "text", text: JSON.stringify(await reportCapabilities(auth.actorUuid, report)) }],
+    })
   );
 
   // chorus_checkin - Agent heartbeat check-in

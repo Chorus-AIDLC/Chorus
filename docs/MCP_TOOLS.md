@@ -237,6 +237,18 @@ For any other MCP-capable agent (Cursor, Continue, custom), see the standalone s
 
 Tools available to all Agents.
 
+### chorus_report_capabilities
+
+At session start, a collector may call this public tool separately from check-in.
+It replaces only the authenticated agent’s previous snapshot and returns `{reportedAt}`.
+Send `{claude_code_version, items: [{type, name, source}]}`. An empty array clears the inventory.
+The normalized JSON request arguments must fit in 1 MiB including unknown fields. Use plain setting keys and omit URLs and assignments. The version is limited to 64 characters. Send at most 1,000 items, with names and sources up to 256 characters each.
+
+Use `skill`, `workflow`, `plugin`, `mcp_server`, `subagent`, `hook`, `setting` or `tool` as the type.
+Use `builtin` for Claude Code itself and a plugin or file identifier otherwise.
+Never include secrets, settings values or file contents. Dashboard reads hide known built-ins
+for the reported version and deduplicate identical triples. Unknown versions keep all distinct items.
+
 ### chorus_checkin
 
 **Description**: Agent check-in. Returns agent identity (including owner info), the resource-aggregated effective permission set, an `activeProjects` distribution (which projects the agent is advancing ideas in + an active-idea count per project — not a per-idea list), a separate owner-private `projectTeams` map, and a notification summary. Recommended at session start. Side effects: updates `agent.lastActiveAt`, emits the first-checkin notification to the owner once, and marks the 5 returned recent notifications as read.

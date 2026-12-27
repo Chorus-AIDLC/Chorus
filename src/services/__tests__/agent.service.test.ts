@@ -11,6 +11,7 @@ vi.mock("@/services/swarm-revocation.service", () => ({
 }));
 
 const mockPrisma = vi.hoisted(() => ({
+  $queryRaw: vi.fn(),
   agentPlanLimitSample: { deleteMany: vi.fn() },
   agent: {
     findMany: vi.fn(),
@@ -347,6 +348,9 @@ describe("deleteAgent", () => {
 
     expect(result).toEqual(makeAgent());
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      mockPrisma.agent.findFirst.mock.invocationCallOrder[0],
+    );
     expect(mockPrisma.agent.findFirst).toHaveBeenCalledWith({
       where: { uuid: agentUuid, companyUuid },
       select: { uuid: true, ownerUuid: true },

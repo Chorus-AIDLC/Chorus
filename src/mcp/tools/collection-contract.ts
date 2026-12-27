@@ -375,6 +375,7 @@ export const TOOL_COLLECTION_CLASSIFICATION = {
   chorus_admin_verify_task: "non-collection",
   chorus_answer_elaboration: "non-collection",
   chorus_checkin: "collection",
+  chorus_report_capabilities: "non-collection",
   chorus_claim_idea: "non-collection",
   chorus_claim_task: "non-collection",
   chorus_close_session: "non-collection",

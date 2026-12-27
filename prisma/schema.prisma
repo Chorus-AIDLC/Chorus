@@ -119,6 +119,7 @@ model LocalUserAudit {
 
 // Agent (e.g., Claude Code)
 model Agent {
+  capabilitySnapshot AgentCapabilitySnapshot?
   sessionLimits AgentSessionLimit[]
   id           Int       @id @default(autoincrement())
   uuid         String    @unique @default(uuid())
@@ -1416,4 +1417,12 @@ model AgentSessionLimit {
   @@unique([companyUuid, agentUuid])
   @@index([agentUuid])
   @@map("agent_session_limit")
+}
+
+model AgentCapabilitySnapshot {
+  agentUuid         String   @id
+  agent             Agent    @relation(fields: [agentUuid], references: [uuid], onDelete: Cascade)
+  claudeCodeVersion String
+  items             Json
+  reportedAt        DateTime @default(now())
 }
