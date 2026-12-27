@@ -444,7 +444,7 @@ function CreatePlanDialog({
         </div>
         <DialogFooter className="shrink-0 gap-2 border-t border-border px-6 py-4">
           <Button variant="outline" onClick={onClose}>{t("plan.close")}</Button>
-          <Button onClick={() => void submit()} disabled={submitting || !!problem} data-testid="swarm-start">
+          <Button onClick={() => void submit()} disabled={submitting || !!problem || pool.state === "loading"} data-testid="swarm-start">
             {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {t("plan.start")}
           </Button>
