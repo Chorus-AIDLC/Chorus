@@ -1493,6 +1493,47 @@ describe("swarm-run.service on a real database", () => {
       expect(confirmed.workers[1].attempts[0].executorAgentUuid).toBe(otherAgentUuid);
     });
 
+    it("a non-delegating plan stays confirmable after its target moves to another owner's agent; a delegating one does not", async () => {
+      const plain = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      const delegating = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: onB(PLAN, { candidateAgentUuids: [otherAgentUuid] }) });
+      await db.task.update({ where: { uuid: taskUuid }, data: { assigneeUuid: foreignAgentUuid } });
+      // Phase 1: the plan follows the new main agent; the pool is the new main agent only.
+      const confirmed = await svc.confirmPlan(freshUser(), plain.uuid, { planVersion: 1, idempotencyKey: key() });
+      expect(confirmed).toMatchObject({ status: "running", mainAgentUuid: foreignAgentUuid, candidateAgentUuids: [foreignAgentUuid] });
+      expect(confirmed.workers.map((w) => w.executorAgentUuid)).toEqual([foreignAgentUuid, foreignAgentUuid]);
+      expect(confirmed.workers.flatMap((w) => w.attempts.map((a) => a.executorAgentUuid))).toEqual([foreignAgentUuid, foreignAgentUuid]);
+      // A plan that delegates to the old owner's agent is never silently re-pointed.
+      await expect(svc.confirmPlan(freshUser(), delegating.uuid, { planVersion: 1, idempotencyKey: key() }))
+        .rejects.toMatchObject({ swarmCode: "executor_not_same_owner" });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: delegating.uuid } })).status).toBe("pending_confirmation");
+    });
+
+    it("only the owner may widen a plan through updatePlan or confirm a delegating plan", async () => {
+      const stranger = { type: "user", companyUuid, actorUuid: foreignUserUuid, name: "Bob" } as Auth;
+      const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+      // A project editor who is not the owner cannot widen the pool or delegate a worker.
+      await expect(svc.updatePlan(stranger, run.uuid, { ...PLAN, candidateAgentUuids: [otherAgentUuid] }))
+        .rejects.toMatchObject({ swarmCode: "forbidden" });
+      await expect(svc.updatePlan(stranger, run.uuid, onB(PLAN, { candidateAgentUuids: [otherAgentUuid] })))
+        .rejects.toMatchObject({ swarmCode: "forbidden" });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).planVersion).toBe(1);
+      // A non-delegating edit stays open to them (phase 1).
+      expect((await svc.updatePlan(stranger, run.uuid, { ...PLAN, goal: "narrower" })).planVersion).toBe(2);
+      // The main agent may widen its own pending plan; the owner may too.
+      const widened = await svc.updatePlan(freshAgent(), run.uuid, onB(PLAN, { candidateAgentUuids: [otherAgentUuid] }));
+      expect(widened.workers[1].executorAgentUuid).toBe(otherAgentUuid);
+      // The stored pool would otherwise let a stranger's edit delegate: still refused.
+      await expect(svc.updatePlan(stranger, run.uuid, onB())).rejects.toMatchObject({ swarmCode: "forbidden" });
+      // Confirming a delegating plan is the owner's decision.
+      await expect(svc.confirmPlan(stranger, run.uuid, { planVersion: widened.planVersion, idempotencyKey: key() }))
+        .rejects.toMatchObject({ swarmCode: "forbidden" });
+      expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(0);
+      expect((await svc.confirmPlan(freshUser(), run.uuid, { planVersion: widened.planVersion, idempotencyKey: key() })).status).toBe("running");
+      // A plan whose pool is wider but whose workers all run on the main agent delegates nothing.
+      const pooled = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, candidateAgentUuids: [otherAgentUuid] } });
+      expect((await svc.confirmPlan(stranger, pooled.uuid, { planVersion: 1, idempotencyKey: key() })).status).toBe("running");
+    });
+
     it("isPlanEscalation: executor change and pool growth widen the plan; same / narrower never do", () => {
       const base = { mode: "readonly", maxWorkers: 2, workerTimeoutSec: 600, maxAttemptsPerWorker: 2, dispatchWaitSec: 1800, budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null };
       const plan = svc.parsePlan(PLAN);

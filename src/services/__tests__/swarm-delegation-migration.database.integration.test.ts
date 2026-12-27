@@ -12,7 +12,7 @@ describe("swarm delegation migration backfill", () => {
   const database = new PGlite();
   afterAll(async () => { await database.close(); });
 
-  it("backfills executorAgentUuid, the worker place and the run pool, then enforces NOT NULL", async () => {
+  it("backfills executorAgentUuid, the worker place and the run pool, drops orphan rows, then enforces NOT NULL", async () => {
     const migrations = (await readdir("prisma/migrations")).filter((name) => /^\d/.test(name)).sort();
     expect(migrations).toContain(MIGRATION);
     const sql = (name: string) => readFile(join("prisma/migrations", name, "migration.sql"), "utf8");
@@ -27,8 +27,12 @@ describe("swarm delegation migration backfill", () => {
       VALUES ('w-1','co','run-1',1,'g','{}','o','running',now()),
              ('w-2','co','run-1',2,'g','{}','o','pending',now()),
              ('w-3','co','run-2',1,'g','{}','o','pending',now());
+      -- Orphans (their run is gone): removed so the NOT NULL constraint holds.
+      INSERT INTO "SwarmWorker" ("uuid","companyUuid","runUuid","index","goal","input","expectedOutput","status","updatedAt")
+      VALUES ('w-orphan','co','run-gone',1,'g','{}','o','pending',now());
       INSERT INTO "SwarmAttempt" ("uuid","companyUuid","workerUuid","runUuid","attempt","sessionId","status","updatedAt")
-      VALUES ('a-1','co','w-1','run-1',1,'swarm:w-1:1','running',now());
+      VALUES ('a-1','co','w-1','run-1',1,'swarm:w-1:1','running',now()),
+             ('a-orphan','co','w-orphan','run-gone',1,'swarm:w-orphan:1','running',now());
     `);
     await database.exec(await sql(MIGRATION));
 
@@ -42,6 +46,9 @@ describe("swarm delegation migration backfill", () => {
     ]);
     const attempts = await database.query(`SELECT "uuid","executorAgentUuid" FROM "SwarmAttempt"`);
     expect(attempts.rows).toEqual([{ uuid: "a-1", executorAgentUuid: "agent-a" }]);
+
+    const orphans = await database.query(`SELECT "uuid" FROM "SwarmWorker" WHERE "uuid" = 'w-orphan' UNION ALL SELECT "uuid" FROM "SwarmAttempt" WHERE "uuid" = 'a-orphan'`);
+    expect(orphans.rows).toEqual([]);
 
     const indexes = await database.query<{ indexname: string }>(
       `SELECT indexname FROM pg_indexes WHERE indexname LIKE '%executorAgentUuid%' ORDER BY indexname`,

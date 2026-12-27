@@ -678,8 +678,15 @@ async function mainAgentOwner(companyUuid: string, mainAgentUuid: string): Promi
  * A human-selected pool (request form, plan card) beyond the main agent is accepted only
  * from the main agent's owner: nobody else may put the owner's other agents to work.
  */
-async function assertPoolSelector(auth: AuthContext, target: ExecutorTarget, pool: readonly string[]): Promise<void> {
-  if (pool.every((uuid) => uuid === target.mainAgentUuid)) return;
+async function assertPoolSelector(
+  auth: AuthContext,
+  target: ExecutorTarget,
+  agents: readonly string[],
+  options: { allowMainAgent?: boolean } = {},
+): Promise<void> {
+  if (agents.every((uuid) => uuid === target.mainAgentUuid)) return;
+  // The main agent may widen its own pending plan (it then waits for a human confirmation).
+  if (options.allowMainAgent && auth.type === "agent" && auth.actorUuid === target.mainAgentUuid) return;
   const owner = await mainAgentOwner(target.companyUuid, target.mainAgentUuid);
   if (auth.type !== "user" || owner === null || owner !== auth.actorUuid) {
     throw new SwarmError("forbidden", "Only the main agent's owner can select the candidate agents");
@@ -966,6 +973,11 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
   const delegation = await resolveDelegation(
     target, plan, plan.candidateAgentUuids ? normalizePool(pre.mainAgentUuid, plan.candidateAgentUuids) : storedPool(pre),
   );
+  // A user edit that selects other agents (pool or executors) is the owner's call only; the
+  // main agent may widen its own pending plan (a human still has to confirm it).
+  await assertPoolSelector(
+    auth, target, [...delegation.pool, ...delegation.workers.map((worker) => worker.executorAgentUuid)], { allowMainAgent: true },
+  );
   const actor = actorFromAuth(auth);
   const run = await runTx(async (tx) => {
     const locked = await lockRun(tx, auth.companyUuid, runUuid);
@@ -1035,10 +1047,11 @@ export async function confirmPlan(
     // A deleted target is "not actionable" (cancel below); every other failure propagates.
     if (!(error instanceof SwarmError && error.swarmCode === "not_found")) throw error;
   }
+  let confirmedPool: string[] | null = null;
   if (owner && pre.status === "pending_confirmation" && pre.planVersion === input.planVersion) {
     // Re-validate the stored executors (owners, access and eligibility may have changed since
     // the plan was proposed). A concurrent edit bumps planVersion, so the transaction below
-    // rejects it as stale.
+    // rejects it as stale (the pool only changes with the plan version).
     const workers = await prisma.swarmWorker.findMany({
       where: { runUuid, companyUuid: auth.companyUuid },
       orderBy: { index: "asc" },
@@ -1046,11 +1059,17 @@ export async function confirmPlan(
     });
     // Checked against the RE-RESOLVED main agent (the run's main agent is rewritten below);
     // a `default` worker follows the main agent, an assigned executor never changes.
-    await assertExecutorsValid(
-      { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: owner.mainAgentUuid },
-      normalizePool(owner.mainAgentUuid, pre.candidateAgentUuids),
-      workers.map((worker) => (worker.executorSource === "default" ? null : worker.executorAgentUuid)),
-    );
+    const executors = workers.map((worker) => (worker.executorSource === "default" ? null : worker.executorAgentUuid));
+    const delegated = executors.filter((uuid): uuid is string => uuid !== null && uuid !== owner!.mainAgentUuid);
+    // A plan that delegates nothing keeps no pool beyond the main agent: if the target was
+    // reassigned, the pool becomes the new main agent (phase-1 behaviour), never [new, old].
+    confirmedPool = owner.mainAgentUuid !== pre.mainAgentUuid && delegated.length === 0
+      ? [owner.mainAgentUuid]
+      : normalizePool(owner.mainAgentUuid, pre.candidateAgentUuids);
+    const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: owner.mainAgentUuid };
+    await assertExecutorsValid(target, confirmedPool, executors);
+    // Confirming a plan that runs workers on other agents is the owner's decision.
+    await assertPoolSelector(auth, target, delegated);
   }
   const actor = actorFromAuth(auth);
   const now = new Date();
@@ -1088,7 +1107,7 @@ export async function confirmPlan(
         rootIdeaUuid: owner.rootIdeaUuid,
         executionHost: owner.connection?.host ?? null,
         executionCwd: owner.connection?.cwd ?? null,
-        candidateAgentUuids: normalizePool(owner.mainAgentUuid, run.candidateAgentUuids),
+        candidateAgentUuids: confirmedPool ?? normalizePool(owner.mainAgentUuid, run.candidateAgentUuids),
       },
     });
     if (owner.mainAgentUuid !== run.mainAgentUuid) {
