@@ -322,7 +322,7 @@ describe("swarm executor revocation on a real database", () => {
 
   // ===== Retained branch merge guard =====
 
-  it("a revoked writable worker keeps its branch, and finalize merges it only with confirmRevokedMerge", async () => {
+  it("a revoked writable worker keeps only a committed branch, and chorus_swarm_finalize merges it only with confirmRevokedMerge", async () => {
     const run = await svc.startPlan(owner(), {
       targetType: "task", targetUuid: taskUuid, idempotencyKey: key(),
       plan: {
@@ -334,33 +334,84 @@ describe("swarm executor revocation on a real database", () => {
       },
     });
     const [w1, w2] = await workers(run.uuid);
-    await db.swarmWorker.update({ where: { uuid: w1.uuid }, data: { branch: "chorus/swarm/x/w1", worktreePath: "/wt/1", worktreeState: "active" } });
-    const { uuid } = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "k" });
-    await agents.revokeApiKey(uuid);
+    // w1 committed (its attempt started on a HEAD beyond the base); w2 has a worktree on the base, no commit.
+    for (const [worker, n] of [[w1, 1], [w2, 2]] as const) {
+      await db.swarmWorker.update({ where: { uuid: worker.uuid }, data: { branch: `chorus/swarm/x/w${n}`, worktreePath: `/wt/${n}`, worktreeState: "active" } });
+    }
+    await db.swarmAttempt.updateMany({ where: { workerUuid: w1.uuid }, data: { startHead: "f".repeat(40) } });
+    await db.swarmAttempt.updateMany({ where: { workerUuid: w2.uuid }, data: { startHead: "abcdef1".padEnd(40, "0") } });
+    // A second key of A stays live for the finalize call below.
+    const live = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "live" });
+    const revokedKey = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "k" });
+    await agents.revokeApiKey(revokedKey.uuid);
     const after = await workers(run.uuid);
     expect(after[0]).toMatchObject({ status: "failed", failureReason: "executor_revoked", revokedBranch: true, worktreeState: "retained" });
-    expect(after[1]).toMatchObject({ status: "failed", revokedBranch: false });
+    expect(after[1]).toMatchObject({ status: "failed", failureReason: "executor_revoked", revokedBranch: false, worktreeState: "active" });
     const revokedEvent = (await events(run.uuid, "executor_revoked")).find((e) => e.workerUuid === w1.uuid)!;
     expect(revokedEvent.payload).toMatchObject({ source: "api_key_revoked", revokedBranch: true, branch: "chorus/swarm/x/w1", path: "/wt/1" });
+    expect((await events(run.uuid, "executor_revoked")).find((e) => e.workerUuid === w2.uuid)!.payload).toMatchObject({ revokedBranch: false });
     expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).toMatchObject({ status: "aggregating" });
 
     const sha = "1".repeat(40);
-    await expect(svc.finalizeRun(mainAgent(), run.uuid, { status: "partially_failed", summary: [], merged: [{ workerUuid: w1.uuid, sha }] }))
-      .rejects.toMatchObject({ swarmCode: "revoked_merge_unconfirmed", status: 409 });
+    const finalize = async (args: Record<string, unknown>) => {
+      const response = await callTool(live.key, "chorus_swarm_finalize", { runUuid: run.uuid, status: "partially_failed", summary: [], ...args });
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      const data = text.trim().startsWith("{") ? text : text.split("\n").find((line) => line.startsWith("data: "))!.slice(6);
+      const result = JSON.parse(data).result as { isError?: boolean; content: Array<{ text: string }> };
+      return { isError: !!result.isError, body: JSON.parse(result.content[0].text) };
+    };
+    // Through the real MCP tool: refused without the flag, the branch stays retained.
+    expect(await finalize({ merged: [{ workerUuid: w1.uuid, sha }] })).toMatchObject({
+      isError: true, body: { error: "revoked_merge_unconfirmed", status: 409 },
+    });
     expect((await workers(run.uuid))[0]).toMatchObject({ worktreeState: "retained" });
     expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).toMatchObject({ status: "aggregating" });
-    // A non-revoked worker without a verified commit is still refused even with the flag.
-    await expect(svc.finalizeRun(mainAgent(), run.uuid, {
-      status: "partially_failed", summary: [], confirmRevokedMerge: true, merged: [{ workerUuid: w2.uuid, sha }],
-    })).rejects.toThrow(/no daemon-verified commit/);
-
-    const done = await svc.finalizeRun(mainAgent(), run.uuid, {
-      status: "partially_failed", summary: [], confirmRevokedMerge: true, merged: [{ workerUuid: w1.uuid, sha }],
+    // A non-revoked-branch worker without a verified commit is still refused even with the flag.
+    expect(await finalize({ confirmRevokedMerge: true, merged: [{ workerUuid: w2.uuid, sha }] })).toMatchObject({
+      isError: true, body: { error: "invalid_summary", message: expect.stringMatching(/no daemon-verified commit/) },
     });
-    expect(done.workers[0]).toMatchObject({ worktreeState: "merged", revokedBranch: true });
+    // Accepted with the flag.
+    const done = await finalize({ confirmRevokedMerge: true, merged: [{ workerUuid: w1.uuid, sha }] });
+    expect(done.isError).toBe(false);
+    expect(done.body).toMatchObject({ status: "partially_failed" });
+    expect((await workers(run.uuid))[0]).toMatchObject({ worktreeState: "merged", revokedBranch: true });
     expect((await events(run.uuid, "finalized"))[0].payload).toMatchObject({
       merged: [{ workerUuid: w1.uuid, sha }], revokedMergeConfirmed: [w1.uuid],
     });
+  });
+
+  it("a delivered commit (even a late, unaccepted one) also marks the revoked branch", async () => {
+    const run = await svc.startPlan(owner(), {
+      targetType: "task", targetUuid: taskUuid, idempotencyKey: key(),
+      plan: {
+        goal: "Edit", mode: "writable", baseSha: "abcdef1", maxWorkers: 1, workerTimeoutSec: 600, dispatchWaitSec: 300,
+        workers: [{ goal: "one", expectedOutput: "commit", writeScope: ["src/a/**"] }],
+      },
+    });
+    const [w1] = await workers(run.uuid);
+    await db.swarmWorker.update({ where: { uuid: w1.uuid }, data: { worktreePath: "/wt/1", worktreeState: "active" } });
+    await db.swarmDelivery.create({ data: {
+      companyUuid, runUuid: run.uuid, workerUuid: w1.uuid, attempt: 1, dedupeKey: `late-${key()}`, accepted: false,
+      outcome: "succeeded", summary: "late", commitSha: "abcdef99",
+    } });
+    await agents.deleteAgent(companyUuid, agentA, ownerUuid);
+    expect((await workers(run.uuid))[0]).toMatchObject({ failureReason: "executor_revoked", revokedBranch: true, worktreeState: "retained" });
+  });
+
+  it("project_access via a project group: removing the owner's group role revokes on the child project (real DB)", async () => {
+    const group = await db.projectGroup.create({ data: { companyUuid, name: "G", visibility: "private" } });
+    await db.projectGroupMember.create({ data: { companyUuid, groupUuid: group.uuid, userUuid: adminUuid, role: "admin" } });
+    await db.projectGroupMember.create({ data: { companyUuid, groupUuid: group.uuid, userUuid: ownerUuid, role: "editor" } });
+    await db.project.update({ where: { uuid: projectUuid }, data: { groupUuid: group.uuid } });
+    // The owner's only access to the project is now the group role.
+    await db.projectMember.deleteMany({ where: { projectUuid, userUuid: ownerUuid } });
+    const run = await startRun();
+    await okAuth(2);
+    const groupMembers = await import("../project-group-member.service");
+    await groupMembers.removeGroupMember(projectAdmin(), group.uuid, ownerUuid);
+    await expectRevoked(run.uuid, 1, "project_access");
+    await expectRevoked(run.uuid, 2, "project_access");
   });
 
   // ===== Assignee change =====

@@ -7,7 +7,7 @@
 //   1. fails the worker `executor_revoked` (never reassigned), ending its live attempt;
 //   2. revokes and scrubs the attempt's credential (`validateWorkerToken` then answers
 //      `executor_revoked` → 401 on the next request, on every instance);
-//   3. marks a writable worker whose worktree holds an unmerged branch `revokedBranch`
+//   3. marks a writable worker whose branch holds an unmerged commit `revokedBranch`
 //      (the branch / worktree are retained — finalize merges it only with
 //      `confirmRevokedMerge`);
 //   4. writes an `executor_revoked` run event with `{ source }`.
@@ -71,12 +71,32 @@ async function ownerLostAccess(tx: Tx, companyUuid: string, ownerUuid: string, p
   return !levelAtLeast(level, "viewer");
 }
 
-/** A writable worker whose worktree may hold commits that were never merged. */
-function hasUnmergedBranch(run: { mode: string }, worker: { worktreePath: string | null; branch: string | null; worktreeState: string | null }): boolean {
-  return run.mode === "writable"
-    && !!(worker.worktreePath || worker.branch)
-    && worker.worktreeState !== "merged"
-    && worker.worktreeState !== "removed";
+/**
+ * A writable worker whose branch holds a commit that was never merged: the worker reported
+ * a commit (any delivery with a `commitSha`, accepted or late), or an attempt started on a
+ * HEAD beyond the run's base SHA (an earlier attempt committed). A worktree without any
+ * commit is not a retained branch.
+ */
+async function hasCommittedUnmergedBranch(
+  tx: Tx,
+  run: { uuid: string; companyUuid: string; mode: string; baseSha: string | null },
+  worker: { uuid: string; worktreeState: string | null },
+): Promise<boolean> {
+  if (run.mode !== "writable" || worker.worktreeState === "merged" || worker.worktreeState === "removed") return false;
+  const delivered = await tx.swarmDelivery.findFirst({
+    where: { companyUuid: run.companyUuid, runUuid: run.uuid, workerUuid: worker.uuid, commitSha: { not: null } },
+    select: { uuid: true },
+  });
+  if (delivered) return true;
+  const base = (run.baseSha ?? "").toLowerCase();
+  const attempts = await tx.swarmAttempt.findMany({
+    where: { companyUuid: run.companyUuid, workerUuid: worker.uuid, startHead: { not: null } },
+    select: { startHead: true },
+  });
+  return attempts.some(({ startHead }) => {
+    const head = (startHead as string).toLowerCase();
+    return !base || !(head.startsWith(base) || base.startsWith(head));
+  });
 }
 
 export async function revokeForExecutor(tx: Tx, scope: ExecutorRevocationScope): Promise<ExecutorRevocationResult> {
@@ -144,7 +164,7 @@ export async function revokeForExecutor(tx: Tx, scope: ExecutorRevocationScope):
     for (const workerUuid of uuids) {
       const worker = await tx.swarmWorker.findFirst({ where: { uuid: workerUuid, companyUuid, runUuid } });
       if (!worker || !LIVE_WORKER_STATUSES.includes(worker.status)) continue;
-      const revokedBranch = hasUnmergedBranch(run, worker);
+      const revokedBranch = await hasCommittedUnmergedBranch(tx, run, worker);
       await swarm.transitionWorker(tx, run, worker, "failed", {
         actor: swarm.SYSTEM_ACTOR,
         reason: EXECUTOR_REVOKED_REASON,

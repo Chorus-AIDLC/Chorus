@@ -2,7 +2,8 @@
 // add-swarm-run-single-agent §3.3 — the deny-by-default guard for requests authenticated
 // with a swarm worker token (`chw_`). A worker may only:
 //   - call the worker tools (context / heartbeat / progress / deliver) of its own attempt;
-//   - call the four read tools below, with its executor's full read access (any entity
+//   - call the read tools in SWARM_WORKER_READ_TOOLS (each gated by one of the five `:read`
+//     bits the worker context may carry), with its executor's full read access (any entity
 //     the executor can read in a project its owner can access — the phase-1 root-Idea
 //     subtree restriction was lifted by add-swarm-cross-agent-delegation §6).
 // Everything else — every other MCP tool and every REST route outside
