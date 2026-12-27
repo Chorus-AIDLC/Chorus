@@ -11,6 +11,7 @@ vi.mock("@/services/swarm-revocation.service", () => ({
 }));
 
 const mockPrisma = vi.hoisted(() => ({
+  agentPlanLimitSample: { deleteMany: vi.fn() },
   agent: {
     findMany: vi.fn(),
     findFirst: vi.fn(),
@@ -352,6 +353,10 @@ describe("deleteAgent", () => {
     });
     expect(mockReleaseAgentAssignments).toHaveBeenCalledWith(companyUuid, agentUuid, actorUuid, mockPrisma);
     expect(mockPrisma.agent.delete).toHaveBeenCalledWith({ where: { uuid: agentUuid } });
+    expect(mockPrisma.agentPlanLimitSample.deleteMany).toHaveBeenCalledWith({ where: { companyUuid, agentUuid } });
+    expect(mockPrisma.agentPlanLimitSample.deleteMany.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockPrisma.agent.delete.mock.invocationCallOrder[0],
+    );
     expect(order).toEqual(["release", "delete", "publish"]);
     // The agent's running swarm workers are revoked in the same transaction, flushed after commit.
     expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledWith(mockPrisma, {

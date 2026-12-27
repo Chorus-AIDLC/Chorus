@@ -33,6 +33,7 @@ import {
 import { normalizeTokenUsage, tokenUsageBodySchema } from "@/lib/token-usage-schema";
 import { retryOnWriteConflict } from "@/lib/prisma-retry";
 import { emitSwarmSessionUsageChanged } from "@/services/swarm-run.service";
+import { recordTurnPlanLimits } from "@/services/plan-limit.service";
 
 // Body: the connection reporting the advance, the session business key, the target
 // status, and the OPTIONAL wake-triggering entity (for the weak executionUuid link).
@@ -76,6 +77,8 @@ const bodySchema = z
     // bounded string; `source` names the producing backend. Meaningful only on a terminal
     // edge — the service persists it on → ended/interrupted and ignores it on → running.
     usage: tokenUsageBodySchema.nullish(),
+    // Plan-limit snapshots; validated after the advance so a bad value never fails the turn.
+    rateLimits: z.unknown().optional(),
   })
   .refine((b) => b.status === "interrupted" || b.interruptedReason == null, {
     message: "interruptedReason is only valid with status=interrupted",
@@ -133,6 +136,7 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     transcriptRelayError,
     wakeError,
     usage,
+    rateLimits,
   } = parsed.data;
 
   // Ownership fence: the connection must belong to the authenticated agent within its
@@ -191,6 +195,9 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     return errors.notFound("Turn");
   }
 
+  if ((status === "ended" || status === "interrupted") && rateLimits != null) {
+    await recordTurnPlanLimits({ companyUuid: auth.companyUuid, agentUuid: auth.actorUuid, turnUuid: result.turn.uuid, rateLimits });
+  }
   // A swarm worker's usage lands here, usually after the run already completed: tell the
   // run's drawer / modal to re-read it.
   if (status !== "running") await emitSwarmSessionUsageChanged(auth.companyUuid, sessionId);

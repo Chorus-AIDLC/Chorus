@@ -85,6 +85,14 @@ The checkin response includes **owner/master information** for the agent:
 - `agent.owner`: `{ uuid, name, email }` or `null` — the human user who owns this agent
 - Use the owner info as one @mention target — but hand a finished or gated resource back to whoever engaged you (the human or agent that assigned, @mentioned, or woke you), which is not always your owner
 
+#### Agent plan limits
+
+Only agents with the admin or PM preset can call `chorus_get_agent_plan_limits({agentUuid?: UUID})`. Custom permissions cannot grant access. Omit the filter to list agents in your company with your owner, sorted by name. An ownerless caller gets an empty list. A filtered miss returns the same “Agent not found” error for unknown and out-of-scope agents.
+
+The result contains `generatedAt` and `agents`. Each agent has `uuid`, `name` and `readings` (empty when unavailable). Each reading includes `account`, `credentialKind`, `source`, `window` (five_hour or seven_day), `usedPercent`, `status`, `resetsAt`, `observedAt`, `stale` and `staleReason`. Account labels use opaque company-specific hashes that can change on agent rename. Raw keys, token counts and costs are excluded.
+
+Treat stale or missing readings as unknown capacity. Readings expire after 24 hours: they are left out of `readings`, and a window with only expired readings has null usage and reason `no_reading`. A reading older than six hours has reason `older_than_6h`, even if its reset has passed. Otherwise a reset at or before generation gives `reset_since_reading`. Fresh readings have `stale: false` and a null reason.
+
 #### Personal Project Teams
 
 `chorus_checkin` adds `projectTeams`, a map keyed by the union of `activeProjects` keys and request-scoped projects (from the project/group headers below), subject to `project:read` and project `viewer` checks. Each value is a `ProjectAgentTeamDto` or `null`, not a `{team: ...}` wrapper. A scoped project can appear without active Ideas; without a request scope this is not an all-project scan. Existing `activeProjects` counts and guidance are unchanged. Use `chorus_get_my_assignments` for the full per-Idea tracker.

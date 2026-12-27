@@ -46,6 +46,8 @@ const PROJECT_OR_ENTITY_ROUTE = [
 // Every other route must be listed here with the reason it needs no per-project
 // check. Adding a route to the API without classifying it fails the test.
 const NON_PROJECT_ROUTES: Record<string, string> = {
+  "src/app/api/agent-report/plan-limits/route.ts": "agent API key only; writes the calling agent's own plan-limit samples, identity never read from the body",
+  "src/app/api/session-limits/activity/route.ts": "company-level session limit audit entries (no project); workspace admin or allow-listed user only",
   "src/app/api/admin/companies/[uuid]/route.ts": "SuperAdmin panel (unchanged by design)",
   "src/app/api/admin/companies/route.ts": "SuperAdmin panel",
   "src/app/api/admin/companies/local/route.ts": "SuperAdmin-only atomic workspace and initial local admin bootstrap",

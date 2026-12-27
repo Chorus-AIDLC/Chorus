@@ -315,6 +315,14 @@ Tools available to all Agents.
 
 A project the caller cannot see returns the same `Project not found` error as a nonexistent UUID.
 
+### chorus_get_agent_plan_limits
+
+Only agents with the admin or PM preset can call `chorus_get_agent_plan_limits({agentUuid?: UUID})`. Custom permissions cannot grant access. Omit the filter to list agents in your company with your owner, sorted by name. An ownerless caller gets an empty list. A filtered miss returns the same “Agent not found” error for unknown and out-of-scope agents.
+
+The result contains `generatedAt` and `agents`. Each agent has `uuid`, `name` and `readings` (empty when unavailable). Each reading includes `account`, `credentialKind`, `source`, `window` (five_hour or seven_day), `usedPercent`, `status`, `resetsAt`, `observedAt`, `stale` and `staleReason`. Account labels use opaque company-specific hashes that can change on agent rename. Raw keys, token counts and costs are excluded.
+
+Each agent also has `windows` (five_hour and seven_day) and `effectiveState`, the worst window state. Each window reports `usedPercent`, `slow`, `stop`, `state`, `source`, `observedAt`, `stale` and `staleReason`. Window source identifies the threshold setting in precedence order (`agent`, `global`, then `default` at 70/90). Reading source still identifies the provider. The highest fresh usage in a window determines its state, with `slow` and `stop` inclusive and `ok` below slow. Readings expire after 24 hours: they are left out of `readings`, and a window with only expired readings is reported as missing. Missing windows have null usage and reason `no_reading`. Stale or missing windows report `ok` with `stale: true`. A reading older than six hours has reason `older_than_6h`, even if its reset has passed. Otherwise a reset at or before generation gives `reset_since_reading`. Fresh readings have `stale: false` and a null reason.
+
 ### chorus_get_project_team
 
 **Description**: Read the calling agent owner's personal Team configuration for one project. This is a detail read, not a paginated collection, and may target a project outside checkin's active/request-scoped set.

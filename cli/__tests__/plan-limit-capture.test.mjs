@@ -7,7 +7,7 @@ import { createTranscriptUploadHooks, extractTurnRateLimits } from "../upload-ho
 import { createTurnReporter } from "../turn-reporter.mjs";
 import { CodexAppServerEvents } from "../codex-app-server-events.mjs";
 import { createCodexRateLimitTracker } from "../plan-limit-adapters.mjs";
-import { planLimitSnapshotSchema } from "./fixtures/plan-limits/c1-schema.mjs";
+import { planLimitSnapshotSchema } from "../../src/services/plan-limit.service.ts";
 
 const silent = { info() {}, warn() {}, error() {} };
 const load = (path) => JSON.parse(readFileSync(new URL(`./fixtures/${path}`, import.meta.url), "utf8"));

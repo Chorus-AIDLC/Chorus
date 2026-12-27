@@ -67,6 +67,7 @@ function registeredTools(): Array<{ name: string; collection: boolean }> {
     },
   };
   const auth = makeAuth([...ROLE_PRESETS.admin_agent]);
+  auth.roles = ["admin_agent"];
 
   // Exercise the same production registration modules as createMcpServer.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -484,5 +485,39 @@ describe("MCP tool permission wiring", () => {
       registerPublicTools(server as any, auth);
       expect(names).not.toContain("chorus_get_references");
     });
+  });
+});
+
+describe("chorus_get_agent_plan_limits", () => {
+  const tool = "chorus_get_agent_plan_limits";
+
+  it.each(["admin_agent", "pm_agent", "admin", "pm"] as const)("registers through presence for %s", (role) => {
+    const auth = makeAuth([]);
+    auth.roles = [role];
+    const { server, names } = makeCapturingServer();
+    enablePresence(server as never, auth);
+    registerPublicTools(server as never, auth);
+    expect(names).toContain(tool);
+    expect(TOOL_PERMISSIONS).not.toHaveProperty(tool);
+    expect(getToolProjectAccessPolicy(tool)).toEqual({ scope: "company" });
+    expect(TOOL_COLLECTION_CLASSIFICATION[tool]).toBe("non-collection");
+  });
+
+  it.each([false, true])("excludes developers with custom proposal permission = %s", (custom) => {
+    const auth = makeAuth(custom ? ["proposal:write"] : []);
+    auth.roles = ["developer_agent"];
+    const { server, names } = makeCapturingServer();
+    registerPublicTools(server as never, auth);
+    expect(names).not.toContain(tool);
+  });
+
+  it("rechecks roles before reading data", async () => {
+    const auth = makeAuth(["proposal:write"]);
+    auth.roles = ["pm_agent"];
+    const registerTool = vi.fn();
+    registerPublicTools({ registerTool } as never, auth);
+    const handler = registerTool.mock.calls.find(([name]) => name === tool)![2];
+    auth.roles = ["developer_agent"];
+    expect(await handler({})).toEqual({ isError: true, content: [{ type: "text", text: "Forbidden" }] });
   });
 });

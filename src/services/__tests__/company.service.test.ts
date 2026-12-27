@@ -610,6 +610,7 @@ describe("deleteCompany", () => {
       project: { deleteMany: vi.fn() },
       apiKey: { deleteMany: vi.fn() },
       agent: { deleteMany: vi.fn() },
+      agentPlanLimitSample: { deleteMany: vi.fn() },
       user: { deleteMany: vi.fn() },
     };
 
@@ -624,6 +625,10 @@ describe("deleteCompany", () => {
       where: { id: 1 },
       select: { uuid: true },
     });
+    expect(txMock.agentPlanLimitSample.deleteMany).toHaveBeenCalledWith({ where: { companyUuid } });
+    expect(txMock.agentPlanLimitSample.deleteMany.mock.invocationCallOrder[0]).toBeGreaterThan(
+      txMock.agent.deleteMany.mock.invocationCallOrder[0],
+    );
     expect(txMock.activity.deleteMany).toHaveBeenCalledWith({
       where: { companyUuid },
     });
@@ -653,6 +658,7 @@ describe("deleteCompany", () => {
       project: deleteMany(),
       apiKey: deleteMany(),
       agent: deleteMany(),
+      agentPlanLimitSample: deleteMany(),
       user: deleteMany(),
     };
 

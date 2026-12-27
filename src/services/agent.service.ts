@@ -236,6 +236,8 @@ export async function deleteAgent(companyUuid: string, agentUuid: string, actorU
     // Stop the agent's running swarm workers (it may be the executor of another agent's run).
     const revocation = await revokeForExecutor(tx, { companyUuid, agentUuid: agent.uuid, source: "agent_deleted" });
     const deleted = await tx.agent.delete({ where: { uuid: agent.uuid } });
+    // Sample writers holding FOR SHARE finish before the agent is deleted.
+    await tx.agentPlanLimitSample.deleteMany({ where: { companyUuid, agentUuid: agent.uuid } });
     return { deleted, release, revocation };
   });
 

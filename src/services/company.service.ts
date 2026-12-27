@@ -185,6 +185,8 @@ export async function deleteCompany(id: number) {
     await tx.project.deleteMany({ where: { companyUuid } });
     await tx.apiKey.deleteMany({ where: { companyUuid } });
     await tx.agent.deleteMany({ where: { companyUuid } });
+    // Sample writers holding FOR SHARE finish before the agents are deleted.
+    await tx.agentPlanLimitSample.deleteMany({ where: { companyUuid } });
     await tx.userCredentialToken.deleteMany({ where: { companyUuid } });
     await tx.localUserAudit.deleteMany({ where: { companyUuid } });
     await tx.user.deleteMany({ where: { companyUuid } });

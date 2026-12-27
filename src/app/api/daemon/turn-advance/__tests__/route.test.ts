@@ -25,6 +25,11 @@ vi.mock("@/services/daemon-session.service", () => ({
   advanceTurnForWake: (...args: unknown[]) => mockAdvanceTurnForWake(...args),
 }));
 
+const mockRecordPlanLimits = vi.fn();
+vi.mock("@/services/plan-limit.service", () => ({
+  recordTurnPlanLimits: (...args: unknown[]) => mockRecordPlanLimits(...args),
+}));
+
 const mockEmitSwarmSessionUsageChanged = vi.fn();
 vi.mock("@/services/swarm-run.service", () => ({
   emitSwarmSessionUsageChanged: (...args: unknown[]) => mockEmitSwarmSessionUsageChanged(...args),
@@ -493,5 +498,78 @@ describe("POST /api/daemon/turn-advance", () => {
     expect(mockEmitSwarmSessionUsageChanged).not.toHaveBeenCalled();
     await POST(postRequest({ connectionUuid, sessionId, status: "ended" }), emptyCtx);
     expect(mockEmitSwarmSessionUsageChanged).toHaveBeenCalledWith(companyUuid, sessionId);
+  });
+});
+
+describe("POST /api/daemon/turn-advance rateLimits (C2)", () => {
+  const endedTurn = { ...turnView, uuid: "turn-77", status: "ended" };
+  // The daemon can report both usage windows on the terminal turn edge.
+  const daemonSnapshot = {
+    credentialKind: "daemon",
+    source: "claude_code",
+    observedAt: "2026-12-09T16:18:42.089Z",
+    windows: [
+      { window: "five_hour", usedPercent: 18, resetsAt: "2026-12-09T21:00:00Z", status: "allowed" },
+      { window: "seven_day", usedPercent: 34, resetsAt: "2026-12-15T18:00:00Z", status: "allowed" },
+    ],
+  };
+  const ended = (extra: Record<string, unknown>) =>
+    POST(postRequest({ connectionUuid, sessionId, status: "ended", ...extra }), emptyCtx);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetAuthContext.mockResolvedValue(agentAuth);
+    mockConnectionBelongsToAgent.mockResolvedValue(true);
+    mockAdvanceTurnForWake.mockResolvedValue({ ok: true, turn: endedTurn });
+    mockRecordPlanLimits.mockResolvedValue(undefined);
+  });
+
+  it("records the snapshots against the advanced turn on the terminal edge", async () => {
+    const res = await ended({ rateLimits: [daemonSnapshot] });
+
+    expect(res.status).toBe(200);
+    expect(mockRecordPlanLimits).toHaveBeenCalledWith({
+      companyUuid,
+      agentUuid,
+      turnUuid: "turn-77",
+      rateLimits: [daemonSnapshot],
+    });
+    expect(mockAdvanceTurnForWake.mock.calls[0][0]).not.toHaveProperty("rateLimits");
+  });
+
+  it("records on an interrupted edge too", async () => {
+    mockAdvanceTurnForWake.mockResolvedValue({ ok: true, turn: { ...endedTurn, status: "interrupted" } });
+    const res = await POST(
+      postRequest({ connectionUuid, sessionId, status: "interrupted", interruptedReason: "crash", rateLimits: [daemonSnapshot] }),
+      emptyCtx,
+    );
+    expect(res.status).toBe(200);
+    expect(mockRecordPlanLimits).toHaveBeenCalledTimes(1);
+  });
+
+  it("advances normally without rateLimits", async () => {
+    const res = await ended({});
+    expect(res.status).toBe(200);
+    expect(mockRecordPlanLimits).not.toHaveBeenCalled();
+  });
+
+  it("treats rateLimits: null as absent", async () => {
+    const res = await ended({ rateLimits: null });
+    expect(res.status).toBe(200);
+    expect(mockRecordPlanLimits).not.toHaveBeenCalled();
+  });
+
+  it("ignores rateLimits on the running edge", async () => {
+    mockAdvanceTurnForWake.mockResolvedValue({ ok: true, turn: turnView });
+    const res = await POST(postRequest({ ...runningBody, rateLimits: [daemonSnapshot] }), emptyCtx);
+    expect(res.status).toBe(200);
+    expect(mockRecordPlanLimits).not.toHaveBeenCalled();
+  });
+
+  it("does not record when the advance itself fails", async () => {
+    mockAdvanceTurnForWake.mockResolvedValue({ ok: false, reason: "not_found" });
+    const res = await ended({ rateLimits: [daemonSnapshot] });
+    expect(res.status).toBe(404);
+    expect(mockRecordPlanLimits).not.toHaveBeenCalled();
   });
 });
