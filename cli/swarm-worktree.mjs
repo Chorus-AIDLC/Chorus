@@ -58,7 +58,7 @@
 // (the worker runs as the same OS user and could edit ~/.gitconfig). A missing git binary or
 // a cwd outside a git repository fails the attempt with `not_a_git_repo`.
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync,
@@ -256,6 +256,31 @@ function samePath(a, b) {
 async function commonGitDir(repoRoot, opts) {
   const out = (await gitOk(["rev-parse", "--git-common-dir"], { ...opts, cwd: repoRoot })).trim();
   return isAbsolute(out) ? out : resolve(repoRoot, out);
+}
+
+/**
+ * add-swarm-cross-agent-delegation §5: the repository identity a daemon connection reports
+ * at connect time — the realpath of `git rev-parse --git-common-dir` for `cwd` (shared by a
+ * repository and every linked worktree of it), or null when `cwd` is not inside a git
+ * repository / git is unavailable. Synchronous (it runs once per served path while the SSE
+ * listener is built) and hardened like every other daemon git call; never throws.
+ * @param {string} cwd
+ * @param {{ execFileSyncImpl?: typeof execFileSync, env?: NodeJS.ProcessEnv, timeoutMs?: number }} [opts]
+ * @returns {string|null}
+ */
+export function resolveGitCommonDirSync(cwd, opts = {}) {
+  const run = opts.execFileSyncImpl ?? execFileSync;
+  try {
+    const out = String(run("git", [...GIT_HARDENING_ARGS, "rev-parse", "--git-common-dir"], {
+      cwd, encoding: "utf8", windowsHide: true, timeout: opts.timeoutMs ?? 5_000,
+      stdio: ["ignore", "pipe", "ignore"], env: sanitizedGitEnv(opts.env ?? process.env),
+    }) ?? "").trim();
+    if (!out) return null;
+    const absolute = isAbsolute(out) ? out : resolve(cwd, out);
+    try { return realpathSync.native(absolute); } catch { return resolve(absolute); }
+  } catch {
+    return null;
+  }
 }
 
 /**

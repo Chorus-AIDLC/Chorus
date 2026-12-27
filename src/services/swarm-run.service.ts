@@ -1687,6 +1687,8 @@ export async function failWorker(
      * worker dispatched — or whose retry clock was reset — in between must be left untouched.
      */
     dispatchWaitExpiredAt?: Date;
+    /** Extra metadata for the `worker_failed` event (e.g. the delegated executor). */
+    payload?: Record<string, unknown>;
   } = {},
 ): Promise<{ changed: boolean; completed: boolean }> {
   const worker = await prisma.swarmWorker.findFirst({ where: { uuid: workerUuid, companyUuid } });
@@ -1701,7 +1703,7 @@ export async function failWorker(
       const expired = !!startedAt && startedAt.getTime() + run.dispatchWaitSec * 1000 < options.dispatchWaitExpiredAt.getTime();
       if (!waiting || !expired) return { run, changed: false, completed: false, attempts: [] };
     }
-    await transitionWorker(tx, run, current, "failed", { actor, reason });
+    await transitionWorker(tx, run, current, "failed", { actor, reason, ...(options.payload ? { payload: options.payload } : {}) });
     const attempts = await endActiveAttempts(tx, run, "failed", workerUuid, reason);
     await hooks.revokeCredentials(tx, { companyUuid, runUuid: run.uuid, workerUuid });
     return { run, changed: true, completed: await maybeComplete(tx, run), attempts };
