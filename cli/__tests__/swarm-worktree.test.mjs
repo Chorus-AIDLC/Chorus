@@ -10,7 +10,7 @@ import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   GIT_HARDENING_ARGS, SWARM_LOCK_FILE, acquireLock, filterOverrideArgs, sanitizedGitEnv, verifyAfterExit, checkStartState, createSwarmWorktreeManager, ensureWorktree, inspect, isAncestor, isLockHeld,
-  listWorktrees, lockGenerationPath, lockGenerations, lockNames, lockPathFor, readLock, removeIfSafe, resolveRepoRoot, runGit, swarmBranchName, verifyDeliveredSha, worktreePathFor,
+  listWorktrees, lockGenerationPath, lockGenerations, lockNames, lockPathFor, readLock, removeIfSafe, resolveGitCommonDirSync, resolveRepoRoot, runGit, swarmBranchName, verifyDeliveredSha, worktreePathFor,
 } from "../swarm-worktree.mjs";
 import { createSwarmAttemptStore, identifyPid, isPidAlive, prepareSwarmAttempt } from "../swarm-worker.mjs";
 import { Waker } from "../waker.mjs";
@@ -82,6 +82,29 @@ describe("repository resolution", () => {
     await expect(resolveRepoRoot(tempDir(), { execFileImpl: noGit })).rejects.toMatchObject({ code: "not_a_git_repo" });
     const { repo } = makeRepo();
     expect(await resolveRepoRoot(join(repo))).toBe(repo);
+  });
+
+  it("resolveGitCommonDirSync: one realpath for a repo, its subdirs and linked worktrees; another for a clone; null outside git", () => {
+    const { repo } = makeRepo();
+    const common = resolveGitCommonDirSync(repo);
+    expect(common).toBe(realpathSync(join(repo, ".git")));
+    mkdirSync(join(repo, "sub"));
+    expect(resolveGitCommonDirSync(join(repo, "sub"))).toBe(common);
+    const linked = join(tempDir(), "linked");
+    git(repo, "worktree", "add", "-q", "-b", "linked", linked);
+    expect(resolveGitCommonDirSync(linked)).toBe(common);
+    const clone = join(tempDir(), "clone");
+    git(repo, "clone", "-q", repo, clone);
+    expect(resolveGitCommonDirSync(clone)).toBe(realpathSync(join(clone, ".git")));
+    expect(resolveGitCommonDirSync(clone)).not.toBe(common);
+    expect(resolveGitCommonDirSync(tempDir())).toBeNull();
+    expect(resolveGitCommonDirSync(join(tempDir(), "missing"))).toBeNull();
+    // A GIT_DIR in the daemon env cannot redirect the answer (hardened env).
+    expect(resolveGitCommonDirSync(clone, { env: { ...process.env, GIT_DIR: join(repo, ".git") } })).toBe(realpathSync(join(clone, ".git")));
+    // git unavailable / empty output → null; a relative answer resolves against the cwd.
+    expect(resolveGitCommonDirSync(repo, { execFileSyncImpl: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); } })).toBeNull();
+    expect(resolveGitCommonDirSync(repo, { execFileSyncImpl: () => "\n" })).toBeNull();
+    expect(resolveGitCommonDirSync(repo, { execFileSyncImpl: () => ".git\n" })).toBe(common);
   });
 
   it("runGit passes an argument vector (no shell): metacharacters stay literal", async () => {

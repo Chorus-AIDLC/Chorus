@@ -299,9 +299,10 @@ describe("queue: received at enqueue, ack at the real start", () => {
 });
 
 describe("daemon wiring", () => {
-  function capture(agentType, permissionMode) {
+  function capture(agentType, permissionMode, extra = {}) {
     const seen = [];
     const daemon = buildDaemon({ url: "https://c", apiKey: "cho_x", agentUuid: "agent-1" }, {
+      ...extra,
       agentType, logger: silent, ...(permissionMode ? { permissionMode } : {}), spawner: { wake: vi.fn(), env: {}, platform: "linux" },
       mcpClient: { callTool: vi.fn(), disconnect: vi.fn() }, lineage: { resolve: vi.fn() },
       hooks: { onConnect: vi.fn(), onExecutionChange() {} },
@@ -323,6 +324,21 @@ describe("daemon wiring", () => {
     expect(agy.opts.capabilities).toEqual([]);
     expect(agy.daemon.router.dispatchSwarmWorker).toBeNull();
     expect(capture("claude-code").daemon.router.dispatchSwarmWorker).toEqual(expect.any(Function));
+  });
+
+  it("self-reports each served path's gitCommonDir (swarm backends only)", () => {
+    const resolveGitCommonDir = vi.fn((dir) => (dir === "/repo-wt" ? "/repo/.git" : null));
+    expect(capture("claude-code", "yolo", { cwd: "/repo-wt", resolveGitCommonDir }).opts.gitCommonDir).toBe("/repo/.git");
+    expect(resolveGitCommonDir).toHaveBeenCalledWith("/repo-wt");
+    expect(capture("codex", "yolo", { cwd: "/elsewhere", resolveGitCommonDir }).opts.gitCommonDir).toBeNull();
+    // No cwd: the process cwd is the served path.
+    capture("codex", undefined, { resolveGitCommonDir });
+    expect(resolveGitCommonDir).toHaveBeenLastCalledWith(process.cwd());
+    resolveGitCommonDir.mockClear();
+    expect(capture("agy", "yolo", { cwd: "/repo-wt", resolveGitCommonDir }).opts.gitCommonDir).toBeNull();
+    expect(resolveGitCommonDir).not.toHaveBeenCalled();
+    // The default resolver reads the real repository of the served path.
+    expect(capture("codex", "yolo", { cwd: process.cwd() }).opts.gitCommonDir).toEqual(expect.stringMatching(/\.git$/));
   });
 
   it("start() reconciles recorded attempts before connecting", async () => {

@@ -366,6 +366,21 @@ describe("SseListener self-report URL", () => {
     listener.disconnect();
   });
 
+  it("reports gitCommonDir as its own param (swarm delegation repository identity); omits it when absent", async () => {
+    const withDir = captureUrl({ capabilities: ["swarmWorker"], gitCommonDir: "/home/me/repo,x/.git" });
+    await withDir.listener.connect();
+    const url = new URL(withDir.fetchImpl.mock.calls[0][0]);
+    expect(url.searchParams.get("gitCommonDir")).toBe("/home/me/repo,x/.git");
+    expect(url.searchParams.get("capabilities")).toBe("swarmWorker");
+    withDir.listener.disconnect();
+    for (const gitCommonDir of [undefined, null, ""]) {
+      const none = captureUrl({ gitCommonDir });
+      await none.listener.connect();
+      expect(new URL(none.fetchImpl.mock.calls[0][0]).searchParams.has("gitCommonDir")).toBe(false);
+      none.listener.disconnect();
+    }
+  });
+
   it("defaults clientType to claude_code when none is given", async () => {
     const { listener, fetchImpl } = captureUrl();
     await listener.connect();

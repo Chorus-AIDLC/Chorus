@@ -55,6 +55,9 @@ import {
   DAEMON_CLIENT_TYPES,
   STALE_THRESHOLD_MS,
   parseSelfReport,
+  parseGitCommonDir,
+  gitCommonDirOf,
+  GIT_COMMON_DIR_CAPABILITY_PREFIX,
   registerConnection as registerConnectionRaw,
   scheduleCliSessionBinding,
   isConnectionConflict,
@@ -181,6 +184,32 @@ describe("parseSelfReport", () => {
   it("parses an empty-string startedAt to null", () => {
     const params = new URLSearchParams({ clientType: "claude_code", startedAt: "" });
     expect(parseSelfReport(params).startedAt).toBeNull();
+  });
+});
+
+// add-swarm-cross-agent-delegation §5: the repository identity self-report.
+describe("gitCommonDir self-report", () => {
+  it("stores the reported git common dir as one gitCommonDir= capability entry", () => {
+    const params = new URLSearchParams({ clientType: "claude_code", capabilities: "swarmWorker", gitCommonDir: "/home/me/repo,x/.git" });
+    const report = parseSelfReport(params);
+    expect(report.capabilities).toEqual(["swarmWorker", `${GIT_COMMON_DIR_CAPABILITY_PREFIX}/home/me/repo,x/.git`]);
+    expect(gitCommonDirOf(report.capabilities)).toBe("/home/me/repo,x/.git");
+    // Not counted against (or dropped by) the identifier cap.
+    const many = Array.from({ length: 20 }, (_, i) => `cap${i}`).join(",");
+    expect(gitCommonDirOf(parseSelfReport(new URLSearchParams({ clientType: "codex", capabilities: many, gitCommonDir: "C:\\r\\.git" })).capabilities)).toBe("C:\\r\\.git");
+  });
+
+  it("omits a missing, relative, oversized or control-character path", () => {
+    expect(parseSelfReport(new URLSearchParams({ clientType: "codex", capabilities: "swarmWorker" })).capabilities).toEqual(["swarmWorker"]);
+    for (const bad of ["", "  ", ".git", "repo/.git", `/${"a".repeat(1100)}`, "/repo\n/.git", "/repo\u0000"]) {
+      expect(parseGitCommonDir(bad)).toBeNull();
+      expect(gitCommonDirOf(parseSelfReport(new URLSearchParams({ clientType: "codex", gitCommonDir: bad })).capabilities)).toBeNull();
+    }
+    expect(parseGitCommonDir(" /r/.git ")).toBe("/r/.git");
+    expect(parseGitCommonDir(undefined)).toBeNull();
+    expect(gitCommonDirOf(null)).toBeNull();
+    expect(gitCommonDirOf(["swarmWorker"])).toBeNull();
+    expect(gitCommonDirOf(["gitCommonDir=relative"])).toBeNull();
   });
 });
 

@@ -22,7 +22,7 @@ import { controlEventName, eventBus, type ControlEvent } from "@/lib/event-bus";
 import logger from "@/lib/logger";
 import { formatSwarmAnchor } from "@/lib/session-anchor";
 import type { AuthContext } from "@/types/auth";
-import { isEffectivelyOnline } from "@/services/daemon-connection.service";
+import { gitCommonDirOf, isEffectivelyOnline } from "@/services/daemon-connection.service";
 import {
   createPendingTurn,
   publishTranscriptEvent,
@@ -95,9 +95,13 @@ const ISOLATION_LEVELS = ["full", "best_effort"] as const;
 // HEAD that no longer descends from baseSha; every retry would find the same tree.
 // `writable_requires_yolo`: a chorus-mode daemon refused a writable attempt (it never
 // escalates its permissions); a retry on the same daemon is refused the same way.
+// add-swarm-cross-agent-delegation: `no_capable_daemon` (a delegated executor is offline —
+// it never waits), `executor_repo_mismatch` (a writable executor outside A's repository) and
+// `executor_revoked` (the executor lost its authority) end the worker; a retry never
+// switches to another executor.
 export const NON_RETRYABLE_EXIT_REASONS = new Set([
   "budget_exceeded", "not_a_git_repo", "worktree_conflict", "base_sha_unavailable", "worktree_dirty", "start_head_diverged",
-  "writable_requires_yolo",
+  "writable_requires_yolo", "no_capable_daemon", "executor_repo_mismatch", "executor_revoked",
 ]);
 
 type RunRow = Awaited<ReturnType<typeof prisma.swarmRun.findFirstOrThrow>>;
@@ -108,8 +112,13 @@ interface ExecutionConnection {
   uuid: string;
   host: string;
   cwd: string | null;
-  /** True when the run had no fixed host yet and this dispatch fixes it. */
+  /** True when the worker had no fixed place yet and this dispatch fixes it on the worker. */
   fixes: boolean;
+  /**
+   * A writable delegation resolved the main agent's place as its repository reference while
+   * the run had none: the dispatch fixes the run's place there too (A's workers follow it).
+   */
+  fixesRun?: { host: string; cwd: string | null };
 }
 
 function runTx<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
@@ -156,59 +165,184 @@ function attemptRef(attempt: AttemptRow): SwarmAttemptRef {
 
 // ===== Connection selection =====
 
+/** A worker's execution place for this dispatch pass. */
+export type WorkerPlace =
+  | { kind: "ready"; connection: ExecutionConnection }
+  /** The main agent's worker waits (phase-1 `dispatchWaitSec` semantics). */
+  | { kind: "wait" }
+  /** End the worker now with a non-retryable reason (never waits, never dispatches). */
+  | { kind: "fail"; reason: WorkerPlaceFailure; detail?: Record<string, unknown> };
+
+export type WorkerPlaceFailure = "no_capable_daemon" | "executor_repo_mismatch" | "writable_requires_yolo";
+
+type PlaceWorker = Pick<WorkerRow, "executorAgentUuid" | "executionHost" | "executionCwd">;
+
+interface ConnectionRow {
+  uuid: string;
+  host: string;
+  cwd: string | null;
+  status: string;
+  lastSeenAt: Date;
+  capabilities: string[];
+}
+
+const CONNECTION_SELECT = { uuid: true, host: true, cwd: true, status: true, lastSeenAt: true, capabilities: true } as const;
+
+/** Every connection of `agentUuid` that declares `swarmWorker`, newest first. */
+function capableConnections(run: RunRow, agentUuid: string, where: { host?: string; cwd?: string | null } = {}): Promise<ConnectionRow[]> {
+  return prisma.daemonConnection.findMany({
+    where: { companyUuid: run.companyUuid, agentUuid, capabilities: { has: SWARM_WORKER_CAPABILITY }, ...where },
+    select: CONNECTION_SELECT,
+    orderBy: { lastSeenAt: "desc" },
+  });
+}
+
+const readyOn = (row: Pick<ConnectionRow, "uuid" | "host" | "cwd">, fixes: boolean, fixesRun?: { host: string; cwd: string | null }): WorkerPlace =>
+  ({ kind: "ready", connection: { uuid: row.uuid, host: row.host, cwd: row.cwd, fixes, ...(fixesRun ? { fixesRun } : {}) } });
+
 /**
- * The run's fixed execution connection: the main agent's online connection that declares
- * `swarmWorker` on the run's `executionHost` + `executionCwd`. A run started with no
- * capable connection has no fixed place yet; the first capable connection found through
- * the owner precedence (pin → Idea session → project cwd) fixes it. A writable run never
- * selects a `swarmReadonlyOnly` (chorus-mode) connection.
+ * The main agent's repository identity for a writable delegation: the host of the run's
+ * place and the `gitCommonDir` its connection reports there. When the run has no fixed
+ * place yet, A's capable writable connection (owner precedence) is the reference, and the
+ * delegated dispatch fixes the run's place on it so A's own workers land in the same repo.
+ * Null when A has no place at all (the delegated worker waits for it).
  */
-export async function findExecutionConnection(run: RunRow, now: Date = new Date()): Promise<ExecutionConnection | null> {
-  return (await findExecutionPlace(run, now)).connection;
+async function mainRepoReference(
+  run: RunRow,
+): Promise<{ host: string; cwd: string | null; gitCommonDir: string | null; fixesRun: boolean } | null> {
+  if (run.executionHost !== null) {
+    const [row] = await capableConnections(run, run.mainAgentUuid, { host: run.executionHost, cwd: run.executionCwd });
+    return { host: run.executionHost, cwd: run.executionCwd, gitCommonDir: gitCommonDirOf(row?.capabilities), fixesRun: false };
+  }
+  const found = await resolveSwarmCapableConnection({ ...mainLookup(run), agentUuid: run.mainAgentUuid, mode: "writable" });
+  if (!found) return null;
+  const row = await prisma.daemonConnection.findFirst({ where: { uuid: found.uuid, companyUuid: run.companyUuid }, select: { capabilities: true } });
+  return { host: found.host, cwd: found.cwd, gitCommonDir: gitCommonDirOf(row?.capabilities), fixesRun: true };
+}
+
+function mainLookup(run: RunRow) {
+  return {
+    companyUuid: run.companyUuid,
+    projectUuid: run.projectUuid,
+    entityType: run.targetType as "task" | "idea" | "proposal",
+    entityUuid: run.targetUuid,
+    directIdeaUuid: run.rootIdeaUuid,
+  };
 }
 
 /**
- * {@link findExecutionConnection} plus `readonlyOnlyBlocked`: true when a writable run has
- * no usable connection BUT a chorus-mode (`swarmReadonlyOnly`) one is online in its place —
- * the run cannot make progress there until the daemon runs in yolo mode.
+ * add-swarm-cross-agent-delegation §5 — the execution place of ONE worker, resolved from
+ * its executor (`worker.executorAgentUuid`):
+ *
+ * - **Main agent (A)** — phase-1 rules: the online `swarmWorker` connection on the worker's
+ *   fixed host + cwd (else the run's), or, when nothing is fixed yet, the first capable
+ *   connection through the owner precedence (pin → Idea session → project cwd). No
+ *   connection → `wait` (the dispatch-wait clock runs). A writable run never selects a
+ *   `swarmReadonlyOnly` connection; when only such a connection is online in its place
+ *   the worker fails `writable_requires_yolo`.
+ * - **Delegated executor (B ≠ A)** — never waits: no online capable connection fails the
+ *   worker `no_capable_daemon` in the same pass. Readonly runs have no host / cwd
+ *   constraint (B's own owner precedence picks). A writable run requires a non-readonly-only
+ *   connection of B on the run's host whose reported `gitCommonDir` equals A's; a missing
+ *   value on either side is a mismatch (`executor_repo_mismatch`), never silent.
+ *
+ * Once fixed (first dispatch) a worker only ever uses a connection in that place, and a
+ * retry stays on the same executor. `cache` memoises the place per executor + fixed place
+ * within one dispatch pass.
  */
-async function findExecutionPlace(
+export async function findWorkerPlace(
   run: RunRow,
-  now: Date,
-): Promise<{ connection: ExecutionConnection | null; readonlyOnlyBlocked: boolean }> {
+  worker: PlaceWorker,
+  now: Date = new Date(),
+  cache?: Map<string, Promise<WorkerPlace>>,
+): Promise<WorkerPlace> {
+  const executor = worker.executorAgentUuid || run.mainAgentUuid;
+  const delegated = executor !== run.mainAgentUuid;
+  const fixedHost = worker.executionHost ?? (delegated ? null : run.executionHost);
+  const fixedCwd = worker.executionHost !== null ? worker.executionCwd : delegated ? null : run.executionCwd;
+  const key = JSON.stringify([executor, fixedHost, fixedHost === null ? null : fixedCwd, worker.executionHost === null]);
+  const cached = cache?.get(key);
+  if (cached) return cached;
+  const place = (delegated ? delegatedPlace : mainPlace)(run, { executor, fixedHost, fixedCwd, workerFixed: worker.executionHost !== null }, now);
+  cache?.set(key, place);
+  return place;
+}
+
+interface PlaceInput {
+  executor: string;
+  fixedHost: string | null;
+  fixedCwd: string | null;
+  /** The worker itself already has a place (not just the run). */
+  workerFixed: boolean;
+}
+
+const isOnline = (now: Date) => (row: ConnectionRow) => isEffectivelyOnline(row.status, row.lastSeenAt, now.getTime());
+const writableUsable = (row: Pick<ConnectionRow, "capabilities">) => !row.capabilities.includes(SWARM_READONLY_ONLY_CAPABILITY);
+
+async function mainPlace(run: RunRow, input: PlaceInput, now: Date): Promise<WorkerPlace> {
   const writable = run.mode === "writable";
-  if (run.executionHost === null) {
-    const lookup = {
-      companyUuid: run.companyUuid,
-      agentUuid: run.mainAgentUuid,
-      projectUuid: run.projectUuid,
-      entityType: run.targetType as "task" | "idea" | "proposal",
-      entityUuid: run.targetUuid,
-      directIdeaUuid: run.rootIdeaUuid,
-    };
+  if (input.fixedHost === null) {
+    const lookup = { ...mainLookup(run), agentUuid: input.executor };
     const found = await resolveSwarmCapableConnection({ ...lookup, mode: writable ? "writable" : "readonly" });
-    if (found) return { connection: { uuid: found.uuid, host: found.host, cwd: found.cwd, fixes: true }, readonlyOnlyBlocked: false };
+    if (found) return readyOn(found, true);
     const blocked = writable && !!(await resolveSwarmCapableConnection(lookup))?.readonlyOnly;
-    return { connection: null, readonlyOnlyBlocked: blocked };
+    return blocked ? { kind: "fail", reason: "writable_requires_yolo" } : { kind: "wait" };
   }
-  const rows = await prisma.daemonConnection.findMany({
-    where: {
-      companyUuid: run.companyUuid,
-      agentUuid: run.mainAgentUuid,
-      host: run.executionHost,
-      cwd: run.executionCwd,
-      capabilities: { has: SWARM_WORKER_CAPABILITY },
-    },
-    select: { uuid: true, host: true, cwd: true, status: true, lastSeenAt: true, capabilities: true },
-    orderBy: { lastSeenAt: "desc" },
-  });
-  const onlineRows = rows.filter((row) => isEffectivelyOnline(row.status, row.lastSeenAt, now.getTime()));
-  const usable = writable
-    ? onlineRows.filter((row) => !row.capabilities.includes(SWARM_READONLY_ONLY_CAPABILITY))
-    : onlineRows;
-  const online = usable[0];
-  if (online) return { connection: { uuid: online.uuid, host: online.host, cwd: online.cwd, fixes: false }, readonlyOnlyBlocked: false };
-  return { connection: null, readonlyOnlyBlocked: writable && onlineRows.length > 0 };
+  const online = (await capableConnections(run, input.executor, { host: input.fixedHost, cwd: input.fixedCwd })).filter(isOnline(now));
+  const usable = writable ? online.filter(writableUsable) : online;
+  if (usable[0]) return readyOn(usable[0], !input.workerFixed);
+  return writable && online.length > 0 ? { kind: "fail", reason: "writable_requires_yolo" } : { kind: "wait" };
+}
+
+async function delegatedPlace(run: RunRow, input: PlaceInput, now: Date): Promise<WorkerPlace> {
+  const writable = run.mode === "writable";
+  const detail = { executorAgentUuid: input.executor };
+  if (!writable && input.fixedHost === null) {
+    const found = await resolveSwarmCapableConnection({ ...mainLookup(run), agentUuid: input.executor, mode: "readonly" });
+    return found ? readyOn(found, true) : { kind: "fail", reason: "no_capable_daemon", detail };
+  }
+  const online = (await capableConnections(run, input.executor)).filter(isOnline(now));
+  const inPlace = input.fixedHost === null
+    ? online
+    : online.filter((row) => row.host === input.fixedHost && row.cwd === input.fixedCwd);
+  if (inPlace.length === 0) return { kind: "fail", reason: "no_capable_daemon", detail };
+  if (!writable) return readyOn(inPlace[0], false);
+  const usable = inPlace.filter(writableUsable);
+  if (usable.length === 0) return { kind: "fail", reason: "writable_requires_yolo", detail };
+  const reference = await mainRepoReference(run);
+  // A has no place yet: nothing to compare the repository with. The worker waits for the
+  // run's place (A's dispatch wait bounds it); it never dispatches unchecked.
+  if (!reference) return { kind: "wait" };
+  const onHost = usable.filter((row) => row.host === reference.host);
+  const match = reference.gitCommonDir === null
+    ? undefined
+    : onHost.find((row) => gitCommonDirOf(row.capabilities) === reference.gitCommonDir);
+  if (!match) {
+    return {
+      kind: "fail",
+      reason: "executor_repo_mismatch",
+      detail: {
+        ...detail,
+        executionHost: reference.host,
+        mismatch: onHost.length === 0 ? "host"
+          : reference.gitCommonDir === null ? "main_git_common_dir_missing"
+          : onHost.every((row) => gitCommonDirOf(row.capabilities) === null) ? "executor_git_common_dir_missing"
+          : "git_common_dir",
+      },
+    };
+  }
+  return readyOn(match, !input.workerFixed, reference.fixesRun ? { host: reference.host, cwd: reference.cwd } : undefined);
+}
+
+/**
+ * The main agent's execution connection (phase-1 compatibility): A's online connection that
+ * declares `swarmWorker` on the run's `executionHost` + `executionCwd`, or — with no fixed
+ * place — the first capable one through the owner precedence. A writable run never selects
+ * a `swarmReadonlyOnly` (chorus-mode) connection.
+ */
+export async function findExecutionConnection(run: RunRow, now: Date = new Date()): Promise<ExecutionConnection | null> {
+  const place = await findWorkerPlace(run, { executorAgentUuid: run.mainAgentUuid, executionHost: null, executionCwd: null }, now);
+  return place.kind === "ready" ? place.connection : null;
 }
 
 // ===== Dispatch =====
@@ -276,9 +410,13 @@ async function recordNoCapableDaemon(run: RunRow): Promise<void> {
 
 /**
  * Start attempts for the run's `pending` / `retrying` workers while fewer than
- * `maxWorkers` attempts are active. Gates: the advisory budget stop, and — for a writable
- * `retrying` worker — the previous attempt's confirmed exit (single writer per worktree).
- * Safe to call concurrently: each attempt is created under the run lock.
+ * `maxWorkers` attempts are active. Each worker dispatches to ITS executor's place
+ * ({@link findWorkerPlace}, memoised per executor for this pass): a delegated executor
+ * without a capable connection (or, writable, outside A's repository) fails its worker
+ * now; the main agent's workers keep the phase-1 dispatch wait. Gates: the advisory
+ * budget stop, and — for a writable `retrying` worker — the previous attempt's confirmed
+ * exit (single writer per worktree). Safe to call concurrently: each attempt is created
+ * under the run lock.
  */
 export async function dispatchPending(companyUuid: string, runUuid: string, options: { now?: Date } = {}): Promise<DispatchResult> {
   const now = options.now ?? new Date();
@@ -291,33 +429,51 @@ export async function dispatchPending(companyUuid: string, runUuid: string, opti
     result.waiting = "budget_exhausted";
     return result;
   }
-  const undispatched = await prisma.swarmWorker.count({ where: { runUuid, companyUuid, status: { in: ["pending", "retrying"] } } });
-  if (undispatched === 0) return result;
-  const { connection, readonlyOnlyBlocked } = await findExecutionPlace(run, now);
-  if (!connection && readonlyOnlyBlocked) {
-    // A writable run whose daemon (re)connected in chorus mode: it would refuse every
-    // attempt. End the undispatched workers with a clear reason instead of dispatching
-    // them to fail (or letting them wait out the dispatch window).
-    await failUndispatchedWorkers(run.companyUuid, run.uuid, "writable_requires_yolo");
-    result.waiting = "writable_requires_yolo";
-    return result;
+  const undispatched = await prisma.swarmWorker.findMany({
+    where: { runUuid, companyUuid, status: { in: ["pending", "retrying"] } },
+    orderBy: { index: "asc" },
+  });
+  if (undispatched.length === 0) return result;
+  const cache = new Map<string, Promise<WorkerPlace>>();
+  const places = new Map<string, ExecutionConnection>();
+  let mainWaits = false;
+  let yoloBlocked = false;
+  let failed = 0;
+  for (const worker of undispatched) {
+    const place = await findWorkerPlace(run, worker, now, cache);
+    if (place.kind === "ready") {
+      places.set(worker.uuid, place.connection);
+      continue;
+    }
+    if (place.kind === "wait") {
+      mainWaits = true;
+      continue;
+    }
+    // A writable worker whose daemon (re)connected in chorus mode would refuse every
+    // attempt, and a delegated executor never waits: end the worker with a clear reason
+    // instead of dispatching it to fail (or letting it wait out the dispatch window).
+    if (place.reason === "writable_requires_yolo") yoloBlocked = true;
+    await failWorker(companyUuid, worker.uuid, place.reason, SYSTEM_ACTOR, place.detail ? { payload: place.detail } : {});
+    failed++;
   }
-  if (!connection) {
-    await recordNoCapableDaemon(run);
-    result.waiting = "no_capable_daemon";
+  if (mainWaits) await recordNoCapableDaemon(run);
+  if (places.size === 0) {
+    result.waiting = mainWaits ? "no_capable_daemon" : yoloBlocked ? "writable_requires_yolo" : failed ? "no_capable_daemon" : null;
     return result;
   }
   for (;;) {
-    const started = await runTx((tx) => dispatchOneInTx(tx, run, connection));
+    const started = await runTx((tx) => dispatchOneInTx(tx, run, places));
     if (!started) break;
+    places.delete(started.attempt.workerUuid);
     afterDispatchCommit(run, started);
     result.dispatched.push({
       attempt: toAttemptDTO(started.attempt),
       turnUuid: started.turn.uuid,
       sessionUuid: started.session.uuid,
-      connectionUuid: connection.uuid,
+      connectionUuid: started.connection.uuid,
     });
   }
+  if (mainWaits) result.waiting = "no_capable_daemon";
   return result;
 }
 
@@ -328,22 +484,9 @@ interface StartedAttempt {
   connection: ExecutionConnection;
 }
 
-async function dispatchOneInTx(tx: Tx, pre: RunRow, connection: ExecutionConnection): Promise<StartedAttempt | null> {
+async function dispatchOneInTx(tx: Tx, pre: RunRow, places: ReadonlyMap<string, ExecutionConnection>): Promise<StartedAttempt | null> {
   const run = await lockRun(tx, pre.companyUuid, pre.uuid);
   if (run.status !== "running") return null;
-  if (connection.fixes) {
-    if (run.executionHost !== null) {
-      // Another dispatcher fixed the place first; only its connection may be used.
-      if (run.executionHost !== connection.host || run.executionCwd !== connection.cwd) return null;
-    } else {
-      await tx.swarmRun.updateMany({
-        where: { uuid: run.uuid, companyUuid: run.companyUuid, executionHost: null },
-        data: { executionHost: connection.host, executionCwd: connection.cwd },
-      });
-      run.executionHost = connection.host;
-      run.executionCwd = connection.cwd;
-    }
-  }
   const active = await tx.swarmAttempt.count({
     where: { runUuid: run.uuid, companyUuid: run.companyUuid, status: { in: [...ACTIVE_ATTEMPT_STATUSES] } },
   });
@@ -353,7 +496,10 @@ async function dispatchOneInTx(tx: Tx, pre: RunRow, connection: ExecutionConnect
     orderBy: { index: "asc" },
   });
   for (const worker of workers) {
+    const connection = places.get(worker.uuid);
+    if (!connection) continue;
     if (worker.currentAttempt >= run.maxAttemptsPerWorker) continue;
+    if (!(await fixPlaceInTx(tx, run, worker, connection))) continue;
     if (worker.status === "retrying" && run.mode === "writable" && worker.currentAttempt > 0) {
       const previous = await tx.swarmAttempt.findFirst({
         where: { workerUuid: worker.uuid, attempt: worker.currentAttempt, companyUuid: run.companyUuid },
@@ -367,6 +513,40 @@ async function dispatchOneInTx(tx: Tx, pre: RunRow, connection: ExecutionConnect
   return null;
 }
 
+/**
+ * Under the run lock: fix the worker's place on its first dispatch (and, for the main agent
+ * or a writable delegation's reference, the run-level place for compatibility). False when
+ * another dispatcher fixed a different place first — only that place may be used.
+ */
+async function fixPlaceInTx(tx: Tx, run: RunRow, worker: WorkerRow, connection: ExecutionConnection): Promise<boolean> {
+  const delegated = worker.executorAgentUuid !== run.mainAgentUuid;
+  const runPlace = connection.fixesRun ?? (!delegated && connection.fixes ? { host: connection.host, cwd: connection.cwd } : null);
+  if (runPlace) {
+    if (run.executionHost !== null) {
+      if (run.executionHost !== runPlace.host || run.executionCwd !== runPlace.cwd) return false;
+    } else {
+      await tx.swarmRun.updateMany({
+        where: { uuid: run.uuid, companyUuid: run.companyUuid, executionHost: null },
+        data: { executionHost: runPlace.host, executionCwd: runPlace.cwd },
+      });
+      run.executionHost = runPlace.host;
+      run.executionCwd = runPlace.cwd;
+    }
+  }
+  if (worker.executionHost !== null) {
+    return worker.executionHost === connection.host && worker.executionCwd === connection.cwd;
+  }
+  // Main-agent workers share the run's place once it is fixed.
+  if (!delegated && run.executionHost !== null && (run.executionHost !== connection.host || run.executionCwd !== connection.cwd)) return false;
+  await tx.swarmWorker.updateMany({
+    where: { uuid: worker.uuid, companyUuid: run.companyUuid, executionHost: null },
+    data: { executionHost: connection.host, executionCwd: connection.cwd },
+  });
+  worker.executionHost = connection.host;
+  worker.executionCwd = connection.cwd;
+  return true;
+}
+
 function workerBranch(run: RunRow, worker: WorkerRow): string | null {
   if (run.mode !== "writable") return null;
   return worker.branch ?? `chorus/swarm/${run.uuid.slice(0, 8)}/w${worker.index}`;
@@ -377,13 +557,15 @@ async function startAttemptInTx(tx: Tx, run: RunRow, worker: WorkerRow, connecti
   if (attempt.attempt > 1) {
     await revokeForAttempt(tx, { companyUuid: run.companyUuid, workerUuid: worker.uuid, attempt: attempt.attempt - 1 });
   }
-  const { raw } = await issue(tx, { run, worker, attempt: attempt.attempt, agentUuid: run.mainAgentUuid });
+  // The executor owns the credential, the session and the worktree report (design §5).
+  const executor = worker.executorAgentUuid;
+  const { raw } = await issue(tx, { run, worker, attempt: attempt.attempt, agentUuid: executor });
   const branch = workerBranch(run, worker);
   if (branch && worker.branch !== branch) {
     await tx.swarmWorker.updateMany({ where: { uuid: worker.uuid, companyUuid: run.companyUuid }, data: { branch } });
   }
   const sessionId = formatSwarmAnchor(worker.uuid, attempt.attempt);
-  const runtimeCwd = run.executionCwd ?? connection.cwd ?? null;
+  const runtimeCwd = worker.executionCwd ?? connection.cwd ?? null;
   const swarm: SwarmTurnPayload["swarm"] = {
     version: 1,
     runUuid: run.uuid,
@@ -407,7 +589,7 @@ async function startAttemptInTx(tx: Tx, run: RunRow, worker: WorkerRow, connecti
   };
   const session = await resolveOrCreateSession({
     companyUuid: run.companyUuid,
-    agentUuid: run.mainAgentUuid,
+    agentUuid: executor,
     sessionId,
     directIdeaUuid: run.rootIdeaUuid,
     originConnectionUuid: connection.uuid,
@@ -435,6 +617,22 @@ async function startAttemptInTx(tx: Tx, run: RunRow, worker: WorkerRow, connecti
     where: { uuid: attempt.uuid },
     data: { daemonSessionUuid: session.uuid },
   });
+  if (executor !== run.mainAgentUuid) {
+    await appendEvent(tx, run, {
+      type: "swarm_delegation_dispatched",
+      dedupeKey: `delegation:${attempt.uuid}`,
+      actor: SYSTEM_ACTOR,
+      workerUuid: worker.uuid,
+      attempt: attempt.attempt,
+      payload: {
+        initiatorAgentUuid: run.mainAgentUuid,
+        executorAgentUuid: executor,
+        connectionUuid: connection.uuid,
+        executionHost: connection.host,
+        executionCwd: worker.executionCwd ?? connection.cwd ?? null,
+      },
+    });
+  }
   return { attempt: updated, session: { uuid: session.uuid, runtimeCwd: session.runtimeCwd ?? null }, turn, connection };
 }
 
@@ -874,7 +1072,7 @@ export async function verifyDeliverySha(
   return { deliveryUuid: input.deliveryUuid, shaVerification: result.shaVerification, changed: result.changed };
 }
 
-// ===== Worktree cleanup report (daemon, main agent key) =====
+// ===== Worktree cleanup report (daemon, executor key) =====
 
 export const WORKTREE_REPORT_STATES = ["removed", "retained"] as const;
 export type WorktreeReportState = (typeof WORKTREE_REPORT_STATES)[number];
@@ -887,7 +1085,7 @@ export interface WorktreeReportInput {
 
 /**
  * The daemon removed (`removed`) or kept (`retained`) a writable worker's worktree. Only the
- * run's main agent (the daemon's own key) may report, and `removed` is accepted only for a
+ * worker's executor (the daemon's own key) may report, and `removed` is accepted only for a
  * worktree the server marked `merged` — the daemon never removes anything else. `retained`
  * writes a `worktree_retained` event (once per worker). Idempotent.
  */
@@ -904,7 +1102,8 @@ export async function reportWorktreeState(
   const reason = (input.reason ?? "").trim().slice(0, 100) || null;
   const pre = await prisma.swarmWorker.findFirst({ where: { uuid: workerUuid, companyUuid: auth.companyUuid } });
   const preRun = pre ? await prisma.swarmRun.findFirst({ where: { uuid: pre.runUuid, companyUuid: auth.companyUuid } }) : null;
-  if (!pre || !preRun || preRun.mainAgentUuid !== auth.actorUuid) throw new SwarmError("not_found", "Swarm worker not found");
+  // The worker's executor runs the worktree (its daemon's own key), not necessarily A.
+  if (!pre || !preRun || pre.executorAgentUuid !== auth.actorUuid) throw new SwarmError("not_found", "Swarm worker not found");
   const actor: EventActor = { actorType: "agent", actorUuid: auth.actorUuid, actorLabel: "daemon" };
   const result = await runTx(async (tx) => {
     const run = await lockRun(tx, auth.companyUuid, pre.runUuid);

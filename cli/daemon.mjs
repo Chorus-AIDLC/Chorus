@@ -63,7 +63,7 @@ import {
   reconcileSwarmAttemptsOnStart, swarmCapabilities,
 } from "./swarm-worker.mjs";
 import { createClaudeReadonlyLadder, probeCliVersion } from "./swarm-selfcheck.mjs";
-import { createSwarmWorktreeManager, lockNames, verifyAfterExit } from "./swarm-worktree.mjs";
+import { createSwarmWorktreeManager, lockNames, resolveGitCommonDirSync, verifyAfterExit } from "./swarm-worktree.mjs";
 import { resolveClaudePath } from "./claude-spawner.mjs";
 import { resolveCodexPath } from "./codex-spawner.mjs";
 import {
@@ -209,6 +209,8 @@ export function buildDaemon(creds, deps = {}) {
         killTimeoutMs: sigintTimeoutMs + 5_000,
       })
     : null;
+  // Repository identity per served path (injectable for tests).
+  const resolveGitCommonDir = deps.resolveGitCommonDir ?? ((dir) => resolveGitCommonDirSync(dir, { env: spawner.env }));
   let swarmCleanupRest = null;
   let swarmCleanupRunning = null;
   const cleanupSwarmWorktrees = () => {
@@ -584,6 +586,10 @@ export function buildDaemon(creds, deps = {}) {
         // A `chorus`-mode daemon adds `swarmReadonlyOnly` (see swarm-worker.mjs): its workers
         // cannot edit or commit, so it is never handed a writable attempt.
         capabilities: swarmEnabled ? swarmCapabilities(agentType, permissionMode) : [],
+        // The served path's repository identity (add-swarm-cross-agent-delegation §5): a
+        // writable worker delegated to this agent dispatches here only when it equals the
+        // main agent's. Swarm backends only; null (omitted) outside a git repository.
+        gitCommonDir: swarmEnabled ? resolveGitCommonDir(cwd ?? process.cwd()) : null,
         // The working directory THIS connection serves (T3). `undefined` ⇒ the listener
         // reports its process cwd (single-path / HARD-1). It is just the served path.
         cwd,

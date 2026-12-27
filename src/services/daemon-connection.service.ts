@@ -67,6 +67,38 @@ export function parseCapabilities(raw: string | null): string[] {
 }
 
 /**
+ * add-swarm-cross-agent-delegation §5: the daemon reports the realpath of
+ * `git rev-parse --git-common-dir` for the cwd it serves (the `gitCommonDir` query param).
+ * It is persisted as ONE `capabilities` entry `gitCommonDir=<path>` (no migration; the
+ * swarm dispatcher reads it through {@link gitCommonDirOf}). A writable delegation requires
+ * the executor's value to equal the main agent's — the repository identity check.
+ */
+export const GIT_COMMON_DIR_CAPABILITY_PREFIX = "gitCommonDir=";
+const MAX_GIT_COMMON_DIR_LENGTH = 1024;
+
+/** An absolute POSIX or Windows path without control characters, else null. */
+export function parseGitCommonDir(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!value || value.length > MAX_GIT_COMMON_DIR_LENGTH) return null;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return null;
+  if (!value.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(value)) return null;
+  return value;
+}
+
+/** Append the validated `gitCommonDir=<path>` entry (never counted against the identifier cap). */
+function withGitCommonDir(capabilities: string[], raw: string | null): string[] {
+  const dir = parseGitCommonDir(raw);
+  return dir ? [...capabilities, `${GIT_COMMON_DIR_CAPABILITY_PREFIX}${dir}`] : capabilities;
+}
+
+/** The connection's reported git common dir (the `gitCommonDir=` capability entry), or null. */
+export function gitCommonDirOf(capabilities: readonly string[] | null | undefined): string | null {
+  const entry = capabilities?.find((item) => item.startsWith(GIT_COMMON_DIR_CAPABILITY_PREFIX));
+  return entry ? parseGitCommonDir(entry.slice(GIT_COMMON_DIR_CAPABILITY_PREFIX.length)) : null;
+}
+
+/**
  * Handle returned by `registerConnection`, identifying a specific connection
  * *generation*. `connectedAt` is a fencing token: each (re)registration stamps a
  * fresh `connectedAt` on the row, and the per-connection lifecycle calls
@@ -346,7 +378,7 @@ export function parseSelfReport(searchParams: URLSearchParams): SelfReport {
     host: host ?? null,
     cwd: cwd ?? null,
     startedAt,
-    capabilities: parseCapabilities(searchParams.get("capabilities")),
+    capabilities: withGitCommonDir(parseCapabilities(searchParams.get("capabilities")), searchParams.get("gitCommonDir")),
   };
 }
 
