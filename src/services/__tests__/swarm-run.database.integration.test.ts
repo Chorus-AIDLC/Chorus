@@ -1,6 +1,7 @@
 // add-swarm-run-single-agent — swarm-run.service on a real (PGlite) database with every
 // migration applied: owner resolution, plan authorisation, state machine, acceptance,
 // completion outbox and the run event log.
+import crypto from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -633,7 +634,7 @@ describe("swarm-run.service on a real database", () => {
       await svc.failUndispatchedWorkers(companyUuid, fresh.uuid, "x");
       await svc.cancelRun(freshAgent(), fresh.uuid);
       await expect(svc.cancelWorker(freshAgent(), (await db.swarmWorker.create({ data: {
-        companyUuid, runUuid: fresh.uuid, index: 9, goal: "g", input: {}, expectedOutput: "e", status: "pending",
+        companyUuid, runUuid: fresh.uuid, index: 9, goal: "g", input: {}, expectedOutput: "e", status: "pending", executorAgentUuid: agentUuid,
       } })).uuid)).rejects.toMatchObject({ swarmCode: "invalid_transition" });
       await expect(svc.cancelRun({ type: "super_admin", companyUuid, actorUuid: "x" } as Auth, fresh.uuid)).rejects.toMatchObject({ swarmCode: "forbidden" });
     });
@@ -1344,6 +1345,198 @@ describe("swarm-run.service on a real database", () => {
       // Confirming the keyed plan does not disturb its propose key.
       await svc.confirmPlan(freshUser(), a.uuid, { planVersion: 1, idempotencyKey: key() });
       expect((await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN, idempotencyKey: k })).uuid).toBe(a.uuid);
+    });
+  });
+
+  // ===== add-swarm-cross-agent-delegation: per-worker executor + candidate pool =====
+
+  describe("delegation: executors and candidate pool", () => {
+    let foreignUserUuid: string;
+    let foreignAgentUuid: string;
+    const onB = (plan: Record<string, unknown> = PLAN, extra: Record<string, unknown> = {}) => ({
+      ...plan,
+      ...extra,
+      workers: [PLAN.workers[0], { ...PLAN.workers[1], executorAgentUuid: otherAgentUuid, kind: "review" }],
+    });
+    const target = () => ({ companyUuid, projectUuid, mainAgentUuid: agentUuid });
+
+    beforeEach(async () => {
+      foreignUserUuid = (await db.user.create({ data: { companyUuid, oidcSub: `sub-${Math.random()}`, name: "Bob", email: "bob@x.test" } })).uuid;
+      foreignAgentUuid = (await db.agent.create({ data: { companyUuid, name: "Foreign", ownerUuid: foreignUserUuid } })).uuid;
+    });
+
+    it("assertExecutorsValid checks same owner (pool first), then pool membership, then eligibility", async () => {
+      const missing = crypto.randomUUID();
+      // A foreign pool member fails same-owner even though the executor is also outside the pool.
+      await expect(svc.assertExecutorsValid(target(), [agentUuid, foreignAgentUuid], [null, otherAgentUuid]))
+        .rejects.toMatchObject({ swarmCode: "executor_not_same_owner", details: { agentUuid: foreignAgentUuid } });
+      // A foreign executor outside the pool: same-owner is reported, not pool membership.
+      await expect(svc.assertExecutorsValid(target(), [agentUuid], [foreignAgentUuid]))
+        .rejects.toMatchObject({ swarmCode: "executor_not_same_owner", details: { workerIndex: 1, agentUuid: foreignAgentUuid } });
+      // An agent that does not exist cannot share the owner.
+      await expect(svc.assertExecutorsValid(target(), [agentUuid, missing], []))
+        .rejects.toMatchObject({ swarmCode: "executor_not_same_owner" });
+      // Same owner but outside the pool.
+      await expect(svc.assertExecutorsValid(target(), [agentUuid], [null, otherAgentUuid]))
+        .rejects.toMatchObject({ swarmCode: "executor_not_in_pool", details: { workerIndex: 2, agentUuid: otherAgentUuid } });
+      // A pool wider than the authorised (requested) one.
+      await expect(svc.assertExecutorsValid(target(), [agentUuid, otherAgentUuid], [], { allowedPool: [agentUuid] }))
+        .rejects.toMatchObject({ swarmCode: "executor_not_in_pool" });
+      // Valid: returns the agents' names.
+      const names = await svc.assertExecutorsValid(target(), [agentUuid, otherAgentUuid], [null, otherAgentUuid]);
+      expect(names.get(otherAgentUuid)).toBe("Other");
+      // Same owner and in the pool, but the owner is no longer an active account.
+      await db.user.update({ where: { uuid: userUuid }, data: { status: "suspended" } });
+      await expect(svc.assertExecutorsValid(target(), [agentUuid, otherAgentUuid], [null, otherAgentUuid]))
+        .rejects.toMatchObject({ swarmCode: "executor_ineligible", details: { workerIndex: 2 } });
+      // The main agent itself is never re-checked here (phase-1 behaviour).
+      await expect(svc.assertExecutorsValid(target(), [agentUuid], [null, null])).resolves.toBeInstanceOf(Map);
+      await db.user.update({ where: { uuid: userUuid }, data: { status: "active" } });
+      // No project access for the executor.
+      const admin = (await db.user.create({ data: { companyUuid, oidcSub: `sub-${Math.random()}`, name: "Adm", email: "adm@x.test" } })).uuid;
+      const hidden = (await db.project.create({ data: { companyUuid, name: "Hidden", visibility: "private", createdByUuid: admin } })).uuid;
+      await db.projectMember.create({ data: { companyUuid, projectUuid: hidden, userUuid: admin, role: "admin" } });
+      await expect(svc.assertExecutorsValid({ ...target(), projectUuid: hidden }, [agentUuid, otherAgentUuid], [otherAgentUuid]))
+        .rejects.toMatchObject({ swarmCode: "executor_ineligible" });
+      expect(svc.SWARM_ERROR_STATUS).toMatchObject({ executor_not_same_owner: 403, executor_not_in_pool: 422, executor_ineligible: 422 });
+    });
+
+    it("a plan without pool or executors behaves as in phase 1: every worker on the main agent", async () => {
+      const run = await startTaskRun();
+      expect(run.candidateAgentUuids).toEqual([agentUuid]);
+      expect(run.workers.map((w) => [w.executorAgentUuid, w.executorSource, w.kind, w.executorName])).toEqual([
+        [agentUuid, "default", null, "Clay"], [agentUuid, "default", null, "Clay"],
+      ]);
+      expect(run.workers.flatMap((w) => w.attempts.map((a) => a.executorAgentUuid))).toEqual([agentUuid, agentUuid]);
+      expect(run.workers[0]).toMatchObject({ recommendReason: null, executionHost: null, executionCwd: null, revokedBranch: false });
+    });
+
+    it("a user plan card stores its own pool and per-worker executors; the payload and DTOs expose them", async () => {
+      const run = await startTaskRun(onB(PLAN, { candidateAgentUuids: [otherAgentUuid.toUpperCase()] }));
+      expect(run.candidateAgentUuids).toEqual([agentUuid, otherAgentUuid]);
+      expect(run.workers[1]).toMatchObject({ executorAgentUuid: otherAgentUuid, executorName: "Other", executorSource: "plan", kind: "review" });
+      expect(run.workers[0]).toMatchObject({ executorAgentUuid: agentUuid, executorSource: "default" });
+      const attempts = await db.swarmAttempt.findMany({ where: { runUuid: run.uuid }, orderBy: { workerUuid: "asc" } });
+      expect(new Set(attempts.map((a) => a.executorAgentUuid))).toEqual(new Set([agentUuid, otherAgentUuid]));
+      const created = (await events(run.uuid)).find((e) => e.type === "plan_created")!;
+      expect(created.payload).toMatchObject({
+        candidateAgentUuids: [agentUuid, otherAgentUuid],
+        workers: [
+          { index: 1, executorAgentUuid: agentUuid, executorName: "Clay", executorSource: "default", kind: null, recommendReason: null },
+          { index: 2, executorAgentUuid: otherAgentUuid, executorName: "Other", executorSource: "plan", kind: "review" },
+        ],
+      });
+    });
+
+    it("start rejects a foreign executor, an executor outside the pool and a non-owner's pool, creating nothing", async () => {
+      const before = await db.swarmRun.count({ where: { companyUuid } });
+      await expect(startTaskRun({ ...PLAN, workers: [{ ...PLAN.workers[0], executorAgentUuid: foreignAgentUuid }] }))
+        .rejects.toMatchObject({ swarmCode: "executor_not_same_owner" });
+      await expect(startTaskRun({ ...PLAN, candidateAgentUuids: [foreignAgentUuid] }))
+        .rejects.toMatchObject({ swarmCode: "executor_not_same_owner" });
+      await expect(startTaskRun(onB())).rejects.toMatchObject({ swarmCode: "executor_not_in_pool" });
+      const stranger = { type: "user", companyUuid, actorUuid: foreignUserUuid, name: "Bob" } as Auth;
+      await expect(svc.startPlan(stranger, { targetType: "task", targetUuid: taskUuid, plan: onB(PLAN, { candidateAgentUuids: [otherAgentUuid] }), idempotencyKey: key() }))
+        .rejects.toMatchObject({ swarmCode: "forbidden" });
+      await expect(startTaskRun({ ...PLAN, workers: [{ ...PLAN.workers[0], executorAgentUuid: "not-a-uuid" }] }))
+        .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      await expect(startTaskRun({ ...PLAN, workers: [{ ...PLAN.workers[0], kind: "lead" }] }))
+        .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      expect(await db.swarmRun.count({ where: { companyUuid } })).toBe(before);
+      expect(await db.swarmWorker.count({ where: { companyUuid } })).toBe(0);
+    });
+
+    it("an agent propose without a pool uses the main agent plus the owner's Team worker members", async () => {
+      const propose = (plan: Record<string, unknown>) => svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan });
+      await expect(propose(onB())).rejects.toMatchObject({ swarmCode: "executor_not_in_pool" });
+      const team = await db.agentTeam.create({ data: { companyUuid, ownerUuid: userUuid, name: "T" } });
+      await db.agentTeamMember.create({ data: { teamUuid: team.uuid, agentUuid: otherAgentUuid, role: "worker" } });
+      await db.agentTeamMember.create({ data: { teamUuid: team.uuid, agentUuid: foreignAgentUuid, role: "worker" } });
+      await db.projectAgentTeam.create({ data: { companyUuid, projectUuid, ownerUuid: userUuid, templateUuid: team.uuid, templateName: "T" } });
+      const run = await propose(onB());
+      // The foreign member is not the owner's agent and is dropped; the plan waits for a human.
+      expect(run).toMatchObject({ status: "pending_confirmation", candidateAgentUuids: [agentUuid, otherAgentUuid] });
+      expect(run.workers[1]).toMatchObject({ executorAgentUuid: otherAgentUuid, executorSource: "plan" });
+      // An explicit pool replaces the Team default.
+      const explicit = await propose({ ...PLAN, candidateAgentUuids: [] });
+      expect(explicit.candidateAgentUuids).toEqual([agentUuid]);
+      // Overrides win over the template; a frozen snapshot is read when there is no template.
+      await db.projectAgentTeam.updateMany({ where: { projectUuid }, data: { overrides: { worker: [] } } });
+      await expect(propose(onB())).rejects.toMatchObject({ swarmCode: "executor_not_in_pool" });
+      await db.projectAgentTeam.updateMany({ where: { projectUuid }, data: { overrides: {}, templateUuid: null, snapshot: { worker: [otherAgentUuid] } } });
+      expect((await propose(onB())).candidateAgentUuids).toEqual([agentUuid, otherAgentUuid]);
+    });
+
+    it("an executor change or a pool addition is an escalation; confirm re-validates the stored executors", async () => {
+      const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, candidateAgentUuids: [otherAgentUuid] } });
+      expect(run.workers.map((w) => w.executorAgentUuid)).toEqual([agentUuid, agentUuid]);
+      const moved = await svc.updatePlan(freshAgent(), run.uuid, onB());
+      expect(moved.workers[1].executorAgentUuid).toBe(otherAgentUuid);
+      expect(moved.candidateAgentUuids).toEqual([agentUuid, otherAgentUuid]); // no pool in the edit: kept
+      await svc.updatePlan(freshAgent(), run.uuid, onB()); // same executors, same pool
+      await svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, candidateAgentUuids: [] }); // back to A, pool narrowed
+      await svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, candidateAgentUuids: [otherAgentUuid] }); // pool grows
+      const escalations = (await events(run.uuid)).filter((e) => e.type === "plan_updated").map((e) => (e.payload as { escalated: boolean }).escalated);
+      expect(escalations).toEqual([true, false, true, true]);
+      await expect(svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, candidateAgentUuids: [foreignAgentUuid] }))
+        .rejects.toMatchObject({ swarmCode: "executor_not_same_owner" });
+
+      const delegated = await svc.updatePlan(freshAgent(), run.uuid, onB());
+      // B changes owner before the human confirms: confirm refuses, nothing dispatches.
+      await db.agent.update({ where: { uuid: otherAgentUuid }, data: { ownerUuid: foreignUserUuid } });
+      await expect(svc.confirmPlan(freshUser(), run.uuid, { planVersion: delegated.planVersion, idempotencyKey: key() }))
+        .rejects.toMatchObject({ swarmCode: "executor_not_same_owner" });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).status).toBe("pending_confirmation");
+      await db.agent.update({ where: { uuid: otherAgentUuid }, data: { ownerUuid: userUuid } });
+      const confirmed = await svc.confirmPlan(freshUser(), run.uuid, { planVersion: delegated.planVersion, idempotencyKey: key() });
+      expect(confirmed.status).toBe("running");
+      expect(confirmed.workers[1].attempts[0].executorAgentUuid).toBe(otherAgentUuid);
+    });
+
+    it("isPlanEscalation: executor change and pool growth widen the plan; same / narrower never do", () => {
+      const base = { mode: "readonly", maxWorkers: 2, workerTimeoutSec: 600, maxAttemptsPerWorker: 2, dispatchWaitSec: 1800, budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null };
+      const plan = svc.parsePlan(PLAN);
+      const before = { mainAgentUuid: "a", pool: ["a", "b"], executors: ["a", "a"] };
+      const after = (pool: string[], executors: string[]) => ({ before, after: { pool, executors } });
+      expect(svc.isPlanEscalation(base, plan)).toBe(false);
+      expect(svc.isPlanEscalation(base, plan, after(["a", "b"], ["a", "a"]))).toBe(false);
+      expect(svc.isPlanEscalation(base, plan, after(["a"], ["a", "a"]))).toBe(false);
+      expect(svc.isPlanEscalation(base, plan, after(["a", "b"], ["a", "b"]))).toBe(true);
+      expect(svc.isPlanEscalation(base, plan, after(["a", "b", "c"], ["a", "a"]))).toBe(true);
+      // A new worker index defaults to the main agent before the edit.
+      expect(svc.isPlanEscalation(base, plan, after(["a", "b"], ["a", "a", "a"]))).toBe(false);
+      expect(svc.isPlanEscalation(base, plan, after(["a", "b"], ["a", "a", "b"]))).toBe(true);
+      expect(svc.normalizePool("a", ["b", "a", "b"])).toEqual(["a", "b"]);
+      expect(svc.normalizePool("a", null)).toEqual(["a"]);
+    });
+
+    it("requestRun stores the owner-selected pool plus the main agent; launch may narrow it, never widen it", async () => {
+      const request = (auth: Auth, candidateAgentUuids?: string[]) =>
+        svc.requestRun(auth, { targetType: "task", targetUuid: taskUuid, request: { goal: "audit", candidateAgentUuids }, idempotencyKey: key() });
+      const stranger = { type: "user", companyUuid, actorUuid: foreignUserUuid, name: "Bob" } as Auth;
+      await expect(request(stranger, [otherAgentUuid])).rejects.toMatchObject({ swarmCode: "forbidden" });
+      await expect(request(freshUser(), [foreignAgentUuid])).rejects.toMatchObject({ swarmCode: "executor_not_same_owner" });
+      // A non-owner may still request without a pool (phase 1).
+      const plain = await request(stranger);
+      expect(plain.candidateAgentUuids).toEqual([agentUuid]);
+      await expect(svc.launchRequestedRun(freshAgent(), plain.uuid, onB())).rejects.toMatchObject({ swarmCode: "executor_not_in_pool" });
+      await expect(svc.launchRequestedRun(freshAgent(), plain.uuid, { ...PLAN, candidateAgentUuids: [otherAgentUuid] }))
+        .rejects.toMatchObject({ swarmCode: "executor_not_in_pool" });
+      expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: plain.uuid } })).status).toBe("requested");
+
+      const pooled = await request(freshUser(), [otherAgentUuid]);
+      expect(pooled.candidateAgentUuids).toEqual([agentUuid, otherAgentUuid]);
+      expect((await events(pooled.uuid))[0].payload).toMatchObject({ candidateAgentUuids: [agentUuid, otherAgentUuid] });
+      // No pool in the launch plan: the request's pool applies.
+      const launched = await svc.launchRequestedRun(freshAgent(), pooled.uuid, onB());
+      expect(launched).toMatchObject({ status: "running", candidateAgentUuids: [agentUuid, otherAgentUuid] });
+      expect(launched.workers[1]).toMatchObject({ executorAgentUuid: otherAgentUuid, executorSource: "plan" });
+      const launchEvent = (await events(pooled.uuid)).find((e) => e.type === "launched")!;
+      expect(launchEvent.payload).toMatchObject({ workers: [{ executorAgentUuid: agentUuid }, { executorAgentUuid: otherAgentUuid }] });
+
+      // Narrowing at launch is allowed.
+      const narrowed = await request(freshUser(), [otherAgentUuid]);
+      expect((await svc.launchRequestedRun(freshAgent(), narrowed.uuid, { ...PLAN, candidateAgentUuids: [] })).candidateAgentUuids).toEqual([agentUuid]);
     });
   });
 });

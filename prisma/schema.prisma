@@ -1175,6 +1175,9 @@ model SwarmRun {
   // Null while pending_confirmation, or when no capable connection existed at start.
   executionHost        String?
   executionCwd         String?
+  // add-swarm-cross-agent-delegation: the agents the workers may be assigned to (same owner
+  // as the main agent); always contains mainAgentUuid once a pool is resolved.
+  candidateAgentUuids  String[]  @default([])
   summary              Json? // [{text, deliveryUuid, attempt, sha?}]
   cancelReason         String?
   nextEventSeq         Int       @default(1)
@@ -1221,12 +1224,24 @@ model SwarmWorker {
   worktreePath          String?
   worktreeState         String? // active | merged | retained | removed
   acceptedDeliveryUuid  String?
+  // add-swarm-cross-agent-delegation: the agent whose daemon runs this worker (defaults to
+  // run.mainAgentUuid). Never switched by a retry.
+  executorAgentUuid     String
+  kind                  String? // research | development | review
+  executorSource        String    @default("default") // plan | recommended | default
+  recommendReason       String?
+  // Fixed at first dispatch (the run-level executionHost / executionCwd keep the main agent's place).
+  executionHost         String?
+  executionCwd          String?
+  revokedBranch         Boolean   @default(false) // committed branch retained after executor_revoked
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
   @@unique([runUuid, index])
   @@index([companyUuid])
   @@index([status])
+  @@index([runUuid, executorAgentUuid])
+  @@index([executorAgentUuid, status])
   // Sweeper dispatch-wait pass (waiting workers, longest wait first).
   @@index([status, dispatchWaitStartedAt])
 }
@@ -1255,6 +1270,8 @@ model SwarmAttempt {
   credentialIsolation String? // full | best_effort
   cliVersion          String? // worker backend CLI version reported at ack
   failureReason       String?
+  // Copied from the worker at attempt creation (audit, usage, liveness).
+  executorAgentUuid   String
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
@@ -1262,6 +1279,7 @@ model SwarmAttempt {
   @@index([runUuid])
   @@index([companyUuid, status])
   @@index([connectionUuid, status])
+  @@index([executorAgentUuid, status])
 }
 
 model SwarmDelivery {

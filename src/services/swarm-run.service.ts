@@ -34,6 +34,7 @@ import { createTurnAndResolveTarget, resolveSwarmCapableConnection } from "@/ser
 import { createWakeContext } from "@/services/daemon-wake-context";
 import { revokeForRun, scrubAttemptTokens, swarmWorkerAudit, swarmWorkerLabel } from "@/services/swarm-credential.service";
 import { createActivity } from "@/services/activity.service";
+import { isAgentOwnerEligible } from "@/lib/api-key";
 import type { SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
 import {
   isTargetActionable,
@@ -64,6 +65,8 @@ import {
   type SwarmAttemptDTO,
   type SwarmDeliveryDTO,
   type SwarmDeliveryInput,
+  type SwarmExecutorSource,
+  type SwarmWorkerKind,
   type SwarmFinalizeInput,
   type SwarmFinalizeParsed,
   type SwarmPlan,
@@ -357,12 +360,17 @@ export async function transitionWorker(
 export async function beginAttempt(
   tx: Tx,
   run: Pick<RunRow, "uuid" | "companyUuid" | "status" | "maxAttemptsPerWorker">,
-  worker: Pick<WorkerRow, "uuid" | "status" | "currentAttempt">,
+  worker: Pick<WorkerRow, "uuid" | "status" | "currentAttempt"> & { executorAgentUuid?: string },
   options: { actor?: EventActor; connectionUuid?: string | null } = {},
 ): Promise<AttemptRow> {
   if (run.status !== "running") throw new SwarmError("invalid_transition", "Only a running swarm run dispatches workers");
   const attempt = worker.currentAttempt + 1;
   if (attempt > run.maxAttemptsPerWorker) throw new SwarmError("invalid_transition", "Worker has no attempts left");
+  // The attempt records the worker's executor (a retry never switches it).
+  const executorAgentUuid = worker.executorAgentUuid ?? (await tx.swarmWorker.findFirstOrThrow({
+    where: { uuid: worker.uuid, companyUuid: run.companyUuid },
+    select: { executorAgentUuid: true },
+  })).executorAgentUuid;
   await tx.swarmAttempt.updateMany({
     where: { workerUuid: worker.uuid, companyUuid: run.companyUuid, status: { in: [...ACTIVE_ATTEMPT_STATUSES] } },
     data: { status: "superseded", endedAt: new Date() },
@@ -382,6 +390,7 @@ export async function beginAttempt(
       sessionId: `swarm:${worker.uuid}:${attempt}`,
       connectionUuid: options.connectionUuid ?? null,
       status: "dispatched",
+      executorAgentUuid,
     },
   });
 }
@@ -485,15 +494,26 @@ function planRunData(plan: SwarmPlan) {
   };
 }
 
-function planPayload(plan: SwarmPlan, planVersion: number): Record<string, unknown> {
+function planPayload(plan: SwarmPlan, planVersion: number, delegation: SwarmDelegation): Record<string, unknown> {
   return {
     planVersion,
     ...planRunData(plan),
-    workers: plan.workers.map((worker, i) => ({ index: i + 1, goal: worker.goal })),
+    candidateAgentUuids: delegation.pool,
+    workers: plan.workers.map((worker, i) => ({
+      index: i + 1,
+      goal: worker.goal,
+      ...delegation.workers[i],
+    })),
   };
 }
 
-async function createWorkers(tx: Tx, run: { uuid: string; companyUuid: string }, plan: SwarmPlan, started: Date | null) {
+async function createWorkers(
+  tx: Tx,
+  run: { uuid: string; companyUuid: string },
+  plan: SwarmPlan,
+  started: Date | null,
+  delegation: SwarmDelegation,
+) {
   await tx.swarmWorker.createMany({
     data: plan.workers.map((worker, i) => ({
       companyUuid: run.companyUuid,
@@ -505,8 +525,188 @@ async function createWorkers(tx: Tx, run: { uuid: string; companyUuid: string },
       writeScope: plan.mode === "writable" ? worker.writeScope ?? [] : [],
       status: "pending",
       dispatchWaitStartedAt: started,
+      executorAgentUuid: delegation.workers[i].executorAgentUuid,
+      executorSource: delegation.workers[i].executorSource,
+      kind: delegation.workers[i].kind,
+      recommendReason: delegation.workers[i].recommendReason,
     })),
   });
+}
+
+// ===== Executors and candidate pool (add-swarm-cross-agent-delegation §3) =====
+
+/** One worker's resolved executor, as stored on the worker and shown in the plan payload. */
+export interface SwarmWorkerExecutor {
+  executorAgentUuid: string;
+  executorName: string | null;
+  executorSource: SwarmExecutorSource;
+  kind: SwarmWorkerKind | null;
+  recommendReason: string | null;
+}
+
+/** A plan's validated candidate pool (main agent first) and per-worker executors (by index). */
+export interface SwarmDelegation {
+  pool: string[];
+  workers: SwarmWorkerExecutor[];
+}
+
+/** The main agent first, then every other agent once, in order. */
+export function normalizePool(mainAgentUuid: string, agents: readonly string[] | null | undefined): string[] {
+  return [...new Set([mainAgentUuid, ...(agents ?? [])])];
+}
+
+/** A stored pool; a phase-1 row (empty pool) is `[main agent]`. */
+function storedPool(run: Pick<RunRow, "mainAgentUuid" | "candidateAgentUuids">): string[] {
+  return normalizePool(run.mainAgentUuid, run.candidateAgentUuids);
+}
+
+interface ExecutorTarget {
+  companyUuid: string;
+  projectUuid: string;
+  mainAgentUuid: string;
+}
+
+/**
+ * Validate a plan's candidate pool and per-worker executors (design §3), in this order:
+ *  1. every pool member and every executor shares the main agent's owner, else
+ *     `executor_not_same_owner` (an agent that does not exist in the company cannot be shown
+ *     to share the owner, so it fails here too);
+ *  2. every executor is in the pool, and (when `allowedPool` is given) every pool member is
+ *     in that authorised pool, else `executor_not_in_pool`;
+ *  3. every delegated executor (≠ main agent) is eligible: its owner is an active account and
+ *     the executor can read the run's project, else `executor_ineligible`.
+ * Never substitutes an executor. Returns the agents' names for the payload / DTOs.
+ *
+ * Uses the global client: call it BEFORE a run transaction, never inside one.
+ */
+export async function assertExecutorsValid(
+  target: ExecutorTarget,
+  pool: readonly string[],
+  executors: ReadonlyArray<string | null | undefined>,
+  options: { allowedPool?: readonly string[] } = {},
+): Promise<Map<string, string>> {
+  const { companyUuid, mainAgentUuid } = target;
+  const resolved = executors.map((executor) => executor ?? mainAgentUuid);
+  const others = [...new Set([...pool, ...resolved])];
+  const agents = await prisma.agent.findMany({
+    where: { companyUuid, uuid: { in: others } },
+    select: { uuid: true, name: true, ownerUuid: true, companyUuid: true },
+  });
+  const byUuid = new Map(agents.map((agent) => [agent.uuid, agent]));
+  const mainOwner = byUuid.get(mainAgentUuid)?.ownerUuid ?? null;
+  const sameOwner = (uuid: string) =>
+    uuid === mainAgentUuid || (mainOwner !== null && byUuid.get(uuid)?.ownerUuid === mainOwner);
+
+  for (const uuid of pool) {
+    if (!sameOwner(uuid)) {
+      throw new SwarmError("executor_not_same_owner", `Candidate agent ${uuid} does not share the main agent's owner`, { agentUuid: uuid });
+    }
+  }
+  resolved.forEach((uuid, i) => {
+    if (!sameOwner(uuid)) {
+      throw new SwarmError("executor_not_same_owner", `Worker ${i + 1}'s executor does not share the main agent's owner`, { workerIndex: i + 1, agentUuid: uuid });
+    }
+  });
+
+  if (options.allowedPool) {
+    const allowed = new Set(options.allowedPool);
+    for (const uuid of pool) {
+      if (!allowed.has(uuid)) {
+        throw new SwarmError("executor_not_in_pool", `Candidate agent ${uuid} is not in the requested pool`, { agentUuid: uuid });
+      }
+    }
+  }
+  const inPool = new Set(pool);
+  resolved.forEach((uuid, i) => {
+    if (!inPool.has(uuid)) {
+      throw new SwarmError("executor_not_in_pool", `Worker ${i + 1}'s executor is not in the run's candidate pool`, { workerIndex: i + 1, agentUuid: uuid });
+    }
+  });
+
+  for (const uuid of new Set(resolved)) {
+    if (uuid === mainAgentUuid) continue;
+    const agent = byUuid.get(uuid)!;
+    const eligible = (await isAgentOwnerEligible(agent)) &&
+      (await canActorAccessProject(companyUuid, { type: "agent", uuid }, target.projectUuid, "viewer"));
+    if (!eligible) {
+      const workerIndex = resolved.indexOf(uuid) + 1;
+      throw new SwarmError("executor_ineligible", `Worker ${workerIndex}'s executor is not eligible to run on this project`, { workerIndex, agentUuid: uuid });
+    }
+  }
+  return new Map(agents.map((agent) => [agent.uuid, agent.name]));
+}
+
+/**
+ * The owner's project Team `worker` members (the default pool of an agent-proposed plan
+ * without a pool). Only agents of that owner count; no Team → none.
+ */
+async function teamWorkerMembers(companyUuid: string, ownerUuid: string, projectUuid: string): Promise<string[]> {
+  const config = await prisma.projectAgentTeam.findFirst({ where: { companyUuid, ownerUuid, projectUuid } });
+  if (!config) return [];
+  const listOf = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
+  const roleOf = (value: unknown, role: string): unknown =>
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>)[role] : undefined;
+  const override = roleOf(config.overrides, "worker");
+  let members: string[];
+  if (override !== undefined) {
+    members = listOf(override);
+  } else if (config.templateUuid) {
+    const template = await prisma.agentTeam.findFirst({
+      where: { uuid: config.templateUuid, companyUuid, ownerUuid },
+      include: { members: { where: { role: "worker" }, select: { agentUuid: true } } },
+    });
+    members = template ? template.members.map((member) => member.agentUuid) : listOf(roleOf(config.snapshot, "worker"));
+  } else {
+    members = listOf(roleOf(config.snapshot, "worker"));
+  }
+  if (members.length === 0) return [];
+  const agents = await prisma.agent.findMany({
+    where: { companyUuid, ownerUuid, uuid: { in: members } },
+    select: { uuid: true },
+  });
+  const owned = new Set(agents.map((agent) => agent.uuid));
+  return members.filter((uuid) => owned.has(uuid));
+}
+
+/** The main agent's owner (null = none, or the agent is gone). */
+async function mainAgentOwner(companyUuid: string, mainAgentUuid: string): Promise<string | null> {
+  const agent = await prisma.agent.findFirst({ where: { companyUuid, uuid: mainAgentUuid }, select: { ownerUuid: true } });
+  return agent?.ownerUuid ?? null;
+}
+
+/**
+ * A human-selected pool (request form, plan card) beyond the main agent is accepted only
+ * from the main agent's owner: nobody else may put the owner's other agents to work.
+ */
+async function assertPoolSelector(auth: AuthContext, target: ExecutorTarget, pool: readonly string[]): Promise<void> {
+  if (pool.every((uuid) => uuid === target.mainAgentUuid)) return;
+  const owner = await mainAgentOwner(target.companyUuid, target.mainAgentUuid);
+  if (auth.type !== "user" || owner === null || owner !== auth.actorUuid) {
+    throw new SwarmError("forbidden", "Only the main agent's owner can select the candidate agents");
+  }
+}
+
+/** Validate a plan against `pool` and resolve each worker's executor (no executor = the main agent). */
+async function resolveDelegation(
+  target: ExecutorTarget,
+  plan: SwarmPlan,
+  pool: string[],
+  options: { allowedPool?: readonly string[] } = {},
+): Promise<SwarmDelegation> {
+  const names = await assertExecutorsValid(target, pool, plan.workers.map((worker) => worker.executorAgentUuid), options);
+  return {
+    pool,
+    workers: plan.workers.map((worker) => {
+      const executorAgentUuid = worker.executorAgentUuid ?? target.mainAgentUuid;
+      return {
+        executorAgentUuid,
+        executorName: names.get(executorAgentUuid) ?? null,
+        executorSource: worker.executorAgentUuid ? "plan" : "default",
+        kind: worker.kind ?? null,
+        recommendReason: null,
+      };
+    }),
+  };
 }
 
 function budgetRaised(before: number | null, after: number | null | undefined): boolean {
@@ -515,12 +715,31 @@ function budgetRaised(before: number | null, after: number | null | undefined): 
   return after > before;
 }
 
-/** True when an edit widens what the run may do (re-confirmation required). */
+/** The executors and pool of a plan before an edit (index-ordered executors; missing = main agent). */
+export interface PlanDelegationBefore {
+  mainAgentUuid: string;
+  pool: readonly string[];
+  executors: ReadonlyArray<string>;
+}
+
+/** True when any worker's executor changes, or the pool gains an agent. */
+function delegationEscalated(before: PlanDelegationBefore, after: { pool: readonly string[]; executors: ReadonlyArray<string> }): boolean {
+  const poolBefore = new Set(normalizePool(before.mainAgentUuid, before.pool));
+  if (after.pool.some((uuid) => !poolBefore.has(uuid))) return true;
+  return after.executors.some((uuid, i) => uuid !== (before.executors[i] ?? before.mainAgentUuid));
+}
+
+/**
+ * True when an edit widens what the run may do (re-confirmation required): mode, limits,
+ * budgets, and (with `delegation`) an executor change or a pool addition.
+ */
 export function isPlanEscalation(
   run: Pick<RunRow, "mode" | "maxWorkers" | "workerTimeoutSec" | "maxAttemptsPerWorker" | "dispatchWaitSec" | "budgetTokens" | "workerBudgetTokens"> & { workerBudgetUsd: unknown },
   plan: SwarmPlan,
+  delegation?: { before: PlanDelegationBefore; after: { pool: readonly string[]; executors: ReadonlyArray<string> } },
 ): boolean {
   const usd = run.workerBudgetUsd === null || run.workerBudgetUsd === undefined ? null : Number(run.workerBudgetUsd);
+  if (delegation && delegationEscalated(delegation.before, delegation.after)) return true;
   return (
     (run.mode === "readonly" && plan.mode === "writable") ||
     plan.maxWorkers > run.maxWorkers ||
@@ -601,6 +820,15 @@ export async function proposePlan(
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
   const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid, { actor: auth, mode: plan.mode });
   assertActionable(owner);
+  const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: owner.projectUuid, mainAgentUuid: owner.mainAgentUuid };
+  // No pool in the plan: the main agent plus the owner's Team `worker` members. They were
+  // never human-selected, but an agent-proposed plan always waits for a human confirmation.
+  let poolSource = plan.candidateAgentUuids;
+  if (!poolSource) {
+    const ownerUuid = await mainAgentOwner(auth.companyUuid, owner.mainAgentUuid);
+    poolSource = ownerUuid ? await teamWorkerMembers(auth.companyUuid, ownerUuid, owner.projectUuid) : [];
+  }
+  const delegation = await resolveDelegation(target, plan, normalizePool(owner.mainAgentUuid, poolSource));
   const actor = actorFromAuth(auth);
   let run: RunRow;
   try {
@@ -618,15 +846,16 @@ export async function proposePlan(
           createdByUuid: auth.actorUuid,
           status: "pending_confirmation",
           proposeIdempotencyKey: key,
+          candidateAgentUuids: delegation.pool,
           ...planRunData(plan),
         },
       });
-      await createWorkers(tx, created, plan, null);
+      await createWorkers(tx, created, plan, null, delegation);
       await appendEvent(tx, created, {
         type: "plan_created",
         dedupeKey: `plan:${created.uuid}:1`,
         actor,
-        payload: planPayload(plan, 1),
+        payload: planPayload(plan, 1, delegation),
       });
       return created;
     });
@@ -660,6 +889,11 @@ export async function startPlan(
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
   const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid, { mode: plan.mode });
   assertActionable(owner);
+  // A user-authored plan card stores its own selection (plus the main agent).
+  const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: owner.projectUuid, mainAgentUuid: owner.mainAgentUuid };
+  const pool = normalizePool(owner.mainAgentUuid, plan.candidateAgentUuids);
+  await assertPoolSelector(auth, target, pool);
+  const delegation = await resolveDelegation(target, plan, pool);
   const actor = actorFromAuth(auth);
   const now = new Date();
   let run: RunRow;
@@ -688,11 +922,12 @@ export async function startPlan(
           startedAt: now,
           executionHost: owner.connection?.host ?? null,
           executionCwd: owner.connection?.cwd ?? null,
+          candidateAgentUuids: delegation.pool,
           ...planRunData(plan),
         },
       });
-      await createWorkers(tx, created, plan, now);
-      await appendEvent(tx, created, { type: "plan_created", dedupeKey: `plan:${created.uuid}:1`, actor, payload: planPayload(plan, 1) });
+      await createWorkers(tx, created, plan, now, delegation);
+      await appendEvent(tx, created, { type: "plan_created", dedupeKey: `plan:${created.uuid}:1`, actor, payload: planPayload(plan, 1, delegation) });
       await appendEvent(tx, created, { type: "confirmed", dedupeKey: `confirm:${created.uuid}:1`, actor, payload: { planVersion: 1 } });
       if (!owner.connection) {
         await appendEvent(tx, created, { type: "no_capable_daemon", dedupeKey: `no-daemon:${created.uuid}:start`, actor: SYSTEM_ACTOR });
@@ -726,29 +961,45 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
   const plan = parsePlan(rawPlan);
   const pre = await loadRun(auth.companyUuid, runUuid);
   await assertRunOperator(auth, pre);
+  // No pool in the edit: the run keeps its pool.
+  const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: pre.mainAgentUuid };
+  const delegation = await resolveDelegation(
+    target, plan, plan.candidateAgentUuids ? normalizePool(pre.mainAgentUuid, plan.candidateAgentUuids) : storedPool(pre),
+  );
   const actor = actorFromAuth(auth);
   const run = await runTx(async (tx) => {
     const locked = await lockRun(tx, auth.companyUuid, runUuid);
     if (locked.status !== "pending_confirmation") {
       throw new SwarmError("invalid_transition", "Only a plan awaiting confirmation can be edited");
     }
-    const escalated = isPlanEscalation(locked, plan);
+    const previous = await tx.swarmWorker.findMany({
+      where: { runUuid, companyUuid: auth.companyUuid },
+      orderBy: { index: "asc" },
+      select: { index: true, executorAgentUuid: true },
+    });
+    const executorsBefore: string[] = [];
+    for (const worker of previous) executorsBefore[worker.index - 1] = worker.executorAgentUuid;
+    const escalated = isPlanEscalation(locked, plan, {
+      before: { mainAgentUuid: locked.mainAgentUuid, pool: storedPool(locked), executors: executorsBefore },
+      after: { pool: delegation.pool, executors: delegation.workers.map((worker) => worker.executorAgentUuid) },
+    });
     const planVersion = locked.planVersion + 1;
     await tx.swarmRun.updateMany({
       where: { uuid: runUuid, companyUuid: auth.companyUuid, status: "pending_confirmation" },
       data: {
         ...planRunData(plan),
+        candidateAgentUuids: delegation.pool,
         planVersion,
         ...(escalated ? { confirmedVersion: null, confirmedByUuid: null, confirmedAt: null } : {}),
       },
     });
     await tx.swarmWorker.deleteMany({ where: { runUuid, companyUuid: auth.companyUuid } });
-    await createWorkers(tx, locked, plan, null);
+    await createWorkers(tx, locked, plan, null, delegation);
     await appendEvent(tx, locked, {
       type: "plan_updated",
       dedupeKey: `plan:${runUuid}:${planVersion}`,
       actor,
-      payload: { ...planPayload(plan, planVersion), escalated },
+      payload: { ...planPayload(plan, planVersion, delegation), escalated },
     });
     return locked;
   });
@@ -783,6 +1034,23 @@ export async function confirmPlan(
   } catch (error) {
     // A deleted target is "not actionable" (cancel below); every other failure propagates.
     if (!(error instanceof SwarmError && error.swarmCode === "not_found")) throw error;
+  }
+  if (owner && pre.status === "pending_confirmation" && pre.planVersion === input.planVersion) {
+    // Re-validate the stored executors (owners, access and eligibility may have changed since
+    // the plan was proposed). A concurrent edit bumps planVersion, so the transaction below
+    // rejects it as stale.
+    const workers = await prisma.swarmWorker.findMany({
+      where: { runUuid, companyUuid: auth.companyUuid },
+      orderBy: { index: "asc" },
+      select: { executorAgentUuid: true, executorSource: true },
+    });
+    // Checked against the RE-RESOLVED main agent (the run's main agent is rewritten below);
+    // a `default` worker follows the main agent, an assigned executor never changes.
+    await assertExecutorsValid(
+      { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: owner.mainAgentUuid },
+      normalizePool(owner.mainAgentUuid, pre.candidateAgentUuids),
+      workers.map((worker) => (worker.executorSource === "default" ? null : worker.executorAgentUuid)),
+    );
   }
   const actor = actorFromAuth(auth);
   const now = new Date();
@@ -820,8 +1088,15 @@ export async function confirmPlan(
         rootIdeaUuid: owner.rootIdeaUuid,
         executionHost: owner.connection?.host ?? null,
         executionCwd: owner.connection?.cwd ?? null,
+        candidateAgentUuids: normalizePool(owner.mainAgentUuid, run.candidateAgentUuids),
       },
     });
+    if (owner.mainAgentUuid !== run.mainAgentUuid) {
+      await tx.swarmWorker.updateMany({
+        where: { runUuid, companyUuid: auth.companyUuid, executorSource: "default" },
+        data: { executorAgentUuid: owner.mainAgentUuid },
+      });
+    }
     // The dispatch-wait clock starts at confirmation, never during pending_confirmation.
     await tx.swarmWorker.updateMany({
       where: { runUuid, companyUuid: auth.companyUuid, status: "pending" },
@@ -917,6 +1192,11 @@ export async function requestRun(
   await requireEntityAccess(auth, targetType, input.targetUuid, "editor");
   const owner = await resolveSwarmOwner(auth.companyUuid, targetType, input.targetUuid);
   assertActionable(owner);
+  // The human-selected pool plus the main agent; only the main agent's owner may select one.
+  const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: owner.projectUuid, mainAgentUuid: owner.mainAgentUuid };
+  const pool = normalizePool(owner.mainAgentUuid, request.candidateAgentUuids);
+  await assertPoolSelector(auth, target, pool);
+  await assertExecutorsValid(target, pool, []);
   const actor = actorFromAuth(auth);
   let run: RunRow;
   try {
@@ -940,6 +1220,7 @@ export async function requestRun(
           startIdempotencyKey: key,
           requestGoal: request.goal,
           budgetTier: request.budgetTier,
+          candidateAgentUuids: pool,
           // Placeholders for the NOT NULL plan columns; launchRequestedRun overwrites them.
           goal: request.goal,
           mode: "readonly",
@@ -951,7 +1232,7 @@ export async function requestRun(
         type: "request_created",
         dedupeKey: `request:${created.uuid}`,
         actor,
-        payload: { goal: request.goal, budgetTier: request.budgetTier },
+        payload: { goal: request.goal, budgetTier: request.budgetTier, candidateAgentUuids: pool },
       });
       return created;
     });
@@ -1143,6 +1424,16 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
     // A deleted target is "not actionable" (cancel below); every other failure propagates.
     else if (error.swarmCode !== "not_found") throw error;
   }
+  // The request's pool is the authorisation: the plan may narrow it, never widen it.
+  let delegation: SwarmDelegation | null = null;
+  if (owner && !ownerChanged && pre.status === "requested") {
+    const requested = storedPool(pre);
+    const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: pre.mainAgentUuid };
+    delegation = await resolveDelegation(
+      target, plan, plan.candidateAgentUuids ? normalizePool(pre.mainAgentUuid, plan.candidateAgentUuids) : requested,
+      { allowedPool: requested },
+    );
+  }
   const actor = actorFromAuth(auth);
   const now = new Date();
   const outcome = await runTx(async (tx) => {
@@ -1156,7 +1447,7 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
       return { run, kind: "owner_changed" as const, attempts };
     }
     const status = await readTargetStatus(tx, auth.companyUuid, run.targetType as SwarmTargetType, run.targetUuid);
-    if (!owner || !isTargetActionable(run.targetType as SwarmTargetType, status)) {
+    if (!owner || !delegation || !isTargetActionable(run.targetType as SwarmTargetType, status)) {
       const attempts = await cancelInTx(tx, run, actor, "target_not_actionable");
       return { run, kind: "cancelled" as const, status, attempts };
     }
@@ -1175,14 +1466,15 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
         startedAt: now,
         executionHost: owner.connection?.host ?? null,
         executionCwd: owner.connection?.cwd ?? null,
+        candidateAgentUuids: delegation.pool,
       },
     });
-    await createWorkers(tx, run, effective, now);
+    await createWorkers(tx, run, effective, now, delegation);
     await appendEvent(tx, run, {
       type: "launched",
       dedupeKey: `launch:${runUuid}`,
       actor,
-      payload: { ...planPayload(effective, 2), budgetTier: run.budgetTier, derivedBudgets: budgets },
+      payload: { ...planPayload(effective, 2, delegation), budgetTier: run.budgetTier, derivedBudgets: budgets },
     });
     if (!owner.connection) {
       await appendEvent(tx, run, { type: "no_capable_daemon", dedupeKey: `no-daemon:${runUuid}:start`, actor: SYSTEM_ACTOR });
@@ -2182,6 +2474,7 @@ function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO 
     baseSha: run.baseSha,
     executionHost: run.executionHost,
     executionCwd: run.executionCwd,
+    candidateAgentUuids: storedPool(run),
     summary: run.summary,
     cancelReason: run.cancelReason,
     lastEventSeq: run.nextEventSeq - 1,
@@ -2214,11 +2507,12 @@ export function toAttemptDTO(attempt: AttemptRow): SwarmAttemptDTO {
     credentialIsolation: attempt.credentialIsolation,
     cliVersion: attempt.cliVersion ?? null,
     failureReason: attempt.failureReason,
+    executorAgentUuid: attempt.executorAgentUuid,
     createdAt: attempt.createdAt.toISOString(),
   };
 }
 
-function toWorkerDTO(worker: WorkerRow, attempts: AttemptRow[]): SwarmWorkerDTO {
+function toWorkerDTO(worker: WorkerRow, attempts: AttemptRow[], agentNames: ReadonlyMap<string, string> = new Map()): SwarmWorkerDTO {
   return {
     uuid: worker.uuid,
     runUuid: worker.runUuid,
@@ -2235,6 +2529,14 @@ function toWorkerDTO(worker: WorkerRow, attempts: AttemptRow[]): SwarmWorkerDTO 
     worktreePath: worker.worktreePath,
     worktreeState: worker.worktreeState,
     acceptedDeliveryUuid: worker.acceptedDeliveryUuid,
+    executorAgentUuid: worker.executorAgentUuid,
+    executorName: agentNames.get(worker.executorAgentUuid) ?? null,
+    kind: worker.kind,
+    executorSource: worker.executorSource,
+    recommendReason: worker.recommendReason,
+    executionHost: worker.executionHost,
+    executionCwd: worker.executionCwd,
+    revokedBranch: worker.revokedBranch,
     attempts: attempts.filter((attempt) => attempt.workerUuid === worker.uuid).map(toAttemptDTO),
   };
 }
@@ -2281,9 +2583,14 @@ async function getRunDetail(companyUuid: string, runUuid: string): Promise<Swarm
     prisma.swarmDelivery.findMany({ where: { runUuid, companyUuid }, orderBy: { createdAt: "asc" } }),
     computeUsageBreakdown(companyUuid, run),
   ]);
+  const executors = [...new Set(workers.map((worker) => worker.executorAgentUuid))];
+  const agentNames = executors.length === 0 ? new Map<string, string>() : new Map(
+    (await prisma.agent.findMany({ where: { companyUuid, uuid: { in: executors } }, select: { uuid: true, name: true } }))
+      .map((agent) => [agent.uuid, agent.name]),
+  );
   return {
     ...toRunDTO(run, workers),
-    workers: workers.map((worker) => toWorkerDTO(worker, attempts)),
+    workers: workers.map((worker) => toWorkerDTO(worker, attempts, agentNames)),
     deliveries: deliveries.map(toDeliveryDTO),
     usage: usage.total,
     workerUsage: usage.byWorker,

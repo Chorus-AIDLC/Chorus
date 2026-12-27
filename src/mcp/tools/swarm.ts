@@ -43,7 +43,9 @@ async function call(fn: () => Promise<unknown>): Promise<ToolResult> {
 const targetType = z.enum(["task", "proposal", "idea"]).describe("Entity the swarm run attaches to");
 const planSchema = z.record(z.string(), z.unknown()).describe(
   "Plan card: {goal, mode: readonly|writable, maxWorkers, workerTimeoutSec, maxAttemptsPerWorker?, dispatchWaitSec?, " +
-    "budgetTokens?, workerBudgetTokens?, workerBudgetUsd?, baseSha? (writable), workers: [{goal, expectedOutput, input?, writeScope? (writable)}]}",
+    "budgetTokens?, workerBudgetTokens?, workerBudgetUsd?, baseSha? (writable), candidateAgentUuids?, " +
+    "workers: [{goal, expectedOutput, input?, writeScope? (writable), executorAgentUuid?, kind?: research|development|review}]}. " +
+    "executorAgentUuid (default: you) must share your owner and be in the run's candidate pool.",
 );
 
 export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): void {

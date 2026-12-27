@@ -1013,7 +1013,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await db.swarmAttempt.createMany({
         data: Array.from({ length: filler }, (_, i) => ({
           companyUuid, runUuid: run.uuid, workerUuid: `filler-${i}`, attempt: 1, sessionId: `swarm:filler-${i}:1`, connectionUuid,
-          status: "running", ackAt: now, lastHeartbeatAt: now, deadlineAt: new Date(now.getTime() + 60 * MIN), createdAt: old,
+          status: "running", ackAt: now, lastHeartbeatAt: now, deadlineAt: new Date(now.getTime() + 60 * MIN), createdAt: old, executorAgentUuid: agentUuid,
         })),
       });
       // …and as many healthy waiting workers of a run with a long dispatch wait.
@@ -1021,7 +1021,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await db.swarmWorker.createMany({
         data: Array.from({ length: filler }, (_, i) => ({
           companyUuid, runUuid: waiting.uuid, index: 100 + i, goal: "g", input: {}, expectedOutput: "o", writeScope: [],
-          status: "pending", dispatchWaitStartedAt: old,
+          status: "pending", dispatchWaitStartedAt: old, executorAgentUuid: agentUuid,
         })),
       });
       // The actionable rows are the newest: W1 of `run` never received, W2 waits past its (short) dispatch wait.
