@@ -75,7 +75,7 @@ const workerRules = [
 
 describe("swarm skill docs", () => {
   it("covers every swarm tool", () => {
-    expect(swarmTools).toHaveLength(12);
+    expect(swarmTools).toHaveLength(13);
   });
 
   for (const surface of surfaces) {

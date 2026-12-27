@@ -964,6 +964,10 @@
         "lead": {
           "name": "Lead",
           "description": "Assign and resolve ideas, delegate tasks, gate proposals and tasks, and write completion reports."
+        },
+        "worker": {
+          "name": "Worker",
+          "description": "Run swarm workers for the main agent. Never routed for orchestration, product, review or handoff. Needs only the five read permissions."
         }
       }
     },

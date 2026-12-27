@@ -1,6 +1,9 @@
 import type { Permission } from "@/lib/authz/types";
 
-export const AGENT_TEAM_ROLES = ["product", "development", "review", "lead"] as const;
+// `worker` (add-swarm-cross-agent-delegation §2/§4): a swarm-execution candidate only. The
+// server never uses it for orchestration, product delegation, review routing or handoff
+// (routing roles are `IdeaTeamRoutingRole`; handoff reads `lead`).
+export const AGENT_TEAM_ROLES = ["product", "development", "review", "lead", "worker"] as const;
 export type AgentTeamRole = (typeof AGENT_TEAM_ROLES)[number];
 
 const READ_PERMISSIONS: readonly Permission[] = [
@@ -14,6 +17,7 @@ export const AGENT_TEAM_ROLE_DEFINITIONS: Record<AgentTeamRole, {
   development: { requiredPermissions: [...READ_PERMISSIONS, "task:write"] },
   review: { requiredPermissions: READ_PERMISSIONS },
   lead: { requiredPermissions: [...READ_PERMISSIONS, "idea:write", "idea:admin", "proposal:write", "proposal:admin", "task:write", "task:admin", "document:write"] },
+  worker: { requiredPermissions: READ_PERMISSIONS },
 };
 
 export function getAgentTeamRoleEligibility(role: AgentTeamRole, effectivePermissions: Iterable<string>) {

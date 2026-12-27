@@ -241,6 +241,7 @@ A swarm run fans a Task, Idea or Proposal you own out to parallel worker process
 | `chorus_swarm_get_deliveries` | main agent or reader (`task:read`) | Accepted and late deliveries |
 | `chorus_swarm_cancel` | main agent (`task:write`) | Cancel the run or one worker |
 | `chorus_swarm_finalize` | main agent (`task:write`) | Finalize an `aggregating` run with a linked summary |
+| `chorus_swarm_list_executors` | main agent (`task:write`) | Read-only: same-owner agents you may delegate workers to, with a per-kind Team recommendation |
 | `chorus_swarm_worker_context` / `_progress` / `_heartbeat` / `_deliver` | worker token (`chw_`) only | The worker's assignment, notes, liveness and its single delivery |
 
 ### Assignments

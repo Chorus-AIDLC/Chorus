@@ -96,6 +96,7 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   // (requireEntityAccess on the target / requireProjectAccess on the run's project).
   "src/app/api/swarm-runs/route.ts": "swarm run create / list; target and Idea access checked in swarm-run.service",
   "src/app/api/swarm-runs/eligibility/route.ts": "swarm eligibility; target viewer + editor access checked in swarm-run.service",
+  "src/app/api/swarm-runs/executors/route.ts": "swarm executor list; target viewer access + main agent / its owner checked in swarm-executor.service",
   "src/app/api/swarm-runs/[uuid]/route.ts": "swarm run read / plan edit; run project access checked in swarm-run.service",
   "src/app/api/swarm-runs/[uuid]/events/route.ts": "swarm event log; run project viewer access checked in swarm-run.service",
   "src/app/api/swarm-runs/[uuid]/confirm/route.ts": "swarm confirm; user editor access on project and target checked in swarm-run.service",

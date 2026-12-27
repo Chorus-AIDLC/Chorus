@@ -32,6 +32,7 @@ const {
     comment: { findUnique: vi.fn() },
     idea: { findFirst: vi.fn() },
     daemonConnection: { findMany: vi.fn() },
+    swarmAttempt: { groupBy: async () => [] },
     daemonExecution: { groupBy: vi.fn() },
   },
   mockGetActorName: vi.fn().mockResolvedValue("Test Actor"),

@@ -466,6 +466,7 @@ Good fits: auditing N modules, comparing N alternatives, or implementing changes
 | `chorus_swarm_get_deliveries` | Every delivery of the run, accepted and late (`task:read`) |
 | `chorus_swarm_cancel` | Cancel the whole run, or one worker with `workerUuid` (`task:write`) |
 | `chorus_swarm_finalize` | Close an `aggregating` run with a linked summary (`task:write`) |
+| `chorus_swarm_list_executors` | Read-only: your owner's agents you may delegate workers to (Team roles, capability, load) plus a per-kind recommendation and `teamState` (`task:write`) |
 
 ### Goal requests: the `swarm_requested` wake
 

@@ -95,6 +95,7 @@ const fixture = vi.hoisted(() => {
     },
     agent: model("agent"),
     daemonConnection: model("daemonConnection"),
+    swarmAttempt: { groupBy: async () => [] },
     daemonExecution: {
       groupBy: vi.fn(async ({ where }: Query) => {
         const counts = new Map<unknown, number>();
