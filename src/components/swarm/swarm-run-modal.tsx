@@ -110,7 +110,7 @@ const AGGREGATION_TTL_MS = 24 * 60 * 60 * 1000; // SWARM_AGGREGATION_TTL_MS
 export const NOTABLE_EVENTS = new Set([
   "request_created", "launched", "confirmed", "retry", "heartbeat_stalled", "no_capable_daemon", "budget_warning",
   "worker_succeeded", "worker_failed", "worker_cancelled", "attempt_lost", "attempt_timed_out", "conflict",
-  "worktree_retained", "completed", "finalized", "cancelled", "executor_revoked", "revoked_merge_confirmed",
+  "worktree_retained", "completed", "finalized", "cancelled", "executor_revoked", "revoked_merge_authorized",
 ]);
 
 export interface ExitDiagnostic {
@@ -1356,7 +1356,7 @@ function RevokedBranchCallout({ run, worker, events }: { run: SwarmRunDetailDTO;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
-  const confirmedByEvent = events.some((e) => e.type === "revoked_merge_confirmed" && e.workerUuid === worker.uuid);
+  const confirmedByEvent = events.some((e) => e.type === "revoked_merge_authorized" && e.workerUuid === worker.uuid);
   const confirmed = confirmedByEvent || confirmedByServer;
   const merged = worker.worktreeState === "merged" || worker.worktreeState === "removed";
   const open_ = run.status === "running" || run.status === "aggregating";

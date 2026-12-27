@@ -2740,7 +2740,7 @@
       "launched": "エージェントが起動",
       "executor_revoked": "実行エージェント取り消し",
       "swarm_delegation_dispatched": "委任済み",
-      "revoked_merge_confirmed": "取り消しブランチのマージ許可"
+      "revoked_merge_authorized": "取り消しブランチのマージ許可"
     },
     "eligibility": {
       "checking": "Swarm が利用できるか確認しています…",
@@ -2770,7 +2770,8 @@
       "unauthorized": "セッションの有効期限が切れました。再度サインインしてください",
       "executor_not_same_owner": "ワーカーはメインエージェントと同じ所有者のエージェントでのみ実行できます。",
       "executor_not_in_pool": "そのエージェントはこの実行のエージェントプールにありません。",
-      "executor_ineligible": "そのエージェントはここでは実行できません（プロジェクト権限がないか、所有者が無効です）。"
+      "executor_ineligible": "そのエージェントはここでは実行できません（プロジェクト権限がないか、所有者が無効です）。",
+      "revoked_merge_unconfirmed": "このワーカーの実行エージェントは取り消されました。保持されたブランチは所有者が許可した後にのみマージできます。"
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3017,7 +3018,7 @@
       "cancelled": "Swarm はキャンセルされました",
       "withReason": "{text}: {reason}",
       "executor_revoked": "{worker} の実行エージェントが権限を失いました",
-      "revoked_merge_confirmed": "所有者が {worker} の保持ブランチのマージを許可しました"
+      "revoked_merge_authorized": "所有者が {worker} の保持ブランチのマージを許可しました"
     },
     "cancel": {
       "run": "実行をキャンセル",

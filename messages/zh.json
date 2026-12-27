@@ -2740,7 +2740,7 @@
       "launched": "智能体已启动",
       "executor_revoked": "执行 Agent 被撤销",
       "swarm_delegation_dispatched": "已委派",
-      "revoked_merge_confirmed": "已允许合并撤销分支"
+      "revoked_merge_authorized": "已允许合并撤销分支"
     },
     "eligibility": {
       "checking": "正在检查是否可以使用 Swarm…",
@@ -2770,7 +2770,8 @@
       "unauthorized": "会话已过期，请重新登录",
       "executor_not_same_owner": "worker 只能在与主 Agent 同一所有者的 Agent 上运行。",
       "executor_not_in_pool": "该 Agent 不在此运行的 Agent 池中。",
-      "executor_ineligible": "该 Agent 无法在此运行（没有项目权限，或其所有者已停用）。"
+      "executor_ineligible": "该 Agent 无法在此运行（没有项目权限，或其所有者已停用）。",
+      "revoked_merge_unconfirmed": "此 worker 的执行 Agent 已被撤销，保留的分支需所有者允许后才能合并。"
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3017,7 +3018,7 @@
       "cancelled": "Swarm 已取消",
       "withReason": "{text}：{reason}",
       "executor_revoked": "{worker} 的执行 Agent 失去了权限",
-      "revoked_merge_confirmed": "所有者允许合并 {worker} 保留的分支"
+      "revoked_merge_authorized": "所有者允许合并 {worker} 保留的分支"
     },
     "cancel": {
       "run": "取消运行",

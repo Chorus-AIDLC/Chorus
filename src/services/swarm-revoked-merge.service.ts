@@ -4,7 +4,7 @@
 // its branch (`revokedBranch=true`); finalize refuses to list it as merged unless the main agent
 // passes `confirmRevokedMerge: true`, which it may only do after a human authorised it.
 //
-// This module RECORDS that human authorisation: a `revoked_merge_confirmed` run event (actor =
+// This module RECORDS that human authorisation: a `revoked_merge_authorized` run event (actor =
 // the owner, deduped per worker) plus a comment on the run's target, so the main agent sees the
 // authorisation in its normal comment flow. It never merges anything and never finalizes — the
 // main agent's finalize does that, passing the flag.
@@ -17,7 +17,7 @@ import { createComment } from "@/services/comment.service";
 import { appendEvent, emitRunChanged, lockRun } from "@/services/swarm-run.service";
 import { SwarmError } from "@/services/swarm-run.types";
 
-export const REVOKED_MERGE_EVENT = "revoked_merge_confirmed";
+export const REVOKED_MERGE_EVENT = "revoked_merge_authorized";
 export const revokedMergeDedupeKey = (workerUuid: string): string => `revoked-merge:${workerUuid}`;
 
 /** Runs whose retained branches may still be merged by the main agent's finalize. */

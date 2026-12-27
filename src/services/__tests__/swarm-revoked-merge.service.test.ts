@@ -1,6 +1,6 @@
 // add-swarm-cross-agent-delegation §6 "Merge" / §9 — the owner's "Merge retained branch"
 // confirmation: owner-only, revoked branches only, while the run can still finalize; records a
-// deduped `revoked_merge_confirmed` event plus a comment on the target, never merges.
+// deduped `revoked_merge_authorized` event plus a comment on the target, never merges.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
@@ -56,7 +56,7 @@ describe("confirmRevokedMerge", () => {
     const result = await confirmRevokedMerge(user, "r1", "w1");
     expect(result).toEqual({ runUuid: "r1", workerUuid: "w1", confirmed: true, created: true });
     expect(m.appendEvent).toHaveBeenCalledWith(expect.anything(), m.run, expect.objectContaining({
-      type: "revoked_merge_confirmed", dedupeKey: revokedMergeDedupeKey("w1"), workerUuid: "w1",
+      type: "revoked_merge_authorized", dedupeKey: revokedMergeDedupeKey("w1"), workerUuid: "w1",
       payload: { branch: "swarm/r1/w1", confirmRevokedMerge: true },
       actor: expect.objectContaining({ actorType: "user", actorUuid: "u1" }),
     }));

@@ -2740,7 +2740,7 @@
       "launched": "에이전트가 시작함",
       "executor_revoked": "실행 에이전트 취소",
       "swarm_delegation_dispatched": "위임됨",
-      "revoked_merge_confirmed": "취소된 브랜치 병합 허용"
+      "revoked_merge_authorized": "취소된 브랜치 병합 허용"
     },
     "eligibility": {
       "checking": "Swarm을 사용할 수 있는지 확인하는 중…",
@@ -2770,7 +2770,8 @@
       "unauthorized": "세션이 만료되었습니다. 다시 로그인하세요",
       "executor_not_same_owner": "워커는 메인 에이전트와 소유자가 같은 에이전트에서만 실행할 수 있습니다.",
       "executor_not_in_pool": "해당 에이전트는 이 실행의 에이전트 풀에 없습니다.",
-      "executor_ineligible": "해당 에이전트는 여기서 실행할 수 없습니다(프로젝트 권한이 없거나 소유자가 비활성 상태)."
+      "executor_ineligible": "해당 에이전트는 여기서 실행할 수 없습니다(프로젝트 권한이 없거나 소유자가 비활성 상태).",
+      "revoked_merge_unconfirmed": "이 워커의 실행 에이전트가 취소되었습니다. 보존된 브랜치는 소유자가 허용한 후에만 병합할 수 있습니다."
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3017,7 +3018,7 @@
       "cancelled": "Swarm이 취소되었습니다",
       "withReason": "{text}: {reason}",
       "executor_revoked": "{worker}의 실행 에이전트가 권한을 잃었습니다",
-      "revoked_merge_confirmed": "소유자가 {worker}의 보존된 브랜치 병합을 허용했습니다"
+      "revoked_merge_authorized": "소유자가 {worker}의 보존된 브랜치 병합을 허용했습니다"
     },
     "cancel": {
       "run": "실행 취소",

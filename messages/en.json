@@ -2740,7 +2740,7 @@
       "launched": "Launched by the agent",
       "executor_revoked": "executor revoked",
       "swarm_delegation_dispatched": "delegated",
-      "revoked_merge_confirmed": "revoked merge allowed"
+      "revoked_merge_authorized": "revoked merge allowed"
     },
     "eligibility": {
       "checking": "Checking whether a swarm is available…",
@@ -2770,7 +2770,8 @@
       "unauthorized": "Your session expired. Sign in again",
       "executor_not_same_owner": "Workers can only run on agents with the same owner as the main agent.",
       "executor_not_in_pool": "That agent is not in this run's agent pool.",
-      "executor_ineligible": "That agent cannot run here (no project access, or its owner is inactive)."
+      "executor_ineligible": "That agent cannot run here (no project access, or its owner is inactive).",
+      "revoked_merge_unconfirmed": "This worker's executor was revoked; its kept branch can only be merged after the owner allows it."
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3017,7 +3018,7 @@
       "cancelled": "The swarm was cancelled",
       "withReason": "{text}: {reason}",
       "executor_revoked": "{worker}'s executor lost access",
-      "revoked_merge_confirmed": "The owner allowed merging {worker}'s kept branch"
+      "revoked_merge_authorized": "The owner allowed merging {worker}'s kept branch"
     },
     "cancel": {
       "run": "Cancel run",

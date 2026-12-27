@@ -365,7 +365,7 @@ describe("Revoked branch + diagnostics", () => {
   it("an already-confirmed branch reads as allowed (from the event log)", async () => {
     handler = (url) => {
       if (url === "/api/swarm-runs/r1") return ok(revokedRun());
-      if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [event(6, "revoked_merge_confirmed", { workerUuid: "w1" })], lastSeq: 6 });
+      if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [event(6, "revoked_merge_authorized", { workerUuid: "w1" })], lastSeq: 6 });
       if (url === "/api/swarm-runs/r1/revoked-merge") return ok({ canConfirm: true, confirmedWorkerUuids: [] });
     };
     renderShell({ runUuid: "r1", workerUuid: "w1" });

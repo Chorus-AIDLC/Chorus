@@ -2,7 +2,7 @@
 // add-swarm-cross-agent-delegation design §6 "Merge" / §9 — the owner's "Merge retained branch"
 // confirmation of a revoked executor's retained writable branch.
 //   GET                 → { canConfirm, confirmedWorkerUuids } (any viewer of the run)
-//   POST { workerUuid } → records the owner's authorisation (`revoked_merge_confirmed` event +
+//   POST { workerUuid } → records the owner's authorisation (`revoked_merge_authorized` event +
 //                         a comment on the target). Owner (user) only. The main agent then
 //                         passes `confirmRevokedMerge: true` to finalize; this route never merges.
 
