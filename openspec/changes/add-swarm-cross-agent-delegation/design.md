@@ -149,9 +149,10 @@ Call sites, each in the same transaction as the triggering change:
 Removal from a Team is not a source.
 
 **Merge:**
-- `finalizeRun` rejects merging a worker with `revokedBranch=true` unless `confirmRevokedMerge: true` is passed.
-- An agent may pass it only after a human comment authorizes it. The UI shows a "Merge retained branch" confirm for the owner.
-- The branch and worktree are retained (`worktreeState=retained`).
+- Every writable worker revoked after it started is conservatively marked `revokedBranch=true`, even with no delivery. Its branch and worktree are retained (`worktreeState=retained`) pending verification.
+- The executor's daemon reports the branch's final HEAD once the writer exited (`revoked_branch_head`). That, or a daemon-verified delivery, is the branch's only verifiable SHA.
+- The owner (main agent's owner, project editor) chooses "Allow merge" in the UI. That records `revoked_merge_authorized` for that SHA; it merges nothing.
+- `finalizeRun`, inside the run lock, accepts the worker as merged only with `confirmRevokedMerge: true`, the owner's authorisation of the current verifiable SHA, and merged SHA == that SHA. Otherwise it returns 409 and the branch stays retained.
 
 **Assignee change:**
 - A running run whose target assignee changes continues. Completion still wakes the run's recorded `mainAgentUuid` (t14).

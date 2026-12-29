@@ -344,36 +344,82 @@ describe("Revoked branch + diagnostics", () => {
     payload: { reason: "executor_revoked", diagnostic: { exitCode: 137, signal: "SIGKILL", reason: "executor_revoked", summary: "fatal: token [redacted]" } },
   })];
 
-  it("the owner confirms 'Merge retained branch', which records the confirmation; the diagnostic is shown", async () => {
+  const SHA = "f".repeat(40);
+  const branchState = (over: Record<string, unknown> = {}) => ({
+    workerUuid: "w1", verifiedSha: SHA, source: "daemon_head", hasCommits: true, authorized: false, ...over,
+  });
+  const accessGets = () => fetchMock.mock.calls.filter(([u, init]) => u === "/api/swarm-runs/r1/revoked-merge" && init?.method !== "POST").length;
+
+  it("the owner chooses 'Allow merge' for the verified SHA; the callout says the main agent merges at finalize; the diagnostic is shown", async () => {
     handler = (url, init) => {
       if (url === "/api/swarm-runs/r1") return ok(revokedRun());
       if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: diagEvents, lastSeq: 5 });
-      if (url === "/api/swarm-runs/r1/revoked-merge" && init?.method === "POST") return ok({ runUuid: "r1", workerUuid: "w1", confirmed: true, created: true });
-      if (url === "/api/swarm-runs/r1/revoked-merge") return ok({ canConfirm: true, confirmedWorkerUuids: [] });
+      if (url === "/api/swarm-runs/r1/revoked-merge" && init?.method === "POST") {
+        return ok({ runUuid: "r1", workerUuid: "w1", confirmed: true, sha: SHA, created: true });
+      }
+      if (url === "/api/swarm-runs/r1/revoked-merge") return ok({ canConfirm: true, confirmedWorkerUuids: [], branches: [branchState()] });
     };
     renderShell({ runUuid: "r1", workerUuid: "w1" });
     fireEvent.click(screen.getByText("open-run"));
     const callout = await screen.findByTestId("swarm-revoked-branch");
     expect(callout.textContent).toContain("swarm/r1/w1");
+    expect(within(callout).getByTestId("swarm-revoked-finalize-note").textContent).toMatch(/main agent merges the allowed commit itself when it finalizes/);
     // Diagnostic: exit code, signal, reason, redacted summary.
     const diag = (await screen.findAllByTestId("swarm-diagnostic"))[0];
     expect(diag.textContent).toContain("exit code 137");
     expect(diag.textContent).toContain("signal SIGKILL");
     expect(within(diag).getByTestId("swarm-diagnostic-summary").textContent).toBe("fatal: token [redacted]");
 
-    fireEvent.click(await within(callout).findByTestId("swarm-revoked-merge"));
+    const button = await within(callout).findByTestId("swarm-revoked-merge");
+    expect(button.textContent).toBe("Allow merge");
+    expect(within(callout).getByTestId("swarm-revoked-sha").textContent).toContain(SHA.slice(0, 12));
+    fireEvent.click(button);
     await act(async () => {
       fireEvent.click(await screen.findByTestId("swarm-revoked-merge-confirm"));
     });
-    await waitFor(() => expect(postBody("/api/swarm-runs/r1/revoked-merge")).toEqual({ workerUuid: "w1" }));
+    await waitFor(() => expect(postBody("/api/swarm-runs/r1/revoked-merge")).toEqual({ workerUuid: "w1", sha: SHA }));
     expect(await screen.findByTestId("swarm-revoked-confirmed")).toBeTruthy();
+  });
+
+  it("access is fetched once per run, not once per worker callout", async () => {
+    const revoked = { status: "failed", failureReason: "executor_revoked", revokedBranch: true, worktreeState: "retained" };
+    const run = runDetail({ status: "aggregating", mode: "writable", baseSha: "abc1234", workers: [
+      worker({ ...revoked, branch: "swarm/r1/w1" }), worker({ ...revoked, uuid: "w2", index: 2, branch: "swarm/r1/w2" }),
+    ] });
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1") return ok(run);
+      if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [], lastSeq: 0 });
+      if (url === "/api/swarm-runs/r1/revoked-merge") {
+        return ok({ canConfirm: true, confirmedWorkerUuids: [], branches: [branchState(), branchState({ workerUuid: "w2" })] });
+      }
+    };
+    renderShell({ runUuid: "r1", workerUuid: "w1" });
+    fireEvent.click(screen.getByText("open-run"));
+    await screen.findByTestId("swarm-revoked-merge");
+    expect(accessGets()).toBe(1);
+  });
+
+  it("a branch pending verification offers no merge action", async () => {
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1") return ok(revokedRun());
+      if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [], lastSeq: 0 });
+      if (url === "/api/swarm-runs/r1/revoked-merge") {
+        return ok({ canConfirm: true, confirmedWorkerUuids: [], branches: [branchState({ verifiedSha: null, source: null })] });
+      }
+    };
+    renderShell({ runUuid: "r1", workerUuid: "w1" });
+    fireEvent.click(screen.getByText("open-run"));
+    const sha = await screen.findByTestId("swarm-revoked-sha");
+    await waitFor(() => expect(accessGets()).toBe(1));
+    expect(sha.textContent).toMatch(/Waiting for the executor's daemon/);
+    expect(screen.queryByTestId("swarm-revoked-merge")).toBeNull();
   });
 
   it("a non-owner sees the kept branch but no merge action", async () => {
     handler = (url) => {
       if (url === "/api/swarm-runs/r1") return ok(revokedRun());
       if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [], lastSeq: 0 });
-      if (url === "/api/swarm-runs/r1/revoked-merge") return ok({ canConfirm: false, confirmedWorkerUuids: [] });
+      if (url === "/api/swarm-runs/r1/revoked-merge") return ok({ canConfirm: false, confirmedWorkerUuids: [], branches: [branchState()] });
     };
     renderShell({ runUuid: "r1", workerUuid: "w1" });
     fireEvent.click(screen.getByText("open-run"));
@@ -381,11 +427,13 @@ describe("Revoked branch + diagnostics", () => {
     expect(screen.queryByTestId("swarm-revoked-merge")).toBeNull();
   });
 
-  it("an already-confirmed branch reads as allowed (from the event log)", async () => {
+  it("a branch authorised at its current SHA reads as allowed", async () => {
     handler = (url) => {
       if (url === "/api/swarm-runs/r1") return ok(revokedRun());
       if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [event(6, "revoked_merge_authorized", { workerUuid: "w1" })], lastSeq: 6 });
-      if (url === "/api/swarm-runs/r1/revoked-merge") return ok({ canConfirm: true, confirmedWorkerUuids: [] });
+      if (url === "/api/swarm-runs/r1/revoked-merge") {
+        return ok({ canConfirm: true, confirmedWorkerUuids: ["w1"], branches: [branchState({ authorized: true })] });
+      }
     };
     renderShell({ runUuid: "r1", workerUuid: "w1" });
     fireEvent.click(screen.getByText("open-run"));

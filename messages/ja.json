@@ -2740,7 +2740,9 @@
       "launched": "エージェントが起動",
       "executor_revoked": "実行エージェント取り消し",
       "swarm_delegation_dispatched": "委任済み",
-      "revoked_merge_authorized": "取り消しブランチのマージ許可"
+      "revoked_merge_authorized": "取り消しブランチのマージ許可",
+      "revoked_branch_head": "保持ブランチ検証済み",
+      "revoked_branch_unverified": "保持ブランチ未検証"
     },
     "eligibility": {
       "checking": "Swarm が利用できるか確認しています…",
@@ -2771,7 +2773,9 @@
       "executor_not_same_owner": "ワーカーはメインエージェントと同じ所有者のエージェントでのみ実行できます。",
       "executor_not_in_pool": "そのエージェントはこの実行のエージェントプールにありません。",
       "executor_ineligible": "そのエージェントはここでは実行できません（プロジェクト権限がないか、所有者が無効です）。",
-      "revoked_merge_unconfirmed": "このワーカーの実行エージェントは取り消されました。保持されたブランチは所有者が許可した後にのみマージできます。"
+      "revoked_merge_unconfirmed": "このワーカーの実行エージェントは取り消されました。保持されたブランチは所有者が許可した後にのみマージできます。",
+      "revoked_branch_unverified": "保持されたブランチにはまだ検証済みのコミットがありません（または変更されました）。実行エージェントのデーモンの報告を待ってから再確認してください。",
+      "revoked_merge_unauthorized": "所有者は検証済みコミットでのこの保持ブランチのマージを許可していません。"
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3018,7 +3022,9 @@
       "cancelled": "Swarm はキャンセルされました",
       "withReason": "{text}: {reason}",
       "executor_revoked": "{worker} の実行エージェントが権限を失いました",
-      "revoked_merge_authorized": "所有者が {worker} の保持ブランチのマージを許可しました"
+      "revoked_merge_authorized": "所有者が {worker} の保持ブランチのマージを許可しました",
+      "revoked_branch_head": "デーモンが {worker} の保持ブランチの最終コミットを検証しました",
+      "revoked_branch_unverified": "デーモンは {worker} の保持ブランチを検証できませんでした"
     },
     "cancel": {
       "run": "実行をキャンセル",
@@ -3169,15 +3175,19 @@
     },
     "revoked": {
       "title": "実行エージェントの権限取り消し後に保持されたブランチ",
-      "description": "実行エージェントは {branch} にコミットした後、権限を失いました。ブランチとワークツリーは保持され、所有者が確認した後にのみマージされます。",
-      "merge": "保持されたブランチをマージ",
+      "description": "実行エージェントは {branch} で作業を開始した後、権限を失いました。ブランチとワークツリーは保持され、所有者が許可しない限りマージされません。",
+      "merge": "マージを許可",
       "confirmTitle": "このブランチのマージを許可しますか？",
-      "confirmDescription": "メインエージェントは実行の完了時に {worker} の {branch} をマージできるようになります。このコミットは後で権限を取り消された実行エージェントによるものなので、先に確認してください。",
+      "confirmDescription": "メインエージェントは実行の完了時に {worker} の {branch} のコミット {sha} をマージできるようになります。マージできるのはこのコミットだけです。この作業は後で権限を取り消された実行エージェントによるものなので、先に確認してください。",
       "keep": "マージしない",
-      "confirmed": "マージを許可しました。メインエージェントがブランチをマージできます。",
+      "confirmed": "マージを許可しました。メインエージェントが実行の完了時にこのコミットをマージします。",
       "confirmedBadge": "マージ許可済み",
       "ownerOnly": "このマージを許可できるのはメインエージェントの所有者だけです。",
-      "closed": "この実行ではもうブランチをマージできません。"
+      "closed": "この実行ではもうブランチをマージできません。",
+      "finalizeNote": "マージを許可しても今は何もマージされません。メインエージェントが実行の完了時に許可されたコミットをマージします。",
+      "verifiedSha": "検証済みコミット：{sha}",
+      "pending": "実行エージェントのデーモンがブランチの最終コミットを報告するのを待っています。検証後にマージを許可できます。",
+      "noCommits": "このブランチには実行のベース以降のコミットがないため、マージするものはありません。"
     }
   },
   "ideaTeamSection": {

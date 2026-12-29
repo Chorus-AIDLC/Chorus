@@ -61,6 +61,7 @@ import type {
   SwarmUsageDTO,
   SwarmWorkerDTO,
 } from "@/services/swarm-run.types";
+import type { RetainedBranchState } from "@/services/swarm-retained-branch";
 import {
   cancelSwarmRun, confirmRevokedMerge, fetchIdeaSwarmRuns, fetchRevokedMergeAccess, fetchSwarmRun, mergeEvents, replaySwarmEvents,
   swarmErrorText,
@@ -111,6 +112,7 @@ export const NOTABLE_EVENTS = new Set([
   "request_created", "launched", "confirmed", "retry", "heartbeat_stalled", "no_capable_daemon", "budget_warning",
   "worker_succeeded", "worker_failed", "worker_cancelled", "attempt_lost", "attempt_timed_out", "conflict",
   "worktree_retained", "completed", "finalized", "cancelled", "executor_revoked", "revoked_merge_authorized",
+  "revoked_branch_head", "revoked_branch_unverified",
 ]);
 
 export interface ExitDiagnostic {
@@ -401,6 +403,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
   const cancelInFlight = useRef(false);
   const now = useNow();
   const connections = presence?.connections ?? null;
+  const revokedAccess = useRevokedMergeAccess(run, events);
 
   const select = (next: Selection) => {
     setSelection(next);
@@ -527,6 +530,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
                   events={events}
                   now={now}
                   f={f}
+                  revokedAccess={revokedAccess}
                   onCancelWorker={() => setCancelTarget({ workerUuid: selectedWorker.uuid })}
                 />
               ) : terminal ? (
@@ -1042,8 +1046,9 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
 
 // ===== Worker =====
 
-function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
-  run: SwarmRunDetailDTO; worker: SwarmWorkerDTO; events: SwarmRunEventDTO[]; now: number; f: SwarmFormat; onCancelWorker: () => void;
+function WorkerPane({ run, worker, events, now, f, revokedAccess, onCancelWorker }: {
+  run: SwarmRunDetailDTO; worker: SwarmWorkerDTO; events: SwarmRunEventDTO[]; now: number; f: SwarmFormat;
+  revokedAccess: RevokedMergeAccessState; onCancelWorker: () => void;
 }) {
   const t = useTranslations("swarm");
   const presence = useAgentPresenceOptional();
@@ -1106,7 +1111,7 @@ function WorkerPane({ run, worker, events, now, f, onCancelWorker }: {
         </div>
       </div>
 
-      {worker.revokedBranch && <RevokedBranchCallout run={run} worker={worker} events={events} />}
+      {worker.revokedBranch && <RevokedBranchCallout run={run} worker={worker} access={revokedAccess} />}
 
       <section className="flex min-w-0 flex-col gap-2" data-testid="swarm-worker-output">
         <h4 className="text-sm font-semibold text-foreground">{t("worker.output")}</h4>
@@ -1344,48 +1349,74 @@ function DiagnosticBlock({ diagnostic, compact = false }: { diagnostic: ExitDiag
   );
 }
 
-/**
- * A writable branch committed by an executor whose access was revoked: kept, and merged only
- * after the main agent's owner confirms ("Merge retained branch"). The confirmation is recorded
- * server-side; the main agent then finalizes with `confirmRevokedMerge: true`.
- */
-function RevokedBranchCallout({ run, worker, events }: { run: SwarmRunDetailDTO; worker: SwarmWorkerDTO; events: SwarmRunEventDTO[] }) {
-  const t = useTranslations("swarm");
+/** The run-level "Allow merge" access: fetched once per run (not per worker), refreshed on relevant events. */
+export interface RevokedMergeAccessState {
+  canConfirm: boolean;
+  branches: Map<string, RetainedBranchState>;
+  refresh: () => void;
+}
+
+const REVOKED_BRANCH_EVENTS = new Set(["executor_revoked", "revoked_branch_head", "revoked_branch_unverified", "revoked_merge_authorized"]);
+
+function useRevokedMergeAccess(run: SwarmRunDetailDTO | null, events: SwarmRunEventDTO[]): RevokedMergeAccessState {
   const [canConfirm, setCanConfirm] = useState(false);
-  const [confirmedByServer, setConfirmedByServer] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const inFlight = useRef(false);
-  const confirmedByEvent = events.some((e) => e.type === "revoked_merge_authorized" && e.workerUuid === worker.uuid);
-  const confirmed = confirmedByEvent || confirmedByServer;
-  const merged = worker.worktreeState === "merged" || worker.worktreeState === "removed";
-  const open_ = run.status === "running" || run.status === "aggregating";
+  const [branches, setBranches] = useState<Map<string, RetainedBranchState>>(() => new Map());
+  const [nonce, setNonce] = useState(0);
+  const runUuid = run?.uuid ?? null;
+  const hasRevoked = !!run?.workers.some((w) => w.revokedBranch);
+  // Re-read only when a retained-branch event arrives (head reported, merge allowed, …).
+  const relevant = events.filter((e) => REVOKED_BRANCH_EVENTS.has(e.type)).length;
 
   useEffect(() => {
+    if (!runUuid || !hasRevoked) return;
     let cancelled = false;
-    void fetchRevokedMergeAccess(run.uuid).then((r) => {
+    void fetchRevokedMergeAccess(runUuid).then((r) => {
       if (cancelled || !r.ok) return;
       setCanConfirm(r.data.canConfirm);
-      if (r.data.confirmedWorkerUuids.includes(worker.uuid)) setConfirmedByServer(true);
+      setBranches(new Map((r.data.branches ?? []).map((b) => [b.workerUuid, b])));
     });
     return () => {
       cancelled = true;
     };
-  }, [run.uuid, worker.uuid]);
+  }, [runUuid, hasRevoked, relevant, nonce]);
+
+  const refresh = useCallback(() => setNonce((n) => n + 1), []);
+  return useMemo(() => ({ canConfirm, branches, refresh }), [canConfirm, branches, refresh]);
+}
+
+/**
+ * A writable branch of an executor whose access was revoked after it started: kept pending
+ * verification. Once the executor's daemon reports the branch's final commit, the main agent's
+ * owner may "Allow merge" of exactly that commit. That only records the authorisation; the main
+ * agent merges the commit itself when it finalizes the run (`confirmRevokedMerge: true`).
+ */
+function RevokedBranchCallout({ run, worker, access }: { run: SwarmRunDetailDTO; worker: SwarmWorkerDTO; access: RevokedMergeAccessState }) {
+  const t = useTranslations("swarm");
+  const [allowedSha, setAllowedSha] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const branch = access.branches.get(worker.uuid) ?? null;
+  const sha = branch?.verifiedSha ?? null;
+  const confirmed = !!branch?.authorized || (!!sha && allowedSha === sha);
+  const merged = worker.worktreeState === "merged" || worker.worktreeState === "removed";
+  const open_ = run.status === "running" || run.status === "aggregating";
+  const mergeable = !!sha && branch?.hasCommits !== false;
 
   const confirm = async () => {
-    if (inFlight.current) return;
+    if (inFlight.current || !sha) return;
     inFlight.current = true;
     setBusy(true);
     try {
-      const result = await confirmRevokedMerge(run.uuid, worker.uuid);
+      const result = await confirmRevokedMerge(run.uuid, worker.uuid, sha);
       if (result.ok) {
-        setConfirmedByServer(true);
+        setAllowedSha(result.data.sha);
         setOpen(false);
         toast.success(t("revoked.confirmed"));
       } else {
         toast.error(swarmErrorText(t, result.code));
       }
+      access.refresh();
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -1396,20 +1427,32 @@ function RevokedBranchCallout({ run, worker, events }: { run: SwarmRunDetailDTO;
     <section className={cn(SWARM_CALLOUT.AMBER, "flex min-w-0 flex-col gap-2 px-3 py-2 text-xs", WRAP)} data-testid="swarm-revoked-branch">
       <p className="font-medium">{t("revoked.title")}</p>
       <p>{t("revoked.description", { branch: worker.branch ?? t("none") })}</p>
+      {!merged && (
+        <p data-testid="swarm-revoked-sha">
+          {sha
+            ? branch?.hasCommits === false ? t("revoked.noCommits") : t("revoked.verifiedSha", { sha: sha.slice(0, 12) })
+            : t("revoked.pending")}
+        </p>
+      )}
+      {!merged && <p className="text-muted-foreground" data-testid="swarm-revoked-finalize-note">{t("revoked.finalizeNote")}</p>}
       {merged ? null : confirmed ? (
         <Badge className={cn("w-fit", SWARM_PILL.GREEN)} data-testid="swarm-revoked-confirmed">{t("revoked.confirmedBadge")}</Badge>
-      ) : canConfirm && open_ ? (
+      ) : access.canConfirm && open_ && mergeable ? (
         <Button size="sm" variant="outline" className="w-fit" onClick={() => setOpen(true)} data-testid="swarm-revoked-merge">
           {t("revoked.merge")}
         </Button>
-      ) : (
-        <p className="text-muted-foreground" data-testid="swarm-revoked-owner-only">{t(canConfirm ? "revoked.closed" : "revoked.ownerOnly")}</p>
+      ) : !mergeable ? null : (
+        <p className="text-muted-foreground" data-testid="swarm-revoked-owner-only">{t(access.canConfirm ? "revoked.closed" : "revoked.ownerOnly")}</p>
       )}
       <AlertDialog open={open} onOpenChange={(o) => !o && !busy && setOpen(false)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("revoked.confirmTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t("revoked.confirmDescription", { branch: worker.branch ?? t("none"), worker: t("workerLabel", { index: worker.index }) })}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {t("revoked.confirmDescription", {
+                branch: worker.branch ?? t("none"), worker: t("workerLabel", { index: worker.index }), sha: (sha ?? "").slice(0, 12),
+              })}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>{t("revoked.keep")}</AlertDialogCancel>

@@ -86,7 +86,11 @@ const delegationRules = [
   /`executor_revoked`/,
   /Removal from a Chorus Team is \*\*not\*\* a revocation source/,
   /`confirmRevokedMerge: true`/,
-  /only after a human comment explicitly authorises/,
+  /\*\*Allow merge\*\*/,
+  /`revoked_merge_authorized` run event for the branch's daemon-verified SHA/,
+  /The authorisation event is the required human path/,
+  /`revoked_merge_unauthorized`/,
+  /conservatively marked `revokedBranch: true`, even with no delivery/,
   /`executorUsage`/,
   /`diagnostic: \{ exitCode, signal, reason, summary \}`/,
 ];

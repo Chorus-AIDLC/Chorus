@@ -2740,7 +2740,9 @@
       "launched": "Launched by the agent",
       "executor_revoked": "executor revoked",
       "swarm_delegation_dispatched": "delegated",
-      "revoked_merge_authorized": "revoked merge allowed"
+      "revoked_merge_authorized": "revoked merge allowed",
+      "revoked_branch_head": "retained branch verified",
+      "revoked_branch_unverified": "retained branch not verified"
     },
     "eligibility": {
       "checking": "Checking whether a swarm is available…",
@@ -2771,7 +2773,9 @@
       "executor_not_same_owner": "Workers can only run on agents with the same owner as the main agent.",
       "executor_not_in_pool": "That agent is not in this run's agent pool.",
       "executor_ineligible": "That agent cannot run here (no project access, or its owner is inactive).",
-      "revoked_merge_unconfirmed": "This worker's executor was revoked; its kept branch can only be merged after the owner allows it."
+      "revoked_merge_unconfirmed": "This worker's executor was revoked; its kept branch can only be merged after the owner allows it.",
+      "revoked_branch_unverified": "The kept branch has no verified commit yet (or it changed). Wait for the executor's daemon to report it, then review again.",
+      "revoked_merge_unauthorized": "The owner has not allowed merging this kept branch at its verified commit."
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3018,7 +3022,9 @@
       "cancelled": "The swarm was cancelled",
       "withReason": "{text}: {reason}",
       "executor_revoked": "{worker}'s executor lost access",
-      "revoked_merge_authorized": "The owner allowed merging {worker}'s kept branch"
+      "revoked_merge_authorized": "The owner allowed merging {worker}'s kept branch",
+      "revoked_branch_head": "The daemon verified the final commit of {worker}'s kept branch",
+      "revoked_branch_unverified": "The daemon could not verify {worker}'s kept branch"
     },
     "cancel": {
       "run": "Cancel run",
@@ -3169,15 +3175,19 @@
     },
     "revoked": {
       "title": "Branch kept after the executor's access was revoked",
-      "description": "The executor committed to {branch} and then lost access. The branch and worktree are kept and are only merged after the owner confirms.",
-      "merge": "Merge retained branch",
+      "description": "The executor started on {branch} and then lost access. The branch and worktree are kept and are never merged unless the owner allows it.",
+      "merge": "Allow merge",
       "confirmTitle": "Allow merging this branch?",
-      "confirmDescription": "The main agent will be allowed to merge {branch} from {worker} when it finalizes the run. The commit was made by an executor whose access was later revoked, so review it first.",
+      "confirmDescription": "The main agent will be allowed to merge commit {sha} of {branch} from {worker} when it finalizes the run. It may merge only that exact commit. The work was done by an executor whose access was later revoked, so review it first.",
       "keep": "Keep it unmerged",
-      "confirmed": "Merge allowed. The main agent can now merge the branch.",
+      "confirmed": "Merge allowed. The main agent merges this commit when it finalizes the run.",
       "confirmedBadge": "Merge allowed",
       "ownerOnly": "Only the main agent's owner can allow this merge.",
-      "closed": "This run can no longer merge branches."
+      "closed": "This run can no longer merge branches.",
+      "finalizeNote": "Allowing the merge does not merge anything now: the main agent merges the allowed commit itself when it finalizes the run.",
+      "verifiedSha": "Verified commit: {sha}",
+      "pending": "Waiting for the executor's daemon to report the branch's final commit. The merge can be allowed once it is verified.",
+      "noCommits": "The branch has no commit beyond the run's base, so there is nothing to merge."
     }
   },
   "ideaTeamSection": {
