@@ -59,7 +59,7 @@ import {
   type SwarmAttemptRef,
   type Tx,
 } from "@/services/swarm-run.service";
-import { buildSwarmDiagnostic, type DaemonExitWakeError, type SwarmExitDiagnostic } from "@/lib/swarm-diagnostic";
+import { buildSwarmDiagnostic, normalizeExitReason, type DaemonExitWakeError, type SwarmExitDiagnostic } from "@/lib/swarm-diagnostic";
 import { composeSwarmWorkerPrompt } from "../../cli/swarm-prompt.mjs";
 
 const dispatchLogger = logger.child({ module: "swarm-dispatch.service" });
@@ -453,8 +453,15 @@ export async function dispatchPending(companyUuid: string, runUuid: string, opti
     // A writable worker whose daemon (re)connected in chorus mode would refuse every
     // attempt, and a delegated executor never waits: end the worker with a clear reason
     // instead of dispatching it to fail (or letting it wait out the dispatch window).
+    // The place was read outside the run lock: failWorker re-checks under the lock that the
+    // worker is still undispatched on the same attempt (a concurrent pass may have just
+    // dispatched it on a reconnected daemon — that live attempt must not be killed).
+    const ended = await failWorker(companyUuid, worker.uuid, place.reason, SYSTEM_ACTOR, {
+      undispatchedAttempt: worker.currentAttempt,
+      ...(place.detail ? { payload: place.detail } : {}),
+    });
+    if (!ended.changed) continue;
     if (place.reason === "writable_requires_yolo") yoloBlocked = true;
-    await failWorker(companyUuid, worker.uuid, place.reason, SYSTEM_ACTOR, place.detail ? { payload: place.detail } : {});
     failed++;
   }
   if (mainWaits) await recordNoCapableDaemon(run);
@@ -951,7 +958,8 @@ export async function reportAttemptExit(
   attemptUuid: string,
   input: ExitInput,
 ): Promise<AttemptReportResult & { outcome: ExitOutcome; verify: PendingShaVerification | null }> {
-  const exitReason = input.exitReason.trim().slice(0, 100) || "exited";
+  // Daemon input: only a known code (or `other`) is ever stored or published in an event.
+  const exitReason = normalizeExitReason(input.exitReason);
   const owned = await loadOwnedAttempt(auth, attemptUuid, input.connectionUuid);
   const actor = connectionActor(owned.connection.uuid, owned.connection.host || "daemon");
   const confirmed = input.pidGone !== false;

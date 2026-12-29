@@ -3060,6 +3060,7 @@
         "deadline_exceeded": "마감 시간이 지났습니다",
         "heartbeat_stalled": "하트비트가 끊겼습니다",
         "not_received": "daemon이 받지 못했습니다",
+        "other": "기타",
         "connection_unreachable": "daemon 연결이 끊겼습니다",
         "daemon_restart": "daemon이 재시작되었습니다",
         "superseded": "새 attempt로 대체되었습니다",

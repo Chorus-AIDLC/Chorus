@@ -10,14 +10,21 @@
 //   2. credentials: Chorus `chw_` / `cho_` tokens, `Authorization` / `Bearer` / `Basic`
 //      values, common provider tokens (GitHub, OpenAI / Anthropic `sk-`, Slack `xox*`,
 //      AWS `AKIA` / `ASIA`, Google `AIza`, GitLab `glpat-`, JWTs) and URL userinfo;
-//   3. secret-ish keys (`password`, `secret`, `token`, `api_key`, …, any case) with `=` /
-//      `:` keep their key and lose their value; so do env-style `KEY=value` pairs;
-//   4. absolute paths (POSIX, `~/`, Windows drive or UNC, and `file://` URLs) after any
+//   3. multi-line secrets: PEM blocks (`-----BEGIN …-----` to its END, or to the end of the
+//      text when truncated) and base64 / base64url runs (≥ 32 chars mixing upper, lower and
+//      digits — not a git SHA or a hex hash), a run continued over several lines (a PEM
+//      body whose header was cut off by the stderr tail) collapsing into ONE `[redacted]`;
+//   4. secret-ish keys (`password`, `secret`, `token`, `api_key`, …, any case) with `=` /
+//      `:` keep their key and lose their value; so do env-style `KEY=value` pairs — any key
+//      with an upper-case letter or `_` (`DB_PASS`, `Db_Pass`, `myToken`), or any key after
+//      `export` / `set` / `env`. A quoted value loses everything up to its closing quote,
+//      over newlines (an unterminated quote: the rest of the text);
+//   5. absolute paths (POSIX, `~/`, Windows drive or UNC, and `file://` URLs) after any
 //      non-path-name character become `[path]` unless the token — split at `:` / `=`, so
 //      each entry of a PATH-style list is checked on its own, and with `.` / `..` resolved
 //      — lies inside an allowed root (the attempt's worktree / working directory).
 //      Conservative: whatever is not provably inside is redacted;
-//   5. at most `limit` characters (`tail: true` keeps the END — a stderr tail).
+//   6. at most `limit` characters (`tail: true` keeps the END — a stderr tail).
 //
 // Plain dependency-free ESM (published with the CLI; also imported by the Next.js server).
 
@@ -26,6 +33,57 @@ import { posix } from "node:path";
 export const SWARM_DIAGNOSTIC_LIMIT = 500;
 export const REDACTED = "[redacted]";
 export const REDACTED_PATH = "[path]";
+/** The value published for an exit reason / signal that is not in the known set. */
+export const OTHER = "other";
+
+/**
+ * Every exit reason a daemon reports (cli/waker.mjs `classifySwarmExit` / kill reasons /
+ * prepare and worktree errors / reconcile). A run event only ever carries one of these, or
+ * `other` — the raw string never reaches a project-visible event.
+ */
+export const SWARM_EXIT_REASONS = Object.freeze([
+  "exited", "crashed", "crash", "interrupted", "daemon_shutdown", "daemon_restart", "spawn_failed",
+  "budget_exceeded", "deadline_exceeded", "superseded", "token_revoked", "invalid_cwd",
+  "prepare_failed", "token_unavailable", "unsupported_backend", "worktree_unavailable",
+  "writable_requires_yolo", "attempt_already_running", "base_sha_unavailable", "not_a_git_repo",
+  "start_head_diverged", "worktree_busy", "worktree_conflict", "worktree_dirty",
+]);
+const EXIT_REASON_SET = new Set(SWARM_EXIT_REASONS);
+
+/** The process signals a diagnostic may name; any other value becomes `other`. */
+export const SWARM_SIGNALS = Object.freeze([
+  "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGIOT", "SIGBUS", "SIGFPE",
+  "SIGKILL", "SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM", "SIGSTKFLT",
+  "SIGCHLD", "SIGCONT", "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGXCPU",
+  "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGIO", "SIGPOLL", "SIGPWR", "SIGSYS",
+  "SIGBREAK", "SIGEMT", "SIGINFO", "SIGLOST",
+]);
+const SIGNAL_SET = new Set(SWARM_SIGNALS);
+
+/**
+ * A daemon-reported exit reason as a known code: blank → `exited` (the phase-1 default),
+ * a known code as is, anything else → `other`.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function normalizeSwarmExitReason(raw) {
+  const reason = typeof raw === "string" ? raw.trim() : "";
+  if (!reason) return "exited";
+  return EXIT_REASON_SET.has(reason) ? reason : OTHER;
+}
+
+/**
+ * A process signal from the fixed enum: none (null / blank / not a string) → null, a known
+ * signal (any case) as its upper-case name, anything else → `other`.
+ * @param {unknown} raw
+ * @returns {string|null}
+ */
+export function normalizeSwarmSignal(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const signal = raw.trim().toUpperCase();
+  return SIGNAL_SET.has(signal) ? signal : OTHER;
+}
+
 /** Bound the raw input before running the regexes (the spawner keeps ≤ 8000 chars). */
 const MAX_RAW_INPUT = 16_000;
 
@@ -45,14 +103,25 @@ const PROVIDER_TOKEN_RE = new RegExp([
 // `Authorization: Basic …`, `Bearer …`, `Proxy-Authorization: Token …`.
 const AUTH_HEADER_RE = /\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?)(?:(bearer|basic|token|digest)\s+)?[^\s"',;]+/gi;
 const AUTH_SCHEME_RE = /\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]+/gi;
+// A PEM block (private key, certificate, …): everything to its END line; a block cut off
+// by the length bound runs to the end of the text.
+const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]{1,64}-----[\s\S]*?(?:-----END [A-Z0-9 ]{1,64}-----|$)/g;
+// A base64 / base64url run, `=` padding included; isSecretRun decides.
+const BASE64_RUN_RE = /(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/=_-])/g;
+// Sentinel for a redacted base64 run while its continuation lines are folded into it (the
+// control characters were stripped before, so it never collides with input).
+const B64_MARK = "\u0000b64\u0000";
+// A quoted value runs to its closing quote across newlines (multi-line secrets); an
+// unterminated one to the end of the text.
+const VALUE = String.raw`("[^"]*"?|'[^']*'?|[^\s,;"'\x60&]+)`;
 // A key that names a secret, any case, with its separator; the value goes.
 const SECRET_KEY_RE = new RegExp(
   String.raw`(["']?\b[A-Za-z0-9_.-]*(?:passw(?:or)?d|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|credential|session[_-]?id|cookie|auth)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)` +
-  String.raw`("[^"\n]*"?|'[^'\n]*'?|[^\s,;"'\x60&]+)`,
+  VALUE,
   "gi",
 );
-// Env-style `KEY=value` / `export K="v"` (upper-case keys, single letters included).
-const ENV_PAIR_RE = /\b([A-Z_][A-Z0-9_]*)=("[^"\n]*"?|'[^'\n]*'?|[^\s"'`]+)/g;
+// Env-style `KEY=value` / `export k="v"`: see rule 4 for which keys count.
+const ENV_PAIR_RE = /(\b(?:export|set|env)[ \t]+)?\b([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"?|'[^']*'?|[^\s"'`]+)/g;
 // A URL: `file://` URLs are paths; any other keeps its host / path but loses its userinfo.
 const URL_RE = /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s"'`<>()]*)/g;
 const NETWORK_SCHEME_BEFORE_RE = /(?:^|[^A-Za-z0-9+.-])(?:https?|wss?|git|ssh|git\+ssh|ftps?|sftp):$/i;
@@ -106,6 +175,31 @@ function fileUrlInside(rest, roots) {
   return tokens.length > 0 && tokens.every((token) => insideRoots(token, roots)) && path.startsWith(tokens[0]);
 }
 
+/** A base64 run that looks random: mixes upper, lower and digits (≥ 2 each), long segments. */
+function isSecretRun(run) {
+  const count = (re) => (run.match(re) ?? []).length;
+  if (count(/[A-Z]/g) < 2 || count(/[a-z]/g) < 2 || count(/[0-9]/g) < 2) return false;
+  // `a/b/c` path-ish runs of short segments are not secrets; a random run is mostly one piece.
+  return Math.max(...run.split("/").map((part) => part.length)) >= 16;
+}
+
+/**
+ * Redact base64 runs, then fold every line that continues a redacted run (a pure base64
+ * line, however short — the last line of a PEM body — or another redacted run) into it.
+ */
+function redactBase64(text) {
+  const marked = text.replace(BASE64_RUN_RE, (run) => (isSecretRun(run) ? B64_MARK : run));
+  if (!marked.includes(B64_MARK)) return text;
+  const out = [];
+  for (const line of marked.split("\n")) {
+    const trimmed = line.trim();
+    const previous = out.length ? out[out.length - 1].trimEnd() : "";
+    if (previous.endsWith(B64_MARK) && (trimmed === B64_MARK || /^[A-Za-z0-9+/_-]+={0,2}$/.test(trimmed))) continue;
+    out.push(line);
+  }
+  return out.join("\n").split(B64_MARK).join(REDACTED);
+}
+
 /**
  * Redact one diagnostic text (see the rules above). Returns null for empty / non-string
  * input.
@@ -117,17 +211,20 @@ export function redactSwarmDiagnostic(text, { allowedRoots = [], limit = SWARM_D
   if (typeof text !== "string") return null;
   const roots = normalizeRoots(allowedRoots);
   const keepPath = (path) => (insideRoots(path, roots) ? path : REDACTED_PATH);
-  const cleaned = text
+  const tokensGone = text
     .slice(-MAX_RAW_INPUT)
     .replace(CONTROL_RE, "")
+    .replace(PEM_BLOCK_RE, REDACTED)
     .replace(CHORUS_TOKEN_RE, REDACTED)
-    .replace(PROVIDER_TOKEN_RE, REDACTED)
+    .replace(PROVIDER_TOKEN_RE, REDACTED);
+  const cleaned = redactBase64(tokensGone)
     .replace(AUTH_HEADER_RE, (_m, head, scheme) => `${head}${scheme ? `${scheme} ` : ""}${REDACTED}`)
     .replace(AUTH_SCHEME_RE, (_m, scheme) => `${scheme} ${REDACTED}`)
     .replace(SECRET_KEY_RE, (match, head, value) => (
       // Already redacted, or the scheme word of an (already redacted) Authorization value.
       value.startsWith(REDACTED) || /^(?:bearer|basic|token|digest)$/i.test(value) ? match : `${head}${REDACTED}`))
-    .replace(ENV_PAIR_RE, (_m, key) => `${key}=${REDACTED}`)
+    .replace(ENV_PAIR_RE, (match, prefix, key, value) => (
+      value.startsWith(REDACTED) || (!prefix && !/[A-Z_]/.test(key)) ? match : `${prefix ?? ""}${key}=${REDACTED}`))
     .replace(URL_RE, (match, scheme, rest) => {
       if (scheme.toLowerCase() === "file") return fileUrlInside(rest, roots) ? match : REDACTED_PATH;
       // Keep the host and path; userinfo (user:pass@) is a credential.
@@ -162,14 +259,13 @@ function decodeURIComponentSafe(value) {
 export function swarmExitWakeError({ wakeError = null, exitCode = null, signal = null, cwd = null } = {}) {
   const allowedRoots = cwd ? [cwd] : [];
   const code = Number.isSafeInteger(wakeError?.exitCode) ? wakeError.exitCode : Number.isSafeInteger(exitCode) ? exitCode : null;
-  const sig = typeof wakeError?.signal === "string" && wakeError.signal ? wakeError.signal
-    : typeof signal === "string" && signal ? signal : null;
+  const sig = normalizeSwarmSignal(wakeError?.signal) ?? normalizeSwarmSignal(signal);
   const message = redactSwarmDiagnostic(wakeError?.message, { allowedRoots });
   const details = redactSwarmDiagnostic(wakeError?.details, { allowedRoots, tail: true });
   if (code === null && sig === null && !message && !details) return null;
   return {
     exitCode: code,
-    signal: sig && /^[A-Za-z0-9_+-]{1,50}$/.test(sig) ? sig : null,
+    signal: sig,
     ...(message ? { message } : {}),
     ...(details ? { details } : {}),
   };

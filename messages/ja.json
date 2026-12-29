@@ -3060,6 +3060,7 @@
         "deadline_exceeded": "期限を過ぎました",
         "heartbeat_stalled": "ハートビートが途絶えました",
         "not_received": "daemon が受信しませんでした",
+        "other": "その他",
         "connection_unreachable": "daemon との接続が切れました",
         "daemon_restart": "daemon が再起動しました",
         "superseded": "新しい attempt に置き換えられました",

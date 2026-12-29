@@ -1752,6 +1752,15 @@ export async function failWorker(
      * worker dispatched — or whose retry clock was reset — in between must be left untouched.
      */
     dispatchWaitExpiredAt?: Date;
+    /**
+     * Dispatch-time failure guard (no_capable_daemon / executor_repo_mismatch /
+     * writable_requires_yolo): the dispatcher decides the failure from a worker row and a
+     * connection lookup read OUTSIDE the run lock. Fail only if, re-read UNDER the lock, the
+     * worker is still waiting (`pending` / `retrying`) on the SAME `currentAttempt` — a
+     * concurrent pass that dispatched it (or a newer attempt that already ended) in between
+     * must be left untouched, never killed.
+     */
+    undispatchedAttempt?: number;
     /** Extra metadata for the `worker_failed` event (e.g. the delegated executor). */
     payload?: Record<string, unknown>;
   } = {},
@@ -1767,6 +1776,10 @@ export async function failWorker(
       const startedAt = current.dispatchWaitStartedAt;
       const expired = !!startedAt && startedAt.getTime() + run.dispatchWaitSec * 1000 < options.dispatchWaitExpiredAt.getTime();
       if (!waiting || !expired) return { run, changed: false, completed: false, attempts: [] };
+    }
+    if (options.undispatchedAttempt !== undefined) {
+      const waiting = current.status === "pending" || current.status === "retrying";
+      if (!waiting || current.currentAttempt !== options.undispatchedAttempt) return { run, changed: false, completed: false, attempts: [] };
     }
     await transitionWorker(tx, run, current, "failed", { actor, reason, ...(options.payload ? { payload: options.payload } : {}) });
     const attempts = await endActiveAttempts(tx, run, "failed", workerUuid, reason);
