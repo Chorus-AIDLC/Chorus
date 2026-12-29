@@ -206,8 +206,9 @@ export const DELETE = withErrorHandler<{ uuid: string }>(
     const { uuid } = await context.params;
 
     // Releases unfinished assignments, then deletes the Agent (API Keys and
-    // AgentInstances cascade) in one company-scoped transaction.
-    const deleted = await deleteAgent(auth.companyUuid, uuid, auth.actorUuid);
+    // AgentInstances cascade) in one company-scoped transaction. Only the agent's owner (or
+    // a workspace admin, logged) may: anyone else gets 403 and nothing changes.
+    const deleted = await deleteAgent(auth.companyUuid, uuid, auth.actorUuid, { userUuid: auth.actorUuid });
 
     if (!deleted) {
       return errors.notFound("Agent");

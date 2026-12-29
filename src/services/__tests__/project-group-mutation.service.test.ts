@@ -3,6 +3,14 @@ import { fixture, auth, group, groupMember, project, localMember } from "./proje
 
 vi.mock("@/lib/prisma", async () => ({ prisma: (await import("./project-group.fixture")).fixture.prisma }));
 vi.mock("@/lib/event-bus", async () => ({ eventBus: (await import("./project-group.fixture")).events }));
+// Swarm executor revocation (re-checked on every move / delete): recorded, never touches the fixture.
+const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn() }));
+vi.mock("@/services/swarm-revocation.service", () => ({
+  revokeForExecutor: async (...args: unknown[]) => {
+    swarmRevocation.revokeForExecutor(...args);
+    return { workerUuids: [], afterCommit: async () => {} };
+  },
+}));
 
 import { materializeGroupGrants, type GroupDbClient } from "@/services/project-group-mutation.service";
 import { deleteProjectGroup, moveProjectToGroup } from "@/services/project-group.service";
@@ -82,6 +90,10 @@ describe("detach snapshots automatic group Admin", () => {
       expect.objectContaining({ projectUuid: "p", userUuid: "admin", role: "admin" }),
       expect.objectContaining({ projectUuid: "q", userUuid: "admin", role: "admin" }),
     ]);
+    // The kept children's live-run owners are re-checked in the deleting transaction.
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      companyUuid: "c", projectUuid: expect.arrayContaining(["p", "q"]), source: "project_access",
+    });
   });
 
   it("requires a retained Admin when neither explicit nor automatic Admin is available", async () => {

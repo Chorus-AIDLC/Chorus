@@ -248,6 +248,20 @@ export type WorkerTokenValidation =
 const TERMINAL_WORKER = new Set(["succeeded", "failed", "cancelled"]);
 
 /**
+ * Revoke the attempt credential of a token rejected `project_access_lost`. Best effort: a
+ * failure is logged and the request is still rejected (the check repeats on every request).
+ */
+async function revokeLostAccessCredential(credential: SwarmWorkerCredentialRow, now: Date): Promise<void> {
+  try {
+    await prisma.$transaction((tx) => revokeForAttempt(tx, {
+      companyUuid: credential.companyUuid, workerUuid: credential.workerUuid, attempt: credential.attempt,
+    }, now));
+  } catch (error) {
+    credentialLogger.error({ err: error, credentialUuid: credential.uuid }, "Failed to revoke a project_access_lost worker credential");
+  }
+}
+
+/**
  * Resolve a `chw_` bearer token. `null` for an unknown hash (write nothing); `stale` for a
  * known credential that no longer authenticates (revoked, expired, superseded attempt,
  * terminal worker, ended run, removed or ineligible agent, lost project access of either
@@ -299,6 +313,9 @@ export async function validateWorkerToken(raw: string, now: Date = new Date()): 
   const subjects = [...new Set([run.mainAgentUuid, agent.uuid])];
   for (const agentUuid of subjects) {
     if (!(await canActorAccessProject(companyUuid, { type: "agent", uuid: agentUuid }, run.projectUuid, "viewer"))) {
+      // Permanent: the attempt's credential is revoked (and its token scrubbed) at the first
+      // rejection, so re-granting access later never revives it.
+      await revokeLostAccessCredential(credential, now);
       return stale("project_access_lost");
     }
   }

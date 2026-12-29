@@ -9,6 +9,52 @@ import type { Permission } from "@/lib/authz/types";
 import { releaseAgentAssignments } from "@/services/agent-assignment-release.service";
 import { publishAccountAccessChanged } from "@/lib/account-access-events";
 import { revokeForExecutor } from "@/services/swarm-revocation.service";
+import { ApiError } from "@/lib/api-handler";
+import logger from "@/lib/logger";
+
+const agentLogger = logger.child({ module: "agent.service" });
+
+type AgentTx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/**
+ * The user who asks to delete an agent or revoke one of its API keys (REST / server action).
+ * Authorized inside the mutating transaction, before anything (incl. swarm revocation) runs:
+ * the agent's owner, or — the explicit admin path — an active local workspace admin of the
+ * same company, which is logged. Anyone else gets 403 and nothing changes.
+ */
+export interface AgentManager {
+  userUuid: string;
+}
+
+export class AgentManagementForbiddenError extends ApiError {
+  constructor() {
+    super("FORBIDDEN", "Only the agent's owner or a workspace admin can manage this agent", 403);
+    this.name = "AgentManagementForbiddenError";
+  }
+}
+
+async function authorizeAgentManagement(
+  tx: AgentTx,
+  companyUuid: string,
+  agent: { uuid: string; ownerUuid: string | null },
+  manager: AgentManager,
+  action: "delete_agent" | "revoke_api_key",
+): Promise<"owner" | "workspace_admin"> {
+  if (agent.ownerUuid && agent.ownerUuid === manager.userUuid) return "owner";
+  const admin = await tx.user.findFirst({
+    where: {
+      uuid: manager.userUuid, companyUuid, authType: "local", workspaceAdmin: true,
+      status: "active", deletedAt: null, passwordHash: { not: null },
+    },
+    select: { uuid: true },
+  });
+  if (!admin) throw new AgentManagementForbiddenError();
+  agentLogger.warn(
+    { companyUuid, actorUuid: manager.userUuid, agentUuid: agent.uuid, ownerUuid: agent.ownerUuid, action, authorizedAs: "workspace_admin" },
+    "Agent managed by a workspace admin who is not its owner",
+  );
+  return "workspace_admin";
+}
 
 export interface AgentListParams {
   companyUuid: string;
@@ -174,14 +220,17 @@ export async function syncApiKeyNames(agentUuid: string, name: string) {
 // Delete Agent (company-scoped). In one transaction, releases the agent's
 // unfinished assignments (tasks/ideas assigned to the agent or any of its
 // AgentInstances) and then deletes the agent, cascading its API keys and
-// instances. Returns null when the agent is not in this company.
-export async function deleteAgent(companyUuid: string, agentUuid: string, actorUuid: string) {
+// instances. Returns null when the agent is not in this company. With `manager`, the
+// requesting user must own the agent (or be a workspace admin, logged) — checked in the
+// transaction before anything changes; otherwise AgentManagementForbiddenError (403).
+export async function deleteAgent(companyUuid: string, agentUuid: string, actorUuid: string, manager?: AgentManager) {
   const result = await prisma.$transaction(async (tx) => {
     const agent = await tx.agent.findFirst({
       where: { uuid: agentUuid, companyUuid },
-      select: { uuid: true },
+      select: { uuid: true, ownerUuid: true },
     });
     if (!agent) return null;
+    if (manager) await authorizeAgentManagement(tx, companyUuid, agent, manager, "delete_agent");
 
     const release = await releaseAgentAssignments(companyUuid, agent.uuid, actorUuid, tx);
     // Stop the agent's running swarm workers (it may be the executor of another agent's run).
@@ -266,8 +315,22 @@ export async function getApiKey(companyUuid: string, uuid: string, ownerUuid?: s
 
 // Revoke API Key (by UUID). Revoking any key of an agent also stops the swarm workers
 // that agent executes (add-swarm-cross-agent-delegation §6), in the same transaction.
-export async function revokeApiKey(uuid: string) {
-  const { key, revocation } = await prisma.$transaction(async (tx) => {
+// With `manager`, the key must be in `manager.companyUuid` (else null) and the requesting
+// user must own its agent (or be a workspace admin, logged) — else 403, nothing changes.
+export async function revokeApiKey(uuid: string): Promise<Awaited<ReturnType<typeof prisma.apiKey.update>>>;
+export async function revokeApiKey(
+  uuid: string, manager: AgentManager & { companyUuid: string },
+): Promise<Awaited<ReturnType<typeof prisma.apiKey.update>> | null>;
+export async function revokeApiKey(uuid: string, manager?: AgentManager & { companyUuid: string }) {
+  const outcome = await prisma.$transaction(async (tx) => {
+    if (manager) {
+      const target = await tx.apiKey.findFirst({
+        where: { uuid, companyUuid: manager.companyUuid },
+        select: { agent: { select: { uuid: true, ownerUuid: true } } },
+      });
+      if (!target) return null;
+      await authorizeAgentManagement(tx, manager.companyUuid, target.agent, manager, "revoke_api_key");
+    }
     const key = await tx.apiKey.update({
       where: { uuid },
       data: { revokedAt: new Date() },
@@ -277,6 +340,8 @@ export async function revokeApiKey(uuid: string) {
     });
     return { key, revocation };
   });
+  if (!outcome) return null;
+  const { key, revocation } = outcome;
   publishAccountAccessChanged({ companyUuid: key.companyUuid, keyUuid: key.uuid });
   await revocation.afterCommit();
   return key;

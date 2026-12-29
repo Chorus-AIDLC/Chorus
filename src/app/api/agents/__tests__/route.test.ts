@@ -390,8 +390,18 @@ describe("DELETE /api/agents/[uuid]", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true, data: { deleted: true } });
-    expect(mockDeleteAgent).toHaveBeenCalledWith(companyUuid, agentUuid, userUuid);
+    expect(mockDeleteAgent).toHaveBeenCalledWith(companyUuid, agentUuid, userUuid, { userUuid });
     expect(mockPrisma.agent.delete).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 when a same-company non-owner tries to delete (authorized in the service transaction)", async () => {
+    const { AgentManagementForbiddenError } = await import("@/services/agent.service");
+    mockDeleteAgent.mockRejectedValue(new AgentManagementForbiddenError());
+
+    const res = await DELETE(jsonRequest(`/api/agents/${agentUuid}`, { method: "DELETE" }), ctx(agentUuid));
+
+    expect(res.status).toBe(403);
+    expect(mockDeleteAgent).toHaveBeenCalledWith(companyUuid, agentUuid, userUuid, { userUuid });
   });
 
   it("returns 404 when the agent is not in the caller's company", async () => {
