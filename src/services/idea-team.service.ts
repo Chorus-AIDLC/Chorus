@@ -22,7 +22,7 @@ import type { AuthContext } from "@/types/auth";
 import type { ProjectAgentTeamDto, ProjectTeamMember } from "@/types/project-agent-team";
 import type { IdeaTeamContextDto, IdeaTeamPauseReason, IdeaTeamRecommendationDto, IdeaTeamRoutingRole } from "@/types/idea-team";
 import { computeProjectAccess, levelAtLeast } from "./project-access.service";
-import { getProjectAgentTeam, type ProjectTeamClient } from "./project-agent-team.service";
+import { getProjectAgentTeam, ProjectTeamError, type ProjectTeamClient } from "./project-agent-team.service";
 import { createActivity } from "./activity.service";
 import { createComment } from "./comment.service";
 import { enrichAgentLiveness, type Mentionable } from "./mention.service";
@@ -71,7 +71,13 @@ export async function projectHasTeams(companyUuid: string, projectUuid: string, 
   return (await client.projectAgentTeam.count({ where: { companyUuid, projectUuid } })) > 0;
 }
 
-async function resolveState(companyUuid: string, ideaUuid: string, client: ProjectTeamClient, depth = 0): Promise<IdeaTeamState | null> {
+/**
+ * Derive an Idea's Team state. With `expectedOwnerUuid`, an Idea governed by any other owner
+ * resolves to unmanaged BEFORE any binding / Team read — at every lineage hop. The parent hop
+ * always passes the child's owner: a parent only authorises a child of the same owner, so a
+ * parent governed by someone else is never read beyond its assignee's owner.
+ */
+async function resolveState(companyUuid: string, ideaUuid: string, client: ProjectTeamClient, depth = 0, expectedOwnerUuid?: string): Promise<IdeaTeamState | null> {
   const idea = await client.idea.findFirst({ where: { uuid: ideaUuid, companyUuid } });
   if (!idea) return null;
   const unmanaged: IdeaTeamState = {
@@ -83,11 +89,12 @@ async function resolveState(companyUuid: string, ideaUuid: string, client: Proje
   const agent = await client.agent.findFirst({ where: { uuid: orchestratorUuid, companyUuid }, select: { ownerUuid: true } });
   const ownerUuid = agent?.ownerUuid;
   if (!ownerUuid) return unmanaged;
+  if (expectedOwnerUuid !== undefined && ownerUuid !== expectedOwnerUuid) return unmanaged;
 
   let authorized = idea.assignedByType === "user" && idea.assignedByUuid === ownerUuid;
   if (!authorized && idea.assignedByType === "agent" && idea.parentUuid && depth < MAX_LINEAGE_DEPTH) {
     const assigner = await client.agent.findFirst({ where: { uuid: idea.assignedByUuid, companyUuid }, select: { ownerUuid: true } });
-    const parent = assigner?.ownerUuid === ownerUuid ? await resolveState(companyUuid, idea.parentUuid, client, depth + 1) : null;
+    const parent = assigner?.ownerUuid === ownerUuid ? await resolveState(companyUuid, idea.parentUuid, client, depth + 1, ownerUuid) : null;
     authorized = Boolean(parent?.managed && parent.ownerUuid === ownerUuid);
   }
   if (!authorized) return unmanaged;
@@ -151,19 +158,18 @@ export async function isIdeaTeamProductDelegate(companyUuid: string, ideaUuid: s
 /**
  * Server-internal (no access check): is `ownerUuid`'s Team automation paused on this Idea?
  * Only an Idea managed under that owner's Team can be paused for them — another owner's
- * managed Idea (or an unmanaged one) is not. Read errors propagate to the caller.
+ * managed Idea (or an unmanaged one) is not. Another owner's Team is never read on any path:
+ * the governing owner is checked at every lineage hop before binding / Team reads. A Team the
+ * owner can no longer see means "not paused"; other read errors propagate to the caller.
  */
 export async function isIdeaTeamPausedForOwner(companyUuid: string, ideaUuid: string, ownerUuid: string, client: ProjectTeamClient = prisma): Promise<boolean> {
-  // Cheap governance check first: an Idea can only be managed by its logical agent
-  // assignee's owner. Another owner's Idea is "not paused" before ANY Team read, so a foreign
-  // owner's state (e.g. they lost access to a private project) can never fail this call.
-  const idea = await client.idea.findFirst({ where: { uuid: ideaUuid, companyUuid }, select: { assigneeType: true, assigneeUuid: true } });
-  if (!idea) return false;
-  const orchestratorUuid = await logicalAgentUuid(companyUuid, idea.assigneeType, idea.assigneeUuid, client);
-  if (!orchestratorUuid) return false;
-  const orchestrator = await client.agent.findFirst({ where: { uuid: orchestratorUuid, companyUuid }, select: { ownerUuid: true } });
-  if (orchestrator?.ownerUuid !== ownerUuid) return false;
-  const state = await resolveState(companyUuid, ideaUuid, client);
+  let state: IdeaTeamState | null;
+  try {
+    state = await resolveState(companyUuid, ideaUuid, client, 0, ownerUuid);
+  } catch (error) {
+    if (error instanceof ProjectTeamError && (error.code === "NOT_FOUND" || error.code === "FORBIDDEN")) return false;
+    throw error;
+  }
   return Boolean(state?.managed && !state.active && state.ownerUuid === ownerUuid);
 }
 

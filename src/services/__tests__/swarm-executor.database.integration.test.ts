@@ -408,6 +408,58 @@ describe("swarm executor recommendation on a real database", () => {
     await expect(executors.listSwarmExecutors(main, { targetType: "task", targetUuid: taskUuid })).resolves.toMatchObject({ teamState: "active" });
   });
 
+  for (const depth of ["parent", "grandparent"] as const) {
+    it(`a ${depth} Idea managed by another owner who lost access never fails the call nor is read`, async () => {
+      await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "private" } });
+      await bindTeam({ product: [leoUuid] });
+      await connect(leoUuid);
+      const bobby = (await db.agent.create({ data: { companyUuid, name: "Bobby", ownerUuid: strangerUuid, roles: ["developer"] } })).uuid;
+      await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: strangerUuid, role: "admin" } });
+      await db.projectAgentTeam.create({ data: { companyUuid, projectUuid, ownerUuid: strangerUuid, templateName: "B", snapshot: {}, overrides: {} } });
+      const later = new Date(Date.now() + 1000);
+      // Bob's managed Idea at the top of the lineage.
+      const bobIdea = (await db.idea.create({ data: {
+        companyUuid, projectUuid, title: "Bob root", createdByUuid: strangerUuid, assigneeType: "agent", assigneeUuid: bobby,
+        assignedAt: later, assignedByType: "user", assignedByUuid: strangerUuid,
+      } })).uuid;
+      // Ada's agent-assigned Ideas below it (the agent assigner shares Ada as owner → the lineage is followed).
+      let parentUuid = bobIdea;
+      if (depth === "grandparent") {
+        parentUuid = (await db.idea.create({ data: {
+          companyUuid, projectUuid, title: "Middle", createdByUuid: userUuid, assigneeType: "agent", assigneeUuid: mainUuid,
+          assignedAt: later, assignedByType: "agent", assignedByUuid: mainUuid, parentUuid: bobIdea,
+        } })).uuid;
+      }
+      await db.idea.update({ where: { uuid: ideaUuid }, data: {
+        parentUuid, assignedAt: later, assignedByType: "agent", assignedByUuid: mainUuid,
+      } });
+      await db.projectMember.deleteMany({ where: { companyUuid, projectUuid, userUuid: strangerUuid } });
+      const teamReads = vi.spyOn(db.projectAgentTeam, "findFirst");
+      try {
+        expect(await ideaTeam.isIdeaTeamPausedForOwner(companyUuid, ideaUuid, userUuid)).toBe(false);
+        // No binding / Team read ever targets Bob.
+        expect(teamReads.mock.calls.some(([args]) => (args as { where?: { ownerUuid?: string } })?.where?.ownerUuid === strangerUuid)).toBe(false);
+      } finally {
+        teamReads.mockRestore();
+      }
+      const detail = await startOnTask({ ...PLAN, candidateAgentUuids: [leoUuid] });
+      expect(picks(detail)[0]).toEqual([leoUuid, "recommended", "role_minimum_load"]);
+      await expect(executors.listSwarmExecutors(main, { targetType: "task", targetUuid: taskUuid })).resolves.toMatchObject({ teamState: "active" });
+    });
+  }
+
+  it("a mode change on update resets recommended executors and reasons; plan executors stay", async () => {
+    await bindTeam({ worker: [wesUuid] });
+    await connect(wesUuid);
+    const proposed = await proposeOnTask({ ...PLAN, candidateAgentUuids: [leoUuid, wesUuid], workers: [
+      { ...PLAN.workers[0], executorAgentUuid: leoUuid }, PLAN.workers[1],
+    ] });
+    expect(picks(proposed)).toEqual([[leoUuid, "plan", null], [wesUuid, "recommended", "role_minimum_load"]]);
+    const switched = await run.updatePlan(main, proposed.uuid, writable({ candidateAgentUuids: [leoUuid, wesUuid] }));
+    expect(switched.mode).toBe("writable");
+    expect(picks(switched)).toEqual([[leoUuid, "plan", null], [mainUuid, "default", null]]);
+  });
+
   it("a Team read error is logged and never persisted as no_team", async () => {
     await bindTeam({ product: [leoUuid] });
     await connect(leoUuid);

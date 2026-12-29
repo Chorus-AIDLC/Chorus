@@ -1088,9 +1088,14 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
       if (!matched[i] && row && !consumed.has(row.index) && row.kind === (worker.kind ?? null)) { matched[i] = row; consumed.add(row.index); }
     });
   }
+  // A mode change invalidates every recommendation (capability and the default kind are
+  // mode-specific): only explicit `plan` executors survive it; recommended / default workers
+  // go back to the main agent with no reason.
+  const modeChanged = edit.mode !== pre.mode;
   const kept = edit.workers.map((worker, i) => {
     const current = matched[i];
     if (!current || (worker.executorAgentUuid !== undefined && worker.executorAgentUuid !== current.executorAgentUuid)) return null;
+    if (modeChanged && current.executorSource !== "plan") return null;
     // A narrowed pool that drops the executor falls back to the main agent.
     return pool.includes(current.executorAgentUuid) ? current : null;
   });
