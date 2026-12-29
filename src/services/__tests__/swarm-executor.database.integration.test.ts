@@ -97,10 +97,10 @@ describe("swarm executor recommendation on a real database", () => {
   // The git common dir every connection serves unless a test says otherwise.
   const REPO = "gitCommonDir=/repo/.git";
 
-  async function connect(agentUuid: string, options: { host?: string; capabilities?: string[]; online?: boolean } = {}) {
+  async function connect(agentUuid: string, options: { host?: string; cwd?: string; capabilities?: string[]; online?: boolean } = {}) {
     await db.daemonConnection.create({ data: {
       companyUuid, agentUuid, clientType: "claude_code", status: options.online === false ? "offline" : "online",
-      host: options.host ?? "box", cwd: `/repo-${agentUuid.slice(0, 4)}`, lastSeenAt: new Date(),
+      host: options.host ?? "box", cwd: options.cwd ?? `/repo-${agentUuid.slice(0, 4)}`, lastSeenAt: new Date(),
       capabilities: options.capabilities ?? ["swarmWorker", REPO],
     } });
   }
@@ -259,7 +259,218 @@ describe("swarm executor recommendation on a real database", () => {
     await connect(wesUuid);
     const updated = await run.updatePlan(main, proposed.uuid, PLAN);
     expect(updated.workers.map((w) => w.executorAgentUuid)).toEqual([mainUuid, mainUuid]);
-    expect(updated.workers.every((w) => w.executorSource === "default" && w.recommendReason === null)).toBe(true);
+    // Not re-run: the stored default (and its reason) is kept, Wes is not picked now.
+    expect(picks(updated)).toEqual([[mainUuid, "default", "main_agent_minimum_load"], [mainUuid, "default", "main_agent_minimum_load"]]);
+  });
+
+  it("update keeps an untouched worker's recommended executor, source and reason; moving to the main agent is explicit", async () => {
+    await bindTeam({ worker: [wesUuid] });
+    await connect(wesUuid);
+    const proposed = await proposeOnTask();
+    expect(picks(proposed)).toEqual([[wesUuid, "recommended", "role_minimum_load"], [wesUuid, "recommended", "role_minimum_load"]]);
+    // A goal-only edit that re-sends the workers without executors keeps both on Wes.
+    const goalEdit = await run.updatePlan(main, proposed.uuid, { ...PLAN, goal: "Investigate harder" });
+    expect(picks(goalEdit)).toEqual([[wesUuid, "recommended", "role_minimum_load"], [wesUuid, "recommended", "role_minimum_load"]]);
+    const event = await db.swarmRunEvent.findFirst({ where: { runUuid: proposed.uuid, type: "plan_updated" }, orderBy: { seq: "desc" } });
+    expect(event?.payload).toMatchObject({ escalated: false });
+    // Echoing the same executor back is "untouched" too.
+    const echoed = await run.updatePlan(main, proposed.uuid, { ...PLAN, workers: [{ ...PLAN.workers[0], executorAgentUuid: wesUuid }, PLAN.workers[1]] });
+    expect(picks(echoed)[0]).toEqual([wesUuid, "recommended", "role_minimum_load"]);
+    // null → back to the main agent (default); the main agent's UUID → a plan assignment.
+    const moved = await run.updatePlan(main, proposed.uuid, {
+      ...PLAN, workers: [{ ...PLAN.workers[0], executorAgentUuid: null }, { ...PLAN.workers[1], executorAgentUuid: mainUuid }],
+    });
+    expect(picks(moved)).toEqual([[mainUuid, "default", null], [mainUuid, "plan", null]]);
+    // A narrowed pool that drops the kept executor falls back to the main agent.
+    const again = await proposeOnTask();
+    const narrowed = await run.updatePlan(main, again.uuid, { ...PLAN, candidateAgentUuids: [] });
+    expect(picks(narrowed)).toEqual([[mainUuid, "default", null], [mainUuid, "default", null]]);
+  });
+
+  it("update matches workers by goal + kind: reorder follows the worker; kind change or shortening drops the kept executor", async () => {
+    await bindTeam({ worker: [wesUuid], development: [leoUuid] });
+    await connect(wesUuid);
+    await connect(leoUuid);
+    // Worker 1 on Leo (plan), worker 2 recommended to Wes (research → worker role only).
+    const proposed = await proposeOnTask({ ...PLAN, candidateAgentUuids: [leoUuid, wesUuid], workers: [
+      { ...PLAN.workers[0], executorAgentUuid: leoUuid }, { ...PLAN.workers[1], kind: "research" },
+    ] });
+    expect(picks(proposed)).toEqual([[leoUuid, "plan", null], [wesUuid, "recommended", "role_minimum_load"]]);
+    // Reordered: each executor follows its worker (matched by goal + kind).
+    const reordered = await run.updatePlan(main, proposed.uuid, { ...PLAN, workers: [{ ...PLAN.workers[1], kind: "research" }, PLAN.workers[0]] });
+    expect(picks(reordered)).toEqual([[wesUuid, "recommended", "role_minimum_load"], [leoUuid, "plan", null]]);
+    // Kind changed on the Wes worker: nothing kept for it (default main agent).
+    const rekinded = await run.updatePlan(main, proposed.uuid, { ...PLAN, workers: [{ ...PLAN.workers[1], kind: "review" }, PLAN.workers[0]] });
+    expect(picks(rekinded)).toEqual([[mainUuid, "default", null], [leoUuid, "plan", null]]);
+    // Shortened with a rewritten goal: no goal match, list length changed → nothing kept.
+    const shortened = await run.updatePlan(main, proposed.uuid, { ...PLAN, maxWorkers: 1, workers: [{ ...PLAN.workers[0], goal: "new shard" }] });
+    expect(picks(shortened)).toEqual([[mainUuid, "default", null]]);
+  });
+
+  it("writable: A serving two repositories on one host — only the run's repository counts", async () => {
+    await bindTeam({ development: [leoUuid, tomUuid] });
+    await db.daemonConnection.deleteMany({ where: { companyUuid, agentUuid: mainUuid } });
+    await connect(mainUuid, { cwd: "/x", capabilities: ["swarmWorker", "gitCommonDir=/x/.git"] });
+    await connect(mainUuid, { cwd: "/y", capabilities: ["swarmWorker", "gitCommonDir=/y/.git"] });
+    await connect(leoUuid, { capabilities: ["swarmWorker", "gitCommonDir=/x/.git"] });
+    await connect(tomUuid, { capabilities: ["swarmWorker", "gitCommonDir=/y/.git"] });
+    // A pending plan whose place is fixed on /y (as dispatch's reference would be).
+    const swarm = await db.swarmRun.create({ data: {
+      companyUuid, projectUuid, targetType: "task", targetUuid: taskUuid, mainAgentUuid: mainUuid, mainSessionId: "s",
+      createdByType: "agent", createdByUuid: mainUuid, status: "pending_confirmation", goal: "g", mode: "writable",
+      rootIdeaUuid: ideaUuid, maxWorkers: 2, workerTimeoutSec: 600, executionHost: "box", executionCwd: "/y",
+      candidateAgentUuids: [mainUuid, leoUuid, tomUuid],
+    } });
+    const listed = await executors.listSwarmExecutors(main, { runUuid: swarm.uuid });
+    expect(listed).toMatchObject({ mode: "writable", runUuid: swarm.uuid, targetUuid: taskUuid });
+    const byUuid = new Map(listed.candidates.map((c) => [c.agentUuid, c]));
+    expect(byUuid.get(mainUuid)?.writableCapable).toBe(true);
+    // Leo serves /x — a repository A also serves on this host, but not the run's.
+    expect(byUuid.get(leoUuid)?.writableCapable).toBe(false);
+    expect(byUuid.get(tomUuid)?.writableCapable).toBe(true);
+    expect(listed.recommendation!.development).toMatchObject({ executorAgentUuid: tomUuid, recommendReason: "role_minimum_load" });
+    // The server-side recommendation uses the same reference.
+    const recommended = await executors.recommendSwarmExecutors({
+      companyUuid, projectUuid, mainAgentUuid: mainUuid, rootIdeaUuid: ideaUuid, mode: "writable",
+      pool: [mainUuid, leoUuid, tomUuid], mainPlace: { host: "box", cwd: "/x" }, workers: [{ kind: "development" }],
+    });
+    expect(recommended.workers[0]).toMatchObject({ executorAgentUuid: leoUuid });
+  });
+
+  it("list within a pool: per-worker preview with in-plan load; a requested run's pool can only narrow", async () => {
+    await bindTeam({ development: [leoUuid, tomUuid] });
+    await connect(leoUuid);
+    await connect(tomUuid);
+    await addLiveAttempts(tomUuid, 1);
+    const all = await executors.listSwarmExecutors(main, { targetType: "task", targetUuid: taskUuid, mode: "writable" });
+    expect(all).toMatchObject({ pool: null, workers: null });
+    const scoped = await executors.listSwarmExecutors(main, {
+      targetType: "task", targetUuid: taskUuid, mode: "writable", candidateAgentUuids: [tomUuid], kinds: ["development", null],
+    });
+    expect(scoped.pool).toEqual([mainUuid, tomUuid]);
+    // Leo (load 0) is outside the pool: Tom is the only role member, then stays the unique minimum.
+    expect(scoped.recommendation!.development).toMatchObject({ executorAgentUuid: tomUuid });
+    expect(scoped.workers!.map((w) => [w.executorAgentUuid, w.effectiveKind, w.recommendReason])).toEqual([
+      [tomUuid, "development", "role_minimum_load"],
+      [tomUuid, "development", "role_minimum_load"],
+    ]);
+    const both = await executors.listSwarmExecutors(main, {
+      targetType: "task", targetUuid: taskUuid, mode: "writable", candidateAgentUuids: [leoUuid, tomUuid], kinds: [null, null, null],
+    });
+    // Leo 0 → Leo; then Leo 1 = Tom 1 → tie → main agent (twice).
+    expect(both.workers!.map((w) => [w.executorAgentUuid, w.recommendReason])).toEqual([
+      [leoUuid, "role_minimum_load"], [mainUuid, "tie_main_agent"], [mainUuid, "tie_main_agent"],
+    ]);
+    const requested = await db.swarmRun.create({ data: {
+      companyUuid, projectUuid, targetType: "task", targetUuid: taskUuid, mainAgentUuid: mainUuid, mainSessionId: "s",
+      createdByType: "user", createdByUuid: userUuid, status: "requested", goal: "g", mode: "readonly",
+      rootIdeaUuid: ideaUuid, maxWorkers: 2, workerTimeoutSec: 600, candidateAgentUuids: [mainUuid, leoUuid],
+    } });
+    const narrowed = await executors.listSwarmExecutors(main, { runUuid: requested.uuid, candidateAgentUuids: [leoUuid, tomUuid] });
+    expect(narrowed.pool).toEqual([mainUuid, leoUuid]);
+    expect((await executors.listSwarmExecutors(main, { runUuid: requested.uuid })).pool).toEqual([mainUuid, leoUuid]);
+    await expect(executors.listSwarmExecutors(main, { runUuid: requested.uuid, targetType: "idea", targetUuid: ideaUuid }))
+      .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+  });
+
+  it("only a root Idea governed by the main agent's owner pauses the Team", async () => {
+    await bindTeam({ product: [leoUuid] });
+    await connect(leoUuid);
+    // Bob manages the root Idea with his own Team; his orchestrator lacks idea:write → paused for Bob.
+    const bobby = (await db.agent.create({ data: { companyUuid, name: "Bobby", ownerUuid: strangerUuid, roles: ["developer"] } })).uuid;
+    await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: strangerUuid, role: "admin" } });
+    await db.projectAgentTeam.create({ data: { companyUuid, projectUuid, ownerUuid: strangerUuid, templateName: "B", snapshot: {}, overrides: {} } });
+    await db.idea.update({ where: { uuid: ideaUuid }, data: {
+      assigneeUuid: bobby, assignedAt: new Date(Date.now() + 1000), assignedByType: "user", assignedByUuid: strangerUuid,
+    } });
+    const bob = { type: "user", companyUuid, actorUuid: strangerUuid, name: "Bob" } as Auth;
+    expect((await ideaTeam.getIdeaTeamContext(bob, ideaUuid)).state).toBe("paused");
+    // Ada's Team on the Task (main agent Clay) is not paused by Bob's Idea.
+    const detail = await startOnTask({ ...PLAN, candidateAgentUuids: [leoUuid] });
+    expect(picks(detail)[0]).toEqual([leoUuid, "recommended", "role_minimum_load"]);
+  });
+
+  it("another owner's root Idea never fails the call, even after that owner lost access to a private project", async () => {
+    await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "private" } });
+    await bindTeam({ product: [leoUuid] });
+    await connect(leoUuid);
+    const bobby = (await db.agent.create({ data: { companyUuid, name: "Bobby", ownerUuid: strangerUuid, roles: ["developer"] } })).uuid;
+    await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: strangerUuid, role: "admin" } });
+    await db.projectAgentTeam.create({ data: { companyUuid, projectUuid, ownerUuid: strangerUuid, templateName: "B", snapshot: {}, overrides: {} } });
+    await db.idea.update({ where: { uuid: ideaUuid }, data: {
+      assigneeUuid: bobby, assignedAt: new Date(Date.now() + 1000), assignedByType: "user", assignedByUuid: strangerUuid,
+    } });
+    // Bob is removed from the private project: reading his Team state would now throw.
+    await db.projectMember.deleteMany({ where: { companyUuid, projectUuid, userUuid: strangerUuid } });
+    expect(await ideaTeam.isIdeaTeamPausedForOwner(companyUuid, ideaUuid, userUuid)).toBe(false);
+    const detail = await startOnTask({ ...PLAN, candidateAgentUuids: [leoUuid] });
+    expect(picks(detail)[0]).toEqual([leoUuid, "recommended", "role_minimum_load"]);
+    await expect(executors.listSwarmExecutors(main, { targetType: "task", targetUuid: taskUuid })).resolves.toMatchObject({ teamState: "active" });
+  });
+
+  for (const depth of ["parent", "grandparent"] as const) {
+    it(`a ${depth} Idea managed by another owner who lost access never fails the call nor is read`, async () => {
+      await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "private" } });
+      await bindTeam({ product: [leoUuid] });
+      await connect(leoUuid);
+      const bobby = (await db.agent.create({ data: { companyUuid, name: "Bobby", ownerUuid: strangerUuid, roles: ["developer"] } })).uuid;
+      await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: strangerUuid, role: "admin" } });
+      await db.projectAgentTeam.create({ data: { companyUuid, projectUuid, ownerUuid: strangerUuid, templateName: "B", snapshot: {}, overrides: {} } });
+      const later = new Date(Date.now() + 1000);
+      // Bob's managed Idea at the top of the lineage.
+      const bobIdea = (await db.idea.create({ data: {
+        companyUuid, projectUuid, title: "Bob root", createdByUuid: strangerUuid, assigneeType: "agent", assigneeUuid: bobby,
+        assignedAt: later, assignedByType: "user", assignedByUuid: strangerUuid,
+      } })).uuid;
+      // Ada's agent-assigned Ideas below it (the agent assigner shares Ada as owner → the lineage is followed).
+      let parentUuid = bobIdea;
+      if (depth === "grandparent") {
+        parentUuid = (await db.idea.create({ data: {
+          companyUuid, projectUuid, title: "Middle", createdByUuid: userUuid, assigneeType: "agent", assigneeUuid: mainUuid,
+          assignedAt: later, assignedByType: "agent", assignedByUuid: mainUuid, parentUuid: bobIdea,
+        } })).uuid;
+      }
+      await db.idea.update({ where: { uuid: ideaUuid }, data: {
+        parentUuid, assignedAt: later, assignedByType: "agent", assignedByUuid: mainUuid,
+      } });
+      await db.projectMember.deleteMany({ where: { companyUuid, projectUuid, userUuid: strangerUuid } });
+      const teamReads = vi.spyOn(db.projectAgentTeam, "findFirst");
+      try {
+        expect(await ideaTeam.isIdeaTeamPausedForOwner(companyUuid, ideaUuid, userUuid)).toBe(false);
+        // No binding / Team read ever targets Bob.
+        expect(teamReads.mock.calls.some(([args]) => (args as { where?: { ownerUuid?: string } })?.where?.ownerUuid === strangerUuid)).toBe(false);
+      } finally {
+        teamReads.mockRestore();
+      }
+      const detail = await startOnTask({ ...PLAN, candidateAgentUuids: [leoUuid] });
+      expect(picks(detail)[0]).toEqual([leoUuid, "recommended", "role_minimum_load"]);
+      await expect(executors.listSwarmExecutors(main, { targetType: "task", targetUuid: taskUuid })).resolves.toMatchObject({ teamState: "active" });
+    });
+  }
+
+  it("a mode change on update resets recommended executors and reasons; plan executors stay", async () => {
+    await bindTeam({ worker: [wesUuid] });
+    await connect(wesUuid);
+    const proposed = await proposeOnTask({ ...PLAN, candidateAgentUuids: [leoUuid, wesUuid], workers: [
+      { ...PLAN.workers[0], executorAgentUuid: leoUuid }, PLAN.workers[1],
+    ] });
+    expect(picks(proposed)).toEqual([[leoUuid, "plan", null], [wesUuid, "recommended", "role_minimum_load"]]);
+    const switched = await run.updatePlan(main, proposed.uuid, writable({ candidateAgentUuids: [leoUuid, wesUuid] }));
+    expect(switched.mode).toBe("writable");
+    expect(picks(switched)).toEqual([[leoUuid, "plan", null], [mainUuid, "default", null]]);
+  });
+
+  it("a Team read error is logged and never persisted as no_team", async () => {
+    await bindTeam({ product: [leoUuid] });
+    await connect(leoUuid);
+    const spy = vi.spyOn(db.projectAgentTeam, "findFirst").mockRejectedValue(new Error("db down"));
+    const before = await db.swarmRun.count({ where: { companyUuid } });
+    try {
+      await expect(startOnTask({ ...PLAN, candidateAgentUuids: [leoUuid] })).rejects.toThrow("db down");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await db.swarmRun.count({ where: { companyUuid } })).toBe(before);
   });
 
   it("enrichAgentLiveness adds live swarm attempts as executor to activeCount; offline stays 0", async () => {

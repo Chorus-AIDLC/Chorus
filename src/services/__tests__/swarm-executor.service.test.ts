@@ -28,7 +28,7 @@ function team(roles: Partial<Record<AgentTeamRole, ProjectTeamMember[]>>): Proje
 
 function candidate(agentUuid: string, overrides: Partial<SwarmExecutorCandidate> = {}): SwarmExecutorCandidate {
   return {
-    agentUuid, name: agentUuid.slice(0, 3), isMainAgent: agentUuid === A, teamRoles: [], eligible: true, online: true,
+    agentUuid, name: agentUuid.slice(0, 3), isMainAgent: agentUuid === A, teamRoles: [], eligible: true, readPermissions: true, online: true,
     swarmCapable: true, writableCapable: true, load: 0, inDefaultPool: false, ...overrides,
   };
 }
@@ -103,8 +103,24 @@ describe("selectExecutors", () => {
       candidates: [candidate(A, { load: 5 }), candidate(LEO, { online: false }), candidate(TOM), candidate(PAM, { load: 1 }), candidate(WES, { eligible: false })],
       workers: [{ kind: "development" }],
     });
-    // Fallback: online, capable, eligible pool members = A (5) and PAM (1) → PAM.
-    expect(pick).toMatchObject({ executorAgentUuid: PAM, executorSource: "recommended", recommendReason: "pool_fallback_minimum_load" });
+    // Fallback: online, capable, eligible pool members = A (5) and PAM (1), but PAM is listed
+    // only in a role it is ineligible for, so the fallback never auto-selects it → A.
+    expect(pick).toMatchObject({ executorAgentUuid: A, executorSource: "default", recommendReason: "main_agent_minimum_load" });
+  });
+
+  it("the fallback auto-selects only role-eligible Team members, or non-members with the five :read bits", () => {
+    const roles = team({ development: [member(LEO, false)], review: [member(LEO)], worker: [member(TOM, false)] });
+    const candidates = [
+      candidate(A, { load: 5 }),
+      candidate(LEO, { load: 2 }), // ineligible in development but eligible in review → selectable
+      candidate(TOM, { load: 0 }), // worker-only and ineligible there → never auto-selected
+      candidate(PAM, { load: 0, readPermissions: false }), // outside the Team, lacks a :read bit
+      candidate(WES, { load: 1 }), // outside the Team with the :read bits
+    ];
+    const [first, second] = run({ team: roles, candidates, workers: [{ kind: "research" }, { kind: "research" }] });
+    expect(first).toMatchObject({ executorAgentUuid: WES, recommendReason: "pool_fallback_minimum_load" });
+    // WES now 2 = LEO 2 → tie → main agent.
+    expect(second).toMatchObject({ executorAgentUuid: A, recommendReason: "tie_main_agent" });
   });
 
   it("requires a writable-capable connection for writable runs and swarm capability for readonly runs", () => {

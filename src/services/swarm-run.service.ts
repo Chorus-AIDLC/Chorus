@@ -38,7 +38,7 @@ import {
 import { createActivity } from "@/services/activity.service";
 import { loadRetainedBranchStates, type RetainedBranchState } from "@/services/swarm-retained-branch";
 import { isAgentOwnerEligible } from "@/lib/api-key";
-import { recommendSwarmExecutors } from "@/services/swarm-executor.service";
+import { recommendSwarmExecutors, type SwarmMainPlace } from "@/services/swarm-executor.service";
 import { projectTeamRolesByAgent } from "@/services/project-agent-team.service";
 import type { AgentTeamRole } from "@/lib/agent-team-roles";
 import type { SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
@@ -728,6 +728,14 @@ async function resolveDelegation(
 }
 
 /**
+ * The main agent's place for the writable repository check of a recommendation: the
+ * connection the run is (or will be) fixed on — the same one dispatch compares against.
+ */
+function mainPlaceOf(owner: Pick<SwarmOwner, "connection">): SwarmMainPlace | null {
+  return owner.connection ? { host: owner.connection.host, cwd: owner.connection.cwd, connectionUuid: owner.connection.uuid } : null;
+}
+
+/**
  * Fill the workers the plan left without an executor from the owner's project Team
  * (add-swarm-cross-agent-delegation §4). Runs ONLY at propose / start (incl. launching a
  * requested run) — never on update or confirm, so a later Team change never rewrites a plan.
@@ -736,7 +744,7 @@ async function resolveDelegation(
  */
 async function applyExecutorRecommendations(
   target: ExecutorTarget,
-  context: { rootIdeaUuid: string | null; mode: SwarmMode; executionHost: string | null },
+  context: { rootIdeaUuid: string | null; mode: SwarmMode; mainPlace: SwarmMainPlace | null },
   plan: SwarmPlan,
   delegation: SwarmDelegation,
 ): Promise<SwarmDelegation> {
@@ -747,7 +755,7 @@ async function applyExecutorRecommendations(
     rootIdeaUuid: context.rootIdeaUuid,
     mode: context.mode,
     pool: delegation.pool,
-    executionHost: context.executionHost,
+    mainPlace: context.mainPlace,
     workers: plan.workers.map((worker) => ({ executorAgentUuid: worker.executorAgentUuid ?? null, kind: worker.kind ?? null })),
   });
   const recommended = workers.filter((worker) => worker && worker.executorAgentUuid !== target.mainAgentUuid);
@@ -893,7 +901,7 @@ export async function proposePlan(
     poolSource = ownerUuid ? await teamWorkerMembers(auth.companyUuid, ownerUuid, owner.projectUuid) : [];
   }
   const delegation = await applyExecutorRecommendations(
-    target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, executionHost: owner.connection?.host ?? null }, plan,
+    target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, mainPlace: mainPlaceOf(owner) }, plan,
     await resolveDelegation(target, plan, normalizePool(owner.mainAgentUuid, poolSource)),
   );
   const actor = actorFromAuth(auth);
@@ -961,7 +969,7 @@ export async function startPlan(
   const pool = normalizePool(owner.mainAgentUuid, plan.candidateAgentUuids);
   await assertPoolSelector(auth, target, pool);
   const delegation = await applyExecutorRecommendations(
-    target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, executionHost: owner.connection?.host ?? null }, plan,
+    target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, mainPlace: mainPlaceOf(owner) }, plan,
     await resolveDelegation(target, plan, pool),
   );
   const actor = actorFromAuth(auth);
@@ -1025,17 +1033,85 @@ async function dispatchAfterStart(run: RunRow): Promise<void> {
   }
 }
 
+interface PlanExecutor {
+  index: number;
+  executorAgentUuid: string;
+  executorSource: SwarmExecutorSource;
+  recommendReason: string | null;
+  goal: string;
+  kind: string | null;
+}
+
+/** A pending plan's stored executors by worker index. */
+async function readPlanExecutors(
+  client: Pick<typeof prisma, "swarmWorker">,
+  companyUuid: string,
+  runUuid: string,
+): Promise<Map<number, PlanExecutor>> {
+  const rows = await client.swarmWorker.findMany({
+    where: { runUuid, companyUuid },
+    orderBy: { index: "asc" },
+    select: { index: true, executorAgentUuid: true, executorSource: true, recommendReason: true, goal: true, kind: true },
+  });
+  return new Map(rows.map((row) => [row.index, { ...row, executorSource: row.executorSource as SwarmExecutorSource }]));
+}
+
+const sameExecutor = (a: PlanExecutor, b: PlanExecutor | undefined) =>
+  b !== undefined && a.executorAgentUuid === b.executorAgentUuid && a.executorSource === b.executorSource && a.recommendReason === b.recommendReason;
+
 /** Edit a pending plan: always bumps `planVersion`; an escalation clears any confirmation. */
 export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: unknown): Promise<SwarmRunDetailDTO> {
   requireUserOrAgent(auth);
-  const plan = parsePlan(rawPlan);
+  const edit = parsePlan(rawPlan);
   const pre = await loadRun(auth.companyUuid, runUuid);
   await assertRunOperator(auth, pre);
   // No pool in the edit: the run keeps its pool.
   const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: pre.mainAgentUuid };
-  const delegation = await resolveDelegation(
-    target, plan, plan.candidateAgentUuids ? normalizePool(pre.mainAgentUuid, plan.candidateAgentUuids) : storedPool(pre),
-  );
+  const pool = edit.candidateAgentUuids ? normalizePool(pre.mainAgentUuid, edit.candidateAgentUuids) : storedPool(pre);
+  // A worker whose executor the edit does not touch (omitted, or the same agent) keeps its
+  // executor, source and reason — an edit of goals / budgets never drops a recommendation.
+  // Moving it to the main agent takes an explicit value (`null` = default, or A's UUID).
+  const before = await readPlanExecutors(prisma, auth.companyUuid, runUuid);
+  // Worker identity: plans carry no worker id, so a worker is the stored one with the same
+  // goal + kind (survives reordering); else — only when the list keeps its length — the one at
+  // the same position with the same kind (an in-place text edit). A changed kind, a reordered
+  // or shortened list without a goal match, or a new worker keeps nothing.
+  const stored = [...before.values()];
+  const matched = new Array<PlanExecutor | null>(edit.workers.length).fill(null);
+  const consumed = new Set<number>();
+  edit.workers.forEach((worker, i) => {
+    const same = stored.find((row) => !consumed.has(row.index) && row.goal === worker.goal && row.kind === (worker.kind ?? null));
+    if (same) { matched[i] = same; consumed.add(same.index); }
+  });
+  if (edit.workers.length === stored.length) {
+    edit.workers.forEach((worker, i) => {
+      const row = before.get(i + 1);
+      if (!matched[i] && row && !consumed.has(row.index) && row.kind === (worker.kind ?? null)) { matched[i] = row; consumed.add(row.index); }
+    });
+  }
+  // A mode change invalidates every recommendation (capability and the default kind are
+  // mode-specific): only explicit `plan` executors survive it; recommended / default workers
+  // go back to the main agent with no reason.
+  const modeChanged = edit.mode !== pre.mode;
+  const kept = edit.workers.map((worker, i) => {
+    const current = matched[i];
+    if (!current || (worker.executorAgentUuid !== undefined && worker.executorAgentUuid !== current.executorAgentUuid)) return null;
+    if (modeChanged && current.executorSource !== "plan") return null;
+    // A narrowed pool that drops the executor falls back to the main agent.
+    return pool.includes(current.executorAgentUuid) ? current : null;
+  });
+  const plan: SwarmPlan = {
+    ...edit,
+    workers: edit.workers.map((worker, i) => (kept[i] ? { ...worker, executorAgentUuid: kept[i].executorAgentUuid } : worker)),
+  };
+  const resolved = await resolveDelegation(target, plan, pool);
+  const delegation: SwarmDelegation = {
+    pool: resolved.pool,
+    workers: resolved.workers.map((worker, i) => {
+      const current = kept[i];
+      return current ? { ...worker, executorSource: current.executorSource, recommendReason: current.recommendReason } : worker;
+    }),
+  };
   // A user edit that selects other agents (pool or executors) is the owner's call only; the
   // main agent may widen its own pending plan (a human still has to confirm it).
   await assertPoolSelector(
@@ -1047,13 +1123,14 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
     if (locked.status !== "pending_confirmation") {
       throw new SwarmError("invalid_transition", "Only a plan awaiting confirmation can be edited");
     }
-    const previous = await tx.swarmWorker.findMany({
-      where: { runUuid, companyUuid: auth.companyUuid },
-      orderBy: { index: "asc" },
-      select: { index: true, executorAgentUuid: true },
-    });
+    const previous = await readPlanExecutors(tx, auth.companyUuid, runUuid);
+    // The kept executors were read before the lock: a concurrent edit that changed one of
+    // them makes this edit stale instead of resurrecting the overwritten executor.
+    if (kept.some((current) => current && !sameExecutor(current, previous.get(current.index)))) {
+      throw new SwarmError("stale_plan_version", "The plan changed concurrently; re-read it and retry");
+    }
     const executorsBefore: string[] = [];
-    for (const worker of previous) executorsBefore[worker.index - 1] = worker.executorAgentUuid;
+    for (const worker of previous.values()) executorsBefore[worker.index - 1] = worker.executorAgentUuid;
     const escalated = isPlanEscalation(locked, plan, {
       before: { mainAgentUuid: locked.mainAgentUuid, pool: storedPool(locked), executors: executorsBefore },
       after: { pool: delegation.pool, executors: delegation.workers.map((worker) => worker.executorAgentUuid) },
@@ -1512,7 +1589,7 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
     const requested = storedPool(pre);
     const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: pre.mainAgentUuid };
     delegation = await applyExecutorRecommendations(
-      target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, executionHost: owner.connection?.host ?? null }, plan,
+      target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, mainPlace: mainPlaceOf(owner) }, plan,
       await resolveDelegation(
         target, plan, plan.candidateAgentUuids ? normalizePool(pre.mainAgentUuid, plan.candidateAgentUuids) : requested,
         { allowedPool: requested },

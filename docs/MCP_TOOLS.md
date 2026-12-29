@@ -2125,7 +2125,7 @@ Errors are returned as an MCP error result whose text is `{ "error": "<code>", "
 | workerBudgetUsd | number (0, 10000] | No | Per-worker USD budget (native cap on Claude Code) |
 | baseSha | string | Writable only | Base commit, 7-40 lowercase hex |
 | candidateAgentUuids | string[] (max 50) | No | The run's candidate pool; the main agent is always added. Omitted on `propose_plan`: the main agent plus the owner's Team `worker` members. Omitted on `launch`: the request's pool |
-| workers | array (1-8) | Yes | `{ goal, expectedOutput, input?, writeScope?, executorAgentUuid?, kind? }`; `goal` and `expectedOutput` are 1-4000 chars; `writeScope` (up to 50 globs) is required and non-empty for every writable worker; `executorAgentUuid` names the worker's executor (omitted / null = filled by the recommendation, else the main agent); `kind` is `research` \| `development` \| `review` |
+| workers | array (1-8) | Yes | `{ goal, expectedOutput, input?, writeScope?, executorAgentUuid?, kind? }`; `goal` and `expectedOutput` are 1-4000 chars; `writeScope` (up to 50 globs) is required and non-empty for every writable worker; `executorAgentUuid` names the worker's executor (omitted / null = filled by the recommendation, else the main agent; on `update_plan`, omitted or unchanged keeps the worker's current executor, `null` moves it to the main agent); `kind` is `research` \| `development` \| `review` |
 
 Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; the main agent, wake anchor and every execution place (host / cwd, fixed per worker at first dispatch) are resolved server-side.
 
@@ -2201,7 +2201,7 @@ Removal from a Chorus Team is **not** a source.
 
 **Who**: main agent, only while the run is `pending_confirmation` (`invalid_transition` otherwise). **Gate**: `task:write`.
 
-**Description**: Replace the plan of a run awaiting confirmation. Bumps `planVersion`; switching to `writable`, raising any limit or budget, changing a worker's executor or adding an agent to the pool clears an existing confirmation. Executors are revalidated; the recommendation is not re-run.
+**Description**: Replace the plan of a run awaiting confirmation. Bumps `planVersion`; switching to `writable`, raising any limit or budget, changing a worker's executor or adding an agent to the pool clears an existing confirmation. Executors are revalidated; the recommendation is not re-run. A worker whose `executorAgentUuid` is omitted or unchanged keeps its stored executor, `executorSource` and `recommendReason`. A worker is matched to the stored one with the same goal + kind (so reordering keeps executors), else, when the list keeps its length, to the one at the same position with the same kind; a changed kind or a reordered / shortened list without a goal match keeps nothing, and a mode change keeps only `plan` executors (recommended / default workers go back to the main agent with no reason); `null` moves it to the main agent (`default`), the main agent's UUID makes it a `plan` assignment. A kept executor the edited pool no longer contains falls back to the main agent. If a concurrent edit changed a kept executor, the call fails `stale_plan_version`.
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -2213,24 +2213,28 @@ Removal from a Chorus Team is **not** a source.
 
 ### chorus_swarm_list_executors
 
-**Who**: the target's main agent only (`not_main_agent` otherwise). REST twin for the main agent's owner: `GET /api/swarm-runs/executors?targetType=&targetUuid=&mode=` (`forbidden` for anyone else). **Gate**: `task:write` (read-only, like `chorus_swarm_propose_plan`).
+**Who**: the target's main agent only (`not_main_agent` otherwise). REST twin for the main agent's owner: `GET /api/swarm-runs/executors?targetType=&targetUuid=&mode=&runUuid=&candidateAgentUuids=&kinds=` (`forbidden` for anyone else). **Gate**: `task:write` (read-only, like `chorus_swarm_propose_plan`).
 
-**Description**: The agents the main agent may delegate swarm workers to: its owner's agents, each with `teamRoles[]`, `eligible`, `online`, `swarmCapable`, `writableCapable` (an online non-readonly-only swarm connection on the main agent's host), `load` (running/queued executions plus live swarm attempts as executor) and `inDefaultPool` (main agent + Team `worker` members). Also returns `teamState` (`none`: the owner has no Team on the project; `paused`: the run's root Idea is Team-managed and its Team automation is paused, for example `orchestrator_ineligible`; `active` otherwise, including an unmanaged Idea) and a per-kind (`research` | `development` | `review`) recommendation `{ executorAgentUuid, executorSource, effectiveKind, recommendReason }` (null with no Team). At propose / start time the server fills every worker left without an executor with the same algorithm and records `executorSource` + `recommendReason`; update and confirm never re-run it:
+**Description**: The agents the main agent may delegate swarm workers to: its owner's agents, each with `teamRoles[]`, `eligible`, `online`, `swarmCapable`, `readPermissions` (the five `:read` bits), `writableCapable` (writable dispatch would accept it: the same repository reference as dispatch — the main agent's connection at the run's fixed host + cwd, or the connection dispatch would fix the run on; the main agent needs an online non-readonly-only swarm connection there, a delegate one on that host reporting the same `gitCommonDir`), `load` (running/queued executions plus live swarm attempts as executor) and `inDefaultPool` (main agent + Team `worker` members). Also returns `teamState` (`none`: the owner has no Team on the project; `paused`: the run's root Idea is Team-managed and its Team automation is paused, for example `orchestrator_ineligible`; `active` otherwise, including an unmanaged Idea) and a per-kind (`research` | `development` | `review`) recommendation `{ executorAgentUuid, executorSource, effectiveKind, recommendReason }` for ONE worker (null with no Team). With `runUuid` or `candidateAgentUuids` the recommendations are made within that pool (`pool` in the output); with `kinds` the output also has `workers[]`, one recommendation per planned worker in order, with in-plan load accounting. Do not copy a single recommendation into several workers: that skips the load balancing. Use `workers[]`, or leave the executors empty and let the server fill them. At propose / start time the server fills every worker left without an executor with the same algorithm and records `executorSource` + `recommendReason`; update and confirm never re-run it:
 
 - kind = the worker's `kind`, else `development` for a writable run and `research` for a readonly run; kind → Team role: `research` → product, `development` → development, `review` → review (`lead` is never used);
 - role candidates = the pool members in that role or in `worker` that are eligible, online and capable for the mode (`swarmCapable`, or `writableCapable` for a writable run);
-- none → fallback to the pool members that are eligible, online and capable (never the orchestrator path);
+- none → fallback to the pool members that are eligible, online and capable and that may be auto-selected: a Team member only when it is eligible in a role it is listed in, an agent outside the Team only with the five `:read` bits (never the orchestrator path). A human may still name any eligible executor;
+- `paused` is taken only from a root Idea managed under the main agent's owner's Team; a Team or Idea read error fails the call (logged) instead of being recorded as `no_team` / active;
 - the unique minimum `load` wins (`role_minimum_load` / `pool_fallback_minimum_load` / `main_agent_minimum_load`); a tie (`tie_main_agent`) or no candidate (`no_candidate`) → the main agent; each pick adds 1 to that agent's load for the rest of the plan;
 - `teamState: none` (`no_team`) or `paused` (`team_paused`) → every unfilled worker gets the main agent (`executorSource: default`).
 
 **Input**:
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| targetType | `task` \| `proposal` \| `idea` | Yes | Target entity type |
-| targetUuid | string | Yes | Target UUID |
-| mode | `readonly` \| `writable` | No | Mode for the capability checks (default `readonly`) |
+| targetType | `task` \| `proposal` \| `idea` | Yes, unless `runUuid` | Target entity type |
+| targetUuid | string | Yes, unless `runUuid` | Target UUID |
+| runUuid | string | No | Preview within this run: its pool, mode and fixed place (for example the `requested` run of a `swarm_requested` wake); the target defaults to the run's (`invalid_plan` if a different target is given) |
+| mode | `readonly` \| `writable` | No | Mode for the capability checks (default: the run's mode, else `readonly`) |
+| candidateAgentUuids | string[] (max 50) | No | Preview within this pool (the main agent is always added); on a `requested` run it can only narrow the request's pool |
+| kinds | (`research` \| `development` \| `review` \| null)[] (1-8) | No | The planned workers' kinds in order (null = mode default); returns `workers[]` |
 
-**Output**: `{ targetType, targetUuid, mainAgentUuid, mode, teamState, candidates[], recommendation }`
+**Output**: `{ targetType, targetUuid, runUuid, mainAgentUuid, mode, teamState, candidates[], pool, recommendation, workers }` (`pool` null = every listed agent; `workers` null without `kinds`). REST: `candidateAgentUuids` and `kinds` are comma-separated; an empty or `default` kind entry is the mode default.
 
 ### chorus_swarm_launch
 
