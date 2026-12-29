@@ -1,7 +1,7 @@
 # swarm-delegation-ui Specification
 
 ## Purpose
-TBD - created by archiving change add-swarm-cross-agent-delegation. Update Purpose after archive.
+User-facing surfaces for swarm delegation: the agent multi-select in the swarm request form, the per-worker executor column in the plan card and run modal, the Team section on the Idea panel, and the `worker` role in Team settings.
 
 ## Requirements
 

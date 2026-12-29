@@ -1,7 +1,7 @@
 # swarm-team-integration Specification
 
 ## Purpose
-TBD - created by archiving change add-swarm-cross-agent-delegation. Update Purpose after archive.
+How Agent Team feeds swarm delegation: the Team `worker` role, Team-aware executor recommendation by worker kind and load, swarm attempts counted in agent load, the `chorus_swarm_list_executors` tool, and the rule that swarm review output is evidence rather than a Team review round.
 
 ## Requirements
 

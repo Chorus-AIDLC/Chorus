@@ -1,7 +1,7 @@
 # swarm-delegation Specification
 
 ## Purpose
-TBD - created by archiving change add-swarm-cross-agent-delegation. Update Purpose after archive.
+Same-owner cross-agent swarm delegation (swarm phase 2): a SwarmRun's main agent can dispatch individual workers to other agents of the same owner. Covers the per-worker executor and candidate pool, per-executor dispatch and repository identity for writable runs, executor-bound worker credentials, revocation, retained-branch merge authorisation, audit attribution, per-executor usage and redacted failure diagnostics.
 
 ## Requirements
 
