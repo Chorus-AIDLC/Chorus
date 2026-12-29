@@ -16,6 +16,7 @@ import type { AgentAuthContext } from "@/types/auth";
 import { ApiError } from "@/lib/api-handler";
 import { isSwarmWorkerContext } from "@/lib/swarm-worker-guard";
 import * as swarm from "@/services/swarm-run.service";
+import { listSwarmExecutors } from "@/services/swarm-executor.service";
 import { registerPermissionedTool } from "./register-helpers";
 import { enforceToolClassification } from "./collection-contract";
 
@@ -43,7 +44,9 @@ async function call(fn: () => Promise<unknown>): Promise<ToolResult> {
 const targetType = z.enum(["task", "proposal", "idea"]).describe("Entity the swarm run attaches to");
 const planSchema = z.record(z.string(), z.unknown()).describe(
   "Plan card: {goal, mode: readonly|writable, maxWorkers, workerTimeoutSec, maxAttemptsPerWorker?, dispatchWaitSec?, " +
-    "budgetTokens?, workerBudgetTokens?, workerBudgetUsd?, baseSha? (writable), workers: [{goal, expectedOutput, input?, writeScope? (writable)}]}",
+    "budgetTokens?, workerBudgetTokens?, workerBudgetUsd?, baseSha? (writable), candidateAgentUuids?, " +
+    "workers: [{goal, expectedOutput, input?, writeScope? (writable), executorAgentUuid?, kind?: research|development|review}]}. " +
+    "executorAgentUuid (default: you) must share your owner and be in the run's candidate pool.",
 );
 
 export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): void {
@@ -53,7 +56,7 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
 
   registerPermissionedTool(server, auth, "task:write", "chorus_swarm_propose_plan", {
     description:
-      "Propose a swarm plan (parallel workers of yourself) on a Task, Idea or Proposal you own. " +
+      "Propose a swarm plan (parallel swarm workers, run by you or delegated to same-owner executors) on a Task, Idea or Proposal you own. " +
       "The run waits in pending_confirmation until a human confirms it; nothing is dispatched before that. " +
       "Pass an idempotencyKey so a retried call returns the same run. A writable plan fails writable_requires_yolo " +
       "when your only swarm-capable daemon runs in chorus mode (readonly workers only).",
@@ -67,8 +70,35 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
   }, async ({ targetType: type, targetUuid, plan, idempotencyKey }) =>
     call(() => swarm.proposePlan(auth, { targetType: type, targetUuid, plan, idempotencyKey })));
 
+  registerPermissionedTool(server, auth, "task:write", "chorus_swarm_list_executors", {
+    description:
+      "Read-only: the agents you may delegate swarm workers to on a target you own (your owner's agents), each with " +
+      "teamRoles, eligible, readPermissions, online, swarmCapable, writableCapable, load and inDefaultPool, plus teamState " +
+      "(none | active | paused) and a per-kind (research | development | review) recommendation for ONE worker " +
+      "(null with no Team). Pass runUuid (a goal request or pending plan) or candidateAgentUuids to recommend within " +
+      "that pool, and kinds (one per planned worker, in order) to get workers[]: per-worker picks with in-plan load " +
+      "accounting. Never copy one recommendation into many workers (that skips load balancing): use workers[] or " +
+      "simply leave executors empty — the server fills empty workers the same way at propose / launch.",
+    inputSchema: z.object({
+      targetType: targetType.optional().describe("Entity the swarm run attaches to (optional with runUuid)"),
+      targetUuid: z.string().optional().describe("Target UUID (optional with runUuid)"),
+      runUuid: z.string().optional()
+        .describe("Preview within this run's pool, mode and fixed place (e.g. the requested run from a swarm_requested wake)"),
+      mode: z.enum(["readonly", "writable"]).optional()
+        .describe("Run mode for the capability checks (default: the run's mode, else readonly)"),
+      candidateAgentUuids: z.array(z.string().uuid()).max(50).optional()
+        .describe("Preview within this pool (you are always added; a requested run's pool can only be narrowed)"),
+      kinds: z.array(z.enum(["research", "development", "review"]).nullable()).min(1).max(8).optional()
+        .describe("The planned workers' kinds in order (null = mode default); returns workers[] with in-plan load accounting"),
+    }),
+  }, async ({ targetType: type, targetUuid, runUuid, mode, candidateAgentUuids, kinds }) =>
+    call(() => listSwarmExecutors(auth, { targetType: type, targetUuid, runUuid, mode, candidateAgentUuids, kinds })));
+
   registerPermissionedTool(server, auth, "task:write", "chorus_swarm_update_plan", {
-    description: "Edit a swarm plan still awaiting confirmation (bumps planVersion; widening it requires re-confirmation).",
+    description:
+      "Edit a swarm plan still awaiting confirmation (bumps planVersion; widening it requires re-confirmation). " +
+      "A worker whose executorAgentUuid is omitted (or unchanged) keeps its current executor, source and reason; " +
+      "pass null to move it back to you.",
     inputSchema: z.object({ runUuid: z.string().describe("Swarm run UUID"), plan: planSchema }),
   }, async ({ runUuid, plan }) => call(() => swarm.updatePlan(auth, runUuid, plan)));
 
@@ -148,10 +178,18 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
         files: z.array(z.string()).optional().describe("Conflicting file paths"),
         detail: z.string().optional().describe("What conflicted and what you did (e.g. merge aborted, branch kept)"),
       })).optional().describe("Writable: workers whose branch could not be merged. Each is logged as a `conflict` run event; do not also list them in merged."),
+      confirmRevokedMerge: z.boolean().optional().describe(
+        "Required to list a worker whose executor was revoked (revokedBranch = true, branch retained) in merged; " +
+        "without it finalize fails 409 revoked_merge_unconfirmed. The flag alone is not enough: the server also " +
+        "requires the main agent's owner to have allowed the merge in the UI (a revoked_merge_authorized run event " +
+        "for the branch's daemon-verified SHA, also posted as a comment naming that SHA), and the merged sha must " +
+        "equal it; else 409 revoked_branch_unverified / revoked_merge_unauthorized and the branch stays retained.",
+      ),
     }),
-  }, async ({ runUuid, status, summary, merged, mergedWorkerUuids, conflicts }) =>
+  }, async ({ runUuid, status, summary, merged, mergedWorkerUuids, conflicts, confirmRevokedMerge }) =>
     call(() => swarm.finalizeRun(auth, runUuid, {
       status, summary, merged: merged ?? [], mergedWorkerUuids: mergedWorkerUuids ?? [], conflicts: conflicts ?? [],
+      confirmRevokedMerge: confirmRevokedMerge ?? false,
     })));
 
   // ===== Worker (chw_ credential only) =====

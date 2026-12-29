@@ -63,6 +63,45 @@ const flowRules = [
   /submit for verify/,
 ];
 
+// add-swarm-cross-agent-delegation §10: Team vs swarm, executor selection, review evidence, YOLO.
+const delegationRules = [
+  /### Swarm or Team delegation\?/,
+  /one party must own the work end to end/,
+  /a Team-assigned developer may swarm its own Task/,
+  /### Choosing executors/,
+  /`executorAgentUuid`/,
+  /`candidateAgentUuids`/,
+  /unique lowest load/,
+  /`executor_not_same_owner`/,
+  /`executor_not_in_pool`/,
+  /`executor_ineligible`/,
+  /Team-managed and its Team automation is paused/,
+  /must also be eligible, online and capable/,
+  /produce \*\*evidence\*\*, never a VERDICT/,
+  /`review_orchestrator_subagent_fallback`/,
+  /YOLO does not auto-confirm an agent-proposed plan/,
+  // §6 / §7: widened reads, revocation, retained-branch merge guard, per-executor usage, diagnostics.
+  /executor's full read access/,
+  /`project_access_lost`/,
+  /`executor_revoked`/,
+  /Removal from a Chorus Team is \*\*not\*\* a revocation source/,
+  /`confirmRevokedMerge: true`/,
+  /\*\*Allow merge\*\*/,
+  /`revoked_merge_authorized` run event for the branch's daemon-verified SHA/,
+  /The authorisation event is the required human path/,
+  /`revoked_merge_unauthorized`/,
+  /conservatively marked `revokedBranch: true`, even with no delivery/,
+  /`executorUsage`/,
+  /`diagnostic: \{ exitCode, signal, reason, summary \}`/,
+];
+
+const overviewTerms = [
+  /\| \*\*Chorus Team\*\* \|/,
+  /\| \*\*sub-agent\*\* \|/,
+  /\| \*\*swarm worker\*\* \|/,
+  /\*\*Team or swarm\?\*\*/,
+];
+
 const workerRules = [
   /\[Chorus swarm worker\]/,
   /`swarm:<workerUuid>:<attempt>`/,
@@ -75,15 +114,15 @@ const workerRules = [
 
 describe("swarm skill docs", () => {
   it("covers every swarm tool", () => {
-    expect(swarmTools).toHaveLength(12);
+    expect(swarmTools).toHaveLength(13);
   });
 
   for (const surface of surfaces) {
     it(`${surface.name}: the develop skill documents the main-agent flow and the worker contract`, () => {
-      const text = section(read(surface.develop), "## Swarm Runs (parallel workers of yourself)");
+      const text = section(read(surface.develop), "## Swarm Runs (parallel swarm workers)");
       expect(text, surface.develop).not.toBe("");
       for (const tool of swarmTools) expect(text, `${surface.develop}: ${tool}`).toContain(tool);
-      for (const rule of [...flowRules, ...workerRules]) expect(text, `${surface.develop}: ${rule}`).toMatch(rule);
+      for (const rule of [...flowRules, ...delegationRules, ...workerRules]) expect(text, `${surface.develop}: ${rule}`).toMatch(rule);
     });
 
     it(`${surface.name}: the overview lists the swarm tools`, () => {
@@ -93,6 +132,15 @@ describe("swarm skill docs", () => {
         expect(text, `${surface.overview}: ${tool}`).toContain(`\`${tool}\``);
       }
       expect(text).toContain("`chorus_swarm_worker_context`");
+      for (const rule of overviewTerms) expect(text, `${surface.overview}: ${rule}`).toMatch(rule);
+    });
+
+    it(`${surface.name}: no skill calls Agent Teams "swarm mode" or swarm workers "workers of your own agent"`, () => {
+      for (const file of [surface.develop, surface.overview]) {
+        const text = read(file);
+        expect(text, file).not.toMatch(/swarm mode/i);
+        expect(text, file).not.toMatch(/workers of (your own agent|yourself)/i);
+      }
     });
   }
 

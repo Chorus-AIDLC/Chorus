@@ -243,8 +243,20 @@ describe("swarm-credential.service on a real database", () => {
     expect(cred.swarmWorkerAudit(auth)).toEqual({
       actorType: "agent", actorUuid: agentUuid, sessionName: "Clay · worker 2", actorLabel: "Clay · worker 2",
       runUuid: run.uuid, workerUuid: run.workers[1].uuid, attempt: 1,
+      initiatorAgentUuid: agentUuid, executorAgentUuid: agentUuid,
     });
     expect(cred.swarmWorkerLabel(null, undefined)).toBe("agent · worker ?");
+    // add-swarm-cross-agent-delegation §7: a delegated worker names its delegator.
+    expect(cred.swarmWorkerLabel("Bolt", 3, "Clay")).toBe("Bolt · worker 3 (delegated by Clay)");
+    expect(cred.swarmWorkerAudit(auth, { initiatorAgentUuid: "main-agent", initiatorName: "Ada" })).toMatchObject({
+      actorUuid: agentUuid, sessionName: "Clay · worker 2 (delegated by Ada)", actorLabel: "Clay · worker 2 (delegated by Ada)",
+      initiatorAgentUuid: "main-agent", executorAgentUuid: agentUuid,
+    });
+    // The main agent's own worker is never "delegated" (no read either).
+    const noRead = { agent: { findFirst: vi.fn() } };
+    expect(await cred.resolveSwarmDelegator(noRead as never, { companyUuid: "c", mainAgentUuid: agentUuid }, agentUuid))
+      .toEqual({ initiatorAgentUuid: agentUuid, initiatorName: null });
+    expect(noRead.agent.findFirst).not.toHaveBeenCalled();
   });
 
   it("returns null for an unknown or malformed token", async () => {
@@ -425,28 +437,23 @@ describe("swarm-credential.service on a real database", () => {
     expect(await db.comment.count({ where: { companyUuid } })).toBe(0);
   });
 
-  // ===== Target-bound reads =====
+  // ===== Reads (add-swarm-cross-agent-delegation §6: project-wide, no subtree restriction) =====
 
-  it("assertInSwarmScope allows only the root Idea and its Proposals, Tasks and Documents", async () => {
+  it("assertInSwarmScope no longer restricts a worker to the root Idea subtree", async () => {
     await startRun();
     const auth = await okAuth(token(1));
-    await assertInSwarmScope(auth, "idea", ideaUuid);
-    await assertInSwarmScope(auth, "proposal", proposalUuid);
-    await assertInSwarmScope(auth, "task", taskUuid);
-    await assertInSwarmScope(auth, "document", documentUuid);
     for (const [type, uuid] of [
+      ["idea", ideaUuid], ["proposal", proposalUuid], ["task", taskUuid], ["document", documentUuid],
       ["idea", otherIdeaUuid], ["proposal", otherProposalUuid], ["task", otherTaskUuid], ["document", otherDocumentUuid],
-      ["task", "missing"], ["idea", ""],
     ] as const) {
-      await expect(assertInSwarmScope(auth, type, uuid)).rejects.toMatchObject({ code: "swarm_worker_forbidden", status: 403 });
+      await expect(assertInSwarmScope(auth, type, uuid)).resolves.toBeUndefined();
     }
-    // Not a worker: no-op (the agent's own access rules apply).
     await assertInSwarmScope({ ...user }, "task", otherTaskUuid);
   });
 
   // ===== MCP end to end =====
 
-  it("MCP: a worker sees only the allow-list, reads in scope, and gets 403 for everything else", async () => {
+  it("MCP: a worker sees only the allow-list, reads anything its executor can read, and gets 403 for everything else", async () => {
     await startRun();
     const raw = token(1);
     const list = await rpcResult(await mcp(raw, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }));
@@ -461,12 +468,30 @@ describe("swarm-credential.service on a real database", () => {
     expect(JSON.parse((read.result!.content as Array<{ text: string }>)[0].text)).toMatchObject({ uuid: taskUuid });
     const doc = await rpcResult(await callTool(raw, "chorus_get_document", { documentUuid }));
     expect(doc.result!.isError).toBeFalsy();
+    // Entities outside the run's root Idea are readable too (the executor can read them).
+    for (const [name, args, uuid] of [
+      ["chorus_get_task", { taskUuid: otherTaskUuid }, otherTaskUuid],
+      ["chorus_get_idea", { ideaUuid: otherIdeaUuid }, otherIdeaUuid],
+      ["chorus_get_proposal", { proposalUuid: otherProposalUuid }, otherProposalUuid],
+      ["chorus_get_document", { documentUuid: otherDocumentUuid }, otherDocumentUuid],
+    ] as const) {
+      const response = await callTool(raw, name, args);
+      expect({ name, status: response.status }).toEqual({ name, status: 200 });
+      const body = await rpcResult(response);
+      expect({ name, isError: body.result!.isError ?? false }).toEqual({ name, isError: false });
+      expect(JSON.parse((body.result!.content as Array<{ text: string }>)[0].text)).toMatchObject({ uuid });
+    }
+    // A private project the executor's owner is not a member of stays unreadable.
+    const hiddenProject = (await db.project.create({ data: { companyUuid, name: "Hidden", visibility: "private" } })).uuid;
+    // An explicit Admin ends the first-user fallback: the executor's owner is not a member.
+    const stranger = (await db.user.create({ data: { companyUuid, oidcSub: `sub-${Math.random()}`, name: "S", email: "s@x.test" } })).uuid;
+    await db.projectMember.create({ data: { companyUuid, projectUuid: hiddenProject, userUuid: stranger, role: "admin" } });
+    const hiddenTask = (await db.task.create({ data: { companyUuid, projectUuid: hiddenProject, title: "Hidden", createdByUuid: agentUuid } })).uuid;
+    const hidden = await rpcResult(await callTool(raw, "chorus_get_task", { taskUuid: hiddenTask }));
+    expect(hidden.result!.isError).toBe(true);
+    expect(JSON.stringify(hidden.result)).not.toContain('"title": "Hidden"');
 
     for (const [name, args] of [
-      ["chorus_get_task", { taskUuid: otherTaskUuid }],
-      ["chorus_get_idea", { ideaUuid: otherIdeaUuid }],
-      ["chorus_get_proposal", { proposalUuid: otherProposalUuid }],
-      ["chorus_get_document", { documentUuid: otherDocumentUuid }],
       ["chorus_admin_verify_task", { taskUuid }],
       ["chorus_admin_approve_proposal", { proposalUuid }],
       ["chorus_submit_for_verify", { taskUuid }],

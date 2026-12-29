@@ -147,7 +147,7 @@ describe("TeamRoleRow", () => {
 
 describe("TeamStatusBadge and icons", () => {
   it("exports all four role icons", () => {
-    expect(Object.keys(roleIcons)).toEqual(["product", "development", "review", "lead"]);
+    expect(Object.keys(roleIcons)).toEqual(["product", "development", "review", "lead", "worker"]);
   });
 
   it.each(["inherited", "overridden", "snapshot"] as const)("renders a localized %s badge", (status) => {

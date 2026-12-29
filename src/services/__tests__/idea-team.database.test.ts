@@ -316,6 +316,24 @@ describe("Idea Team (derived, zero-schema) against isolated PostgreSQL", () => {
     expect(await service.getIdeaTeamOrchestrators(owner.companyUuid, "task", linked.uuid)).toEqual([]);
   });
 
+  it("shows the owner's own project Team (viewerTeam) on unmanaged Ideas to the owner only", async () => {
+    const unmanaged = await idea(lead, lead); // a self-claim: not Team-managed
+    const forOwner = await service.getIdeaTeamContext(owner, unmanaged.uuid);
+    expect(forOwner).toMatchObject({ managed: false, state: "unmanaged", orchestrator: null, routing: null, viewerTeam: { ownerUuid: owner.actorUuid } });
+    expect(forOwner.viewerTeam?.roles.product.map((m) => m.agentUuid)).toEqual([product.actorUuid]);
+    expect(forOwner.viewerTeam?.roles.development.map((m) => m.agentUuid)).toEqual([developer.actorUuid]);
+    // The owner's agents read it too (same owner); a non-owner without a Team on the project gets nothing.
+    expect((await service.getIdeaTeamContext(developer, unmanaged.uuid)).viewerTeam?.ownerUuid).toBe(owner.actorUuid);
+    expect(await service.getIdeaTeamContext(outsider, unmanaged.uuid)).toMatchObject({ state: "unmanaged", routing: null, viewerTeam: null });
+    // Managed Ideas keep the routing roster and carry no viewerTeam.
+    const managed = await service.getIdeaTeamContext(owner, (await idea(lead)).uuid);
+    expect(managed.routing?.roles.lead[0].agentUuid).toBe(lead.actorUuid);
+    expect(managed.viewerTeam).toBeNull();
+    // No Team on the project: nothing for anyone.
+    await db.projectAgentTeam.deleteMany({ where: { projectUuid } });
+    expect((await service.getIdeaTeamContext(owner, unmanaged.uuid)).viewerTeam).toBeNull();
+  });
+
   it("returns the private roster only to the Team owner and their agents", async () => {
     const managed = await idea(lead);
     expect((await service.getIdeaTeamContext(lead, managed.uuid)).routing?.roles.product[0].agentUuid).toBe(product.actorUuid);

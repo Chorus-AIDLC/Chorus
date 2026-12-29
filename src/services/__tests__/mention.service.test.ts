@@ -26,6 +26,7 @@ const { mockPrisma, mockGetActorName, mockGetPreferences, mockCreateBatch } = vi
     daemonConnection: {
       findMany: vi.fn(),
     },
+    swarmAttempt: { groupBy: async () => [] },
     daemonExecution: {
       groupBy: vi.fn(),
     },

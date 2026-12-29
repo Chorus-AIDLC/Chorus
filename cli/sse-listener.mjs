@@ -87,6 +87,9 @@ const PROCESS_STARTED_AT = new Date();
  *   (the registry key includes cwd). Omitted ⇒ the daemon's process cwd (single-path
  *   / HARD-1 default — identical to today). It is JUST the served path; it carries no
  *   project binding (DEC-5: cwd ⟂ project).
+ * @property {string[]} [capabilities]  Self-declared capability identifiers (e.g. `swarmWorker`).
+ * @property {string|null} [gitCommonDir]  Realpath of the served cwd's git common dir
+ *   (swarm delegation repository identity); omitted outside a git repository.
  * @property {{info(m:string):void,warn(m:string):void,error(m:string):void}} [logger]
  * @property {typeof fetch} [fetchImpl]  Injectable for tests.
  * @property {number} [initialDelayMs]
@@ -144,6 +147,11 @@ export class SseListener {
       ? opts.capabilities.filter((c) => typeof c === "string" && /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(c))
       : [];
     if (capabilities.length) params.set("capabilities", [...new Set(capabilities)].join(","));
+    // The repository identity of the served cwd (add-swarm-cross-agent-delegation §5): the
+    // realpath of `git rev-parse --git-common-dir`. Its own param (a path may contain a
+    // comma); the server stores it as the `gitCommonDir=<path>` capability entry and requires
+    // an equal value for a writable delegation. Omitted outside a git repository.
+    if (typeof opts.gitCommonDir === "string" && opts.gitCommonDir) params.set("gitCommonDir", opts.gitCommonDir);
     this.endpoint = `${this.url}/api/events/notifications?${params.toString()}`;
 
     this.status = "disconnected";

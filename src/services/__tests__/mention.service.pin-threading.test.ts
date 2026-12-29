@@ -26,6 +26,7 @@ const { mockPrisma, mockGetActorName, mockGetPreferences, mockCreateBatch, mockC
       project: { findUnique: vi.fn() },
       comment: { findUnique: vi.fn() },
       daemonConnection: { findMany: vi.fn() },
+      swarmAttempt: { groupBy: async () => [] },
       daemonExecution: { groupBy: vi.fn() },
     },
     mockGetActorName: vi.fn().mockResolvedValue("Test Actor"),

@@ -77,6 +77,11 @@ const EVENT_TONE: Record<string, string> = {
   conflict: RED,
   cancelled: GREY,
   worker_cancelled: GREY,
+  executor_revoked: RED,
+  swarm_delegation_dispatched: BLUE,
+  revoked_merge_authorized: AMBER,
+  revoked_branch_head: BLUE,
+  revoked_branch_unverified: RED,
 };
 
 export const eventToneClass = (type: string) => EVENT_TONE[type] ?? GREY;
@@ -101,6 +106,7 @@ export const EVENT_TYPE_KEYS = [
   "delivery_accepted", "delivery_late", "delivery_verified", "delivery_unverified", "worker_failed", "worker_cancelled", "retry", "no_capable_daemon",
   "budget_warning", "conflict", "delivery_rejected_stale", "late_exit", "worktree_busy", "completed", "finalized",
   "worktree_retained", "cancelled", "worker_succeeded", "attempt_exited", "attempt_lost", "attempt_timed_out",
+  "executor_revoked", "swarm_delegation_dispatched", "revoked_merge_authorized", "revoked_branch_head", "revoked_branch_unverified",
 ];
 
 /**

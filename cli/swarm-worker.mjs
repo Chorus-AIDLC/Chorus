@@ -346,8 +346,12 @@ export async function prepareSwarmAttempt(opts) {
         branch: worktree.branch ?? null, path: worktree.path ?? null,
       } : null,
       startHead: worktree?.startHead ?? null,
-      /** Writable only: `setPid(pid, child)` (lock identity) and `verifyDelivery(rest, attemptUuid, verify)` (delivered-SHA check). */
-      worktreeHandle: worktree ? { setPid: worktree.setPid ?? null, verifyDelivery: worktree.verifyDelivery ?? null } : null,
+      /** Writable only: `setPid(pid, child)` (lock identity), `verifyDelivery(rest, attemptUuid, verify)` (delivered-SHA
+       *  check) and `reportRetainedHead(rest)` (a revoked worker's final branch HEAD, after a late exit). */
+      worktreeHandle: worktree ? {
+        setPid: worktree.setPid ?? null, verifyDelivery: worktree.verifyDelivery ?? null,
+        reportRetainedHead: worktree.reportRetainedHead ?? null,
+      } : null,
       /** Spawner `wake({ swarm })` options. */
       spawn: backend === "claude-code"
         ? { env, unsetEnv, args: claudeArgs, extraArgs }
@@ -374,6 +378,11 @@ export function classifySwarmExit({ killReason = null, nativeBudgetHit = false, 
   if (!childStarted) return "spawn_failed";
   return exitCode === 0 ? "exited" : "crashed";
 }
+
+// ===== Exit diagnostics (add-swarm-cross-agent-delegation §7) =====
+
+// One redaction for the daemon and the server: cli/swarm-diagnostic.mjs.
+export { SWARM_DIAGNOSTIC_LIMIT, redactSwarmDiagnostic, swarmExitWakeError } from "./swarm-diagnostic.mjs";
 
 // ===== REST =====
 
@@ -431,8 +440,10 @@ export function createSwarmRestClient(opts) {
   return {
     received: (attemptUuid) => daemonReport("received", attemptUuid, {}),
     ack: (attemptUuid, body) => daemonReport("ack", attemptUuid, body),
-    exit: (attemptUuid, { exitReason, pidGone = true, detail, connectionUuid } = {}) =>
-      daemonReport("exit", attemptUuid, { exitReason, pidGone, ...(detail ? { detail } : {}) }, connectionUuid),
+    exit: (attemptUuid, { exitReason, pidGone = true, detail, wakeError, connectionUuid } = {}) =>
+      daemonReport("exit", attemptUuid, {
+        exitReason, pidGone, ...(detail ? { detail } : {}), ...(wakeError ? { wakeError } : {}),
+      }, connectionUuid),
     /** The daemon's check of a writable delivery's commit (asked for by the exit response's `verify`). */
     verify: (attemptUuid, body) => daemonReport("verify", attemptUuid, body),
     /** The worker heartbeat, sent with the attempt's own `chw_` token. */
@@ -443,6 +454,10 @@ export function createSwarmRestClient(opts) {
     reportWorktree: (workerUuid, { state, reason } = {}) =>
       post("worktree", `/api/daemon/swarm-workers/${encodeURIComponent(workerUuid)}/worktree`, opts.apiKey,
         { state, ...(reason ? { reason } : {}) }),
+    /** Report a revoked worker's retained-branch final HEAD (`{ headSha, descendsFromBase, hasCommits, reason }`). */
+    reportRetainedHead: (workerUuid, { headSha = null, descendsFromBase = false, hasCommits = false, reason = null } = {}) =>
+      post("retained-head", `/api/daemon/swarm-workers/${encodeURIComponent(workerUuid)}/retained-head`, opts.apiKey,
+        { headSha, descendsFromBase, hasCommits, ...(reason ? { reason } : {}) }),
   };
 }
 

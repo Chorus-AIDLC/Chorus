@@ -114,6 +114,9 @@ export const TOOL_PERMISSIONS = {
   chorus_swarm_get_deliveries: "task:read",
   chorus_swarm_cancel: "task:write",
   chorus_swarm_finalize: "task:write",
+  // add-swarm-cross-agent-delegation §8: read-only, gated like propose_plan; the service
+  // further requires the caller to be the target's main agent.
+  chorus_swarm_list_executors: "task:write",
 } as const satisfies Record<string, Permission>;
 
 export type ManagedToolName = keyof typeof TOOL_PERMISSIONS;
@@ -204,6 +207,7 @@ export const TOOL_PROJECT_ACCESS_OVERRIDES = {
   chorus_swarm_get_deliveries: { scope: "filtered" },
   chorus_swarm_cancel: { scope: "filtered" },
   chorus_swarm_finalize: { scope: "filtered" },
+  chorus_swarm_list_executors: { scope: "filtered" },
   chorus_swarm_worker_context: { scope: "filtered" },
   chorus_swarm_heartbeat: { scope: "filtered" },
   chorus_swarm_progress: { scope: "filtered" },

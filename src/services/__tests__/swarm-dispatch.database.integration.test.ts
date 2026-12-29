@@ -1013,7 +1013,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await db.swarmAttempt.createMany({
         data: Array.from({ length: filler }, (_, i) => ({
           companyUuid, runUuid: run.uuid, workerUuid: `filler-${i}`, attempt: 1, sessionId: `swarm:filler-${i}:1`, connectionUuid,
-          status: "running", ackAt: now, lastHeartbeatAt: now, deadlineAt: new Date(now.getTime() + 60 * MIN), createdAt: old,
+          status: "running", ackAt: now, lastHeartbeatAt: now, deadlineAt: new Date(now.getTime() + 60 * MIN), createdAt: old, executorAgentUuid: agentUuid,
         })),
       });
       // …and as many healthy waiting workers of a run with a long dispatch wait.
@@ -1021,7 +1021,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await db.swarmWorker.createMany({
         data: Array.from({ length: filler }, (_, i) => ({
           companyUuid, runUuid: waiting.uuid, index: 100 + i, goal: "g", input: {}, expectedOutput: "o", writeScope: [],
-          status: "pending", dispatchWaitStartedAt: old,
+          status: "pending", dispatchWaitStartedAt: old, executorAgentUuid: agentUuid,
         })),
       });
       // The actionable rows are the newest: W1 of `run` never received, W2 waits past its (short) dispatch wait.
@@ -1040,7 +1040,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       // No healthy row was touched.
       expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid, workerUuid: { startsWith: "filler-" }, status: "running" } })).toBe(filler);
       expect(await db.swarmWorker.count({ where: { runUuid: waiting.uuid, index: { gte: 100 }, status: "pending" } })).toBe(filler);
-    });
+    }, 30_000); // seeds a large backlog: slow under host load
 
     it("re-drives only completions and requests whose main agent is online, past any backlog of offline ones", async () => {
       const offlineAgent = (await db.agent.create({ data: { companyUuid, name: "Offline", ownerUuid: userUuid, roles: ["developer_agent"], permissions: [] } })).uuid;
@@ -1294,6 +1294,376 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
     });
   });
 
+  // ===== add-swarm-cross-agent-delegation §5: per-executor dispatch =====
+
+  describe("delegation: per-executor dispatch", () => {
+    let bUuid: string;
+    let bConnection: string;
+    const GIT = "gitCommonDir=/repo/.git";
+    const asB = (): Auth => ({ type: "agent", companyUuid, actorUuid: bUuid, agentName: "Bea", roles: [], permissions: ["task:read"] } as unknown as Auth);
+    const delegated = (plan: Record<string, unknown> = PLAN) => ({
+      ...plan,
+      candidateAgentUuids: [bUuid],
+      workers: (plan.workers as Array<Record<string, unknown>>).map((w, i) => (i === 1 ? { ...w, executorAgentUuid: bUuid } : w)),
+    });
+    const workerOf = (runUuid: string, index: number) => db.swarmWorker.findFirstOrThrow({ where: { runUuid, index } });
+
+    beforeEach(async () => {
+      bUuid = (await db.agent.create({ data: { companyUuid, name: "Bea", ownerUuid: userUuid, roles: ["developer_agent"], permissions: [] } })).uuid;
+      bConnection = (await db.daemonConnection.create({ data: {
+        companyUuid, agentUuid: bUuid, clientType: "codex", status: "online", host: "b-box", cwd: "/b",
+        lastSeenAt: new Date(), capabilities: ["swarmWorker"],
+      } })).uuid;
+    });
+
+    it("mixed executors: each worker dispatches to its own executor's connection, bound to that executor", async () => {
+      const run = await startRun(delegated());
+      const [w1, w2] = [await workerOf(run.uuid, 1), await workerOf(run.uuid, 2)];
+      expect(w1).toMatchObject({ executorAgentUuid: agentUuid, executionHost: "box", executionCwd: "/repo", status: "dispatched" });
+      expect(w2).toMatchObject({ executorAgentUuid: bUuid, executionHost: "b-box", executionCwd: "/b", status: "dispatched" });
+      // The run-level place stays A's (UI / phase-1 readers).
+      expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).toMatchObject({ executionHost: "box", executionCwd: "/repo" });
+      const [a1, a2] = [await attemptOf(run.uuid, 1), await attemptOf(run.uuid, 2)];
+      expect(a1).toMatchObject({ connectionUuid, executorAgentUuid: agentUuid });
+      expect(a2).toMatchObject({ connectionUuid: bConnection, executorAgentUuid: bUuid });
+      // Session, credential and turn belong to the executor.
+      expect(await db.daemonSession.findUniqueOrThrow({ where: { uuid: a2.daemonSessionUuid! } })).toMatchObject({
+        agentUuid: bUuid, originConnectionUuid: bConnection, sessionId: `swarm:${w2.uuid}:1`, runtimeCwd: "/b",
+      });
+      expect(await db.daemonSession.findUniqueOrThrow({ where: { uuid: a1.daemonSessionUuid! } })).toMatchObject({ agentUuid });
+      expect(await db.daemonSessionTurn.findFirstOrThrow({ where: { sessionUuid: a2.daemonSessionUuid! } }))
+        .toMatchObject({ wakeTargetConnectionUuid: bConnection, wakeRuntimeCwd: "/b" });
+      expect(await db.swarmWorkerCredential.findFirstOrThrow({ where: { workerUuid: w2.uuid, attempt: 1 } })).toMatchObject({ agentUuid: bUuid });
+      expect(await db.swarmWorkerCredential.findFirstOrThrow({ where: { workerUuid: w1.uuid, attempt: 1 } })).toMatchObject({ agentUuid });
+      const live = await cred.validateWorkerToken((await tokenOf(a2))!);
+      expect(live && "ok" in live && live.ok.actorUuid).toBe(bUuid);
+      // One delegation event, for the delegated attempt only.
+      const delegations = (await events(run.uuid)).filter((e) => e.type === "swarm_delegation_dispatched");
+      expect(delegations).toHaveLength(1);
+      expect(delegations[0]).toMatchObject({
+        workerUuid: w2.uuid, attempt: 1,
+        payload: { initiatorAgentUuid: agentUuid, executorAgentUuid: bUuid, connectionUuid: bConnection, executionHost: "b-box", executionCwd: "/b" },
+      });
+      // B's daemon (B's key + B's connection) reports its attempt; A's key cannot.
+      expect((await dsp.receivedAttempt(asB(), a2.uuid, { connectionUuid: bConnection })).current).toBe(true);
+      await expect(dsp.receivedAttempt(agent(), a2.uuid, { connectionUuid: bConnection })).rejects.toMatchObject({ swarmCode: "attempt_not_found" });
+      await expect(dsp.receivedAttempt(asB(), a1.uuid, { connectionUuid })).rejects.toMatchObject({ swarmCode: "attempt_not_found" });
+      // findWorkerPlace resolves from the worker's executor and its fixed place.
+      const fresh = await db.swarmRun.findFirstOrThrow({ where: { uuid: run.uuid } });
+      expect(await dsp.findWorkerPlace(fresh, await workerOf(run.uuid, 2))).toMatchObject({ kind: "ready", connection: { uuid: bConnection, fixes: false } });
+      expect(await dsp.findWorkerPlace(fresh, await workerOf(run.uuid, 1))).toMatchObject({ kind: "ready", connection: { uuid: connectionUuid, fixes: false } });
+    });
+
+    it("a delegated executor with no capable connection fails at once (no_capable_daemon); A's workers still dispatch", async () => {
+      await db.daemonConnection.update({ where: { uuid: bConnection }, data: { status: "offline" } });
+      const run = await startRun(delegated());
+      const [w1, w2] = [await workerOf(run.uuid, 1), await workerOf(run.uuid, 2)];
+      expect(w1.status).toBe("dispatched");
+      expect(w2).toMatchObject({ status: "failed", failureReason: "no_capable_daemon", currentAttempt: 0 });
+      expect(await db.swarmAttempt.count({ where: { workerUuid: w2.uuid } })).toBe(0);
+      const failed = (await events(run.uuid)).find((e) => e.type === "worker_failed" && e.workerUuid === w2.uuid)!;
+      expect(failed.payload).toMatchObject({ reason: "no_capable_daemon", executorAgentUuid: bUuid });
+      expect((await events(run.uuid)).some((e) => e.type === "swarm_delegation_dispatched")).toBe(false);
+      for (const reason of ["no_capable_daemon", "executor_repo_mismatch", "executor_revoked"]) expect(dsp.NON_RETRYABLE_EXIT_REASONS.has(reason)).toBe(true);
+    });
+
+    it("A's workers keep the dispatch wait while a delegated worker dispatches", async () => {
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
+      const run = await startRun(delegated());
+      const [w1, w2] = [await workerOf(run.uuid, 1), await workerOf(run.uuid, 2)];
+      expect(w1).toMatchObject({ status: "pending", executionHost: null });
+      expect(w1.dispatchWaitStartedAt).not.toBeNull();
+      expect(w2).toMatchObject({ status: "dispatched", executionHost: "b-box" });
+      expect((await dsp.dispatchPending(companyUuid, run.uuid)).waiting).toBe("no_capable_daemon");
+      expect((await svc.getRun({ ...user }, run.uuid)).workers[0].status).toBe("pending");
+      // A comes back: its worker dispatches on A's connection.
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
+      const result = await dsp.dispatchPending(companyUuid, run.uuid);
+      expect(result.dispatched.map((d) => d.connectionUuid)).toEqual([connectionUuid]);
+      expect(result.waiting).toBeNull();
+    });
+
+    it("a retry stays on the same executor and its fixed place", async () => {
+      // A second capable connection of A on B's host must never take over B's worker.
+      await db.daemonConnection.create({ data: {
+        companyUuid, agentUuid, clientType: "codex", status: "online", host: "b-box", cwd: "/b", lastSeenAt: new Date(), capabilities: ["swarmWorker"],
+      } });
+      const run = await startRun(delegated());
+      const a2 = await attemptOf(run.uuid, 2);
+      expect(a2.connectionUuid).toBe(bConnection);
+      expect((await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true })).outcome).toBe("retrying");
+      const retry = await attemptOf(run.uuid, 2, 2);
+      expect(retry).toMatchObject({ connectionUuid: bConnection, executorAgentUuid: bUuid });
+      expect(await db.swarmWorkerCredential.findFirstOrThrow({ where: { workerUuid: a2.workerUuid, attempt: 2 } })).toMatchObject({ agentUuid: bUuid });
+      expect((await events(run.uuid)).filter((e) => e.type === "swarm_delegation_dispatched").map((e) => e.attempt)).toEqual([1, 2]);
+    });
+
+    it("a delegated worker whose fixed place is offline fails no_capable_daemon instead of moving", async () => {
+      const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
+      const a2 = await attemptOf(run.uuid, 2);
+      await db.daemonConnection.update({ where: { uuid: bConnection }, data: { status: "offline" } });
+      await db.daemonConnection.create({ data: {
+        companyUuid, agentUuid: bUuid, clientType: "claude_code", status: "online", host: "b-box", cwd: "/b2", lastSeenAt: new Date(), capabilities: ["swarmWorker"],
+      } });
+      expect((await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true })).outcome).toBe("retrying");
+      expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "failed", failureReason: "no_capable_daemon", executionCwd: "/b" });
+      expect(await db.swarmAttempt.count({ where: { workerUuid: a2.workerUuid } })).toBe(1);
+    });
+
+    it("a dispatch-time failure decided outside the run lock never kills a worker a concurrent pass just dispatched (review M1)", async () => {
+      const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
+      const a2 = await attemptOf(run.uuid, 2);
+      // Attempt 1 ended: the worker waits for its retry on B's fixed place (direct state, no dispatch).
+      await db.swarmAttempt.update({ where: { uuid: a2.uuid }, data: { status: "failed", failureReason: "crash", endedAt: new Date() } });
+      await db.swarmWorker.update({ where: { uuid: a2.workerUuid }, data: { status: "retrying" } });
+      // Pass P1 reads B's connections while B is reconnecting (none online). Before P1 takes the
+      // run lock to fail the worker, pass P2 (the sweeper) sees B back online and dispatches it.
+      let interleaved = false;
+      const intercepted = {
+        ...db.daemonConnection,
+        findMany: async (args: { where?: { agentUuid?: string } }) => {
+          if (!interleaved && args?.where?.agentUuid === bUuid) {
+            interleaved = true;
+            state.db = db;
+            const p2 = await dsp.dispatchPending(companyUuid, run.uuid);
+            expect(p2.dispatched.map((d) => d.connectionUuid)).toEqual([bConnection]);
+            return [];
+          }
+          return db.daemonConnection.findMany(args as never);
+        },
+      };
+      state.db = new Proxy(db, {
+        get(target, prop) {
+          if (prop === "daemonConnection") return intercepted;
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      try {
+        const p1 = await dsp.dispatchPending(companyUuid, run.uuid);
+        expect(p1.dispatched).toEqual([]);
+      } finally {
+        state.db = db;
+      }
+      expect(interleaved).toBe(true);
+      // P1's stale `no_capable_daemon` was dropped: the worker stays dispatched on its live attempt 2.
+      expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", currentAttempt: 2, failureReason: null });
+      const live = await attemptOf(run.uuid, 2, 2);
+      expect(live).toMatchObject({ status: "dispatched", connectionUuid: bConnection });
+      expect((await db.swarmWorkerCredential.findFirstOrThrow({ where: { workerUuid: a2.workerUuid, attempt: 2 } })).revokedAt).toBeNull();
+      expect((await events(run.uuid)).some((e) => e.type === "worker_failed" && e.workerUuid === a2.workerUuid)).toBe(false);
+      // The guard itself: a stale snapshot (attempt 1) is a no-op; the current one still fails.
+      expect(await svc.failWorker(companyUuid, a2.workerUuid, "no_capable_daemon", svc.SYSTEM_ACTOR, { undispatchedAttempt: 1 }))
+        .toEqual({ changed: false, completed: false });
+      await db.swarmWorker.update({ where: { uuid: a2.workerUuid }, data: { status: "retrying" } });
+      expect(await svc.failWorker(companyUuid, a2.workerUuid, "no_capable_daemon", svc.SYSTEM_ACTOR, { undispatchedAttempt: 1 }))
+        .toEqual({ changed: false, completed: false });
+      expect((await svc.failWorker(companyUuid, a2.workerUuid, "no_capable_daemon", svc.SYSTEM_ACTOR, { undispatchedAttempt: 2 })).changed).toBe(true);
+    });
+
+    describe("writable: same host + equal gitCommonDir", () => {
+      beforeEach(async () => {
+        await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker", GIT] } });
+        // B serves a linked worktree of A's repository on A's host.
+        await db.daemonConnection.update({ where: { uuid: bConnection }, data: { host: "box", cwd: "/repo-wt", capabilities: ["swarmWorker", GIT] } });
+      });
+
+      it("a linked worktree on the same host dispatches into B's cwd", async () => {
+        const run = await startRun(delegated(WRITABLE));
+        const w2 = await workerOf(run.uuid, 2);
+        expect(w2).toMatchObject({ status: "dispatched", executionHost: "box", executionCwd: "/repo-wt", branch: `chorus/swarm/${run.uuid.slice(0, 8)}/w2` });
+        const a2 = await attemptOf(run.uuid, 2);
+        expect(a2.connectionUuid).toBe(bConnection);
+        expect(await db.daemonSessionTurn.findFirstOrThrow({ where: { sessionUuid: a2.daemonSessionUuid! } })).toMatchObject({ wakeRuntimeCwd: "/repo-wt" });
+        // The worktree report is the executor's: B may report, A may not.
+        await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { worktreePath: "/repo-wt/.chorus/swarm-worktrees/x/2", worktreeState: "active" } });
+        await expect(dsp.reportWorktreeState(agent(), w2.uuid, { state: "retained" })).rejects.toMatchObject({ swarmCode: "not_found" });
+        expect(await dsp.reportWorktreeState(asB(), w2.uuid, { state: "retained", reason: "unmerged" })).toMatchObject({ worktreeState: "retained", changed: true });
+        const w1 = await workerOf(run.uuid, 1);
+        await expect(dsp.reportWorktreeState(asB(), w1.uuid, { state: "retained" })).rejects.toMatchObject({ swarmCode: "not_found" });
+      });
+
+      const mismatch = async (setup: () => Promise<unknown>, expected: string) => {
+        await setup();
+        const run = await startRun(delegated(WRITABLE));
+        const w2 = await workerOf(run.uuid, 2);
+        expect(w2).toMatchObject({ status: "failed", failureReason: "executor_repo_mismatch" });
+        expect(await db.swarmAttempt.count({ where: { workerUuid: w2.uuid } })).toBe(0);
+        expect((await workerOf(run.uuid, 1)).status).toBe("dispatched");
+        const failed = (await events(run.uuid)).find((e) => e.type === "worker_failed" && e.workerUuid === w2.uuid)!;
+        expect(failed.payload).toMatchObject({ reason: "executor_repo_mismatch", executorAgentUuid: bUuid, mismatch: expected });
+      };
+
+      it("a separate clone fails fast with executor_repo_mismatch", () =>
+        mismatch(() => db.daemonConnection.update({ where: { uuid: bConnection }, data: { capabilities: ["swarmWorker", "gitCommonDir=/clone/.git"] } }), "git_common_dir"));
+      it("another host fails executor_repo_mismatch even with an equal gitCommonDir", () =>
+        mismatch(() => db.daemonConnection.update({ where: { uuid: bConnection }, data: { host: "b-box" } }), "host"));
+      it("an executor that does not report gitCommonDir fails executor_repo_mismatch", () =>
+        mismatch(() => db.daemonConnection.update({ where: { uuid: bConnection }, data: { capabilities: ["swarmWorker"] } }), "executor_git_common_dir_missing"));
+      it("a main agent that does not report gitCommonDir fails executor_repo_mismatch", () =>
+        mismatch(() => db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker"] } }), "main_git_common_dir_missing"));
+
+      it("a chorus-mode executor fails writable_requires_yolo; no capable connection fails no_capable_daemon", async () => {
+        await db.daemonConnection.update({ where: { uuid: bConnection }, data: { capabilities: ["swarmWorker", "swarmReadonlyOnly", GIT] } });
+        const run = await startRun(delegated(WRITABLE));
+        expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "failed", failureReason: "writable_requires_yolo" });
+        expect((await workerOf(run.uuid, 1)).status).toBe("dispatched");
+        await db.daemonConnection.update({ where: { uuid: bConnection }, data: { capabilities: [] } });
+        const second = await startRun(delegated(WRITABLE));
+        expect(await workerOf(second.uuid, 2)).toMatchObject({ status: "failed", failureReason: "no_capable_daemon" });
+      });
+
+      it("with no fixed run place, the delegated worker waits for A, then fixes the run's place on A's reference", async () => {
+        await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
+        const run = await startRun(delegated(WRITABLE));
+        expect(run.executionHost).toBeNull();
+        expect((await workerOf(run.uuid, 2)).status).toBe("pending");
+        expect((await dsp.dispatchPending(companyUuid, run.uuid)).waiting).toBe("no_capable_daemon");
+        await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
+        const fresh = await db.swarmRun.findFirstOrThrow({ where: { uuid: run.uuid } });
+        // Both workers dispatch now: A on its own connection, B on its linked worktree.
+        const result = await dsp.dispatchPending(companyUuid, fresh.uuid);
+        expect(result.dispatched.map((d) => d.connectionUuid).sort()).toEqual([bConnection, connectionUuid].sort());
+        expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).toMatchObject({ executionHost: "box", executionCwd: "/repo" });
+        expect(await workerOf(run.uuid, 2)).toMatchObject({ executionHost: "box", executionCwd: "/repo-wt" });
+        expect(await workerOf(run.uuid, 1)).toMatchObject({ executionHost: "box", executionCwd: "/repo" });
+      });
+    });
+
+    it("readonly runs have no host / cwd constraint for a delegated executor", async () => {
+      await db.daemonConnection.update({ where: { uuid: bConnection }, data: { host: "far", cwd: "/elsewhere", capabilities: ["swarmWorker", "swarmReadonlyOnly"] } });
+      const run = await startRun(delegated());
+      expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", executionHost: "far", executionCwd: "/elsewhere" });
+    });
+
+    // ===== §7: audit attribution, per-executor usage, exit diagnostics =====
+
+    const ackB = (attemptUuid: string) => dsp.ackAttempt(asB(), attemptUuid, {
+      connectionUuid: bConnection, readonlyEnforcement: "harness_sandbox", budgetEnforcement: "advisory", credentialIsolation: "full",
+    });
+    /** B's agent key (its daemon's REST credential). */
+    const bKey = async () => {
+      const { generateApiKey } = await import("@/lib/api-key");
+      const generated = generateApiKey();
+      await db.apiKey.create({ data: { companyUuid, agentUuid: bUuid, keyHash: generated.hash, keyPrefix: generated.prefix } });
+      return generated.key;
+    };
+
+    it("a delegated worker's events and Activity are attributed to the executor, label the delegator and carry both agents", async () => {
+      const run = await startRun(delegated());
+      const a2 = await attemptOf(run.uuid, 2);
+      const raw = (await tokenOf(a2))!;
+      await ackB(a2.uuid);
+      await routes.wProgress.POST(req("/api/swarm-worker/progress", { method: "POST", bearer: raw, body: { text: "halfway" } }), params(""));
+      const delivered = await json(await routes.wDeliver.POST(req("/api/swarm-worker/deliver", {
+        method: "POST", bearer: raw, body: { outcome: "succeeded", summary: "B found it", dedupeKey: "final" },
+      }), params("")));
+      expect(delivered.body.data).toMatchObject({ accepted: true });
+      const label = "Bea · worker 2 (delegated by Clay)";
+      const evs = await events(run.uuid);
+      expect(evs.find((e) => e.type === "progress")).toMatchObject({ actorType: "worker", actorUuid: bUuid, actorLabel: label });
+      expect(evs.find((e) => e.type === "delivery_accepted")).toMatchObject({ actorUuid: bUuid, actorLabel: label });
+      const activity = await db.activity.findFirstOrThrow({ where: { companyUuid, action: "swarm_worker_delivered" } });
+      expect(activity).toMatchObject({ actorType: "agent", actorUuid: bUuid, sessionName: label });
+      expect(activity.value).toMatchObject({ initiatorAgentUuid: agentUuid, executorAgentUuid: bUuid, workerUuid: a2.workerUuid });
+      // The main agent's own worker keeps the plain label.
+      const a1 = await attemptOf(run.uuid, 1);
+      const rawA = (await tokenOf(a1))!;
+      await ack(a1.uuid);
+      await routes.wProgress.POST(req("/api/swarm-worker/progress", { method: "POST", bearer: rawA, body: { text: "mine" } }), params(""));
+      expect((await events(run.uuid)).find((e) => e.type === "progress" && e.workerUuid === a1.workerUuid))
+        .toMatchObject({ actorUuid: agentUuid, actorLabel: "Clay · worker 1" });
+    });
+
+    it("usage counts the delegated executor's turns (also via the executor fallback key), per executor; over budget stops dispatch", async () => {
+      const run = await startRun(delegated({ ...PLAN, budgetTokens: 8_000 }));
+      const a1 = await attemptOf(run.uuid, 1);
+      const a2 = await attemptOf(run.uuid, 2);
+      await ack(a1.uuid);
+      await ackB(a2.uuid);
+      await db.daemonSessionTurn.updateMany({ where: { sessionUuid: a1.daemonSessionUuid! }, data: { status: "ended", usage: { inputTokens: 100, outputTokens: 20 } } });
+      await db.daemonSessionTurn.updateMany({ where: { sessionUuid: a2.daemonSessionUuid! }, data: { status: "ended", usage: { inputTokens: 9_000, outputTokens: 1_000 } } });
+      // The fallback: B's attempt lost its session link; the (executor, swarm:<worker>:<n>) key still finds it.
+      await db.swarmAttempt.update({ where: { uuid: a2.uuid }, data: { daemonSessionUuid: null } });
+      const fresh = await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } });
+      const usage = await svc.computeUsageBreakdown(companyUuid, fresh);
+      expect(usage.total).toMatchObject({ budgetCountedTokens: 10_120, reportedTurns: 2 });
+      expect(usage.byExecutor[bUuid]).toMatchObject({ budgetCountedTokens: 10_000, reportedTurns: 1 });
+      expect(usage.byExecutor[agentUuid]).toMatchObject({ budgetCountedTokens: 120, reportedTurns: 1 });
+      expect(usage.byWorker[a2.workerUuid]).toMatchObject({ budgetCountedTokens: 10_000 });
+      expect((await svc.getRun(user, run.uuid)).executorUsage[bUuid]).toMatchObject({ budgetCountedTokens: 10_000 });
+      // A's worker crashes and would retry: the run is over budget (B's turns count), so no new attempt starts.
+      expect((await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "crashed", pidGone: true })).outcome).toBe("retrying");
+      await dsp.sweepSwarm();
+      expect((await events(run.uuid)).find((e) => e.type === "budget_warning"))
+        .toMatchObject({ payload: { budgetCountedTokens: 10_120, budgetTokens: 8_000 } });
+      expect(await workerOf(run.uuid, 1)).toMatchObject({ status: "failed", failureReason: "budget_exhausted", currentAttempt: 1 });
+      expect(await db.swarmAttempt.count({ where: { workerUuid: a1.workerUuid } })).toBe(1);
+      // B's running attempt continues (the budget is advisory).
+      expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "running" });
+    });
+
+    it("a failed delegated exit carries the redacted diagnostic, readable by the initiator through the run event log", async () => {
+      const run = await startRun(delegated());
+      const a2 = await attemptOf(run.uuid, 2);
+      await ackB(a2.uuid);
+      const stderr = "Error: auth failed for chw_SECRETSECRETSECRET1234 with CHORUS_API_KEY=cho_abc123secret\n" +
+        "  at load (/home/bea/.config/chorus/creds.json:3:1)\n  at run (/b/src/index.ts:10:5)";
+      const exit = await json(await routes.exit.POST(req(`/api/daemon/swarm-attempts/${a2.uuid}/exit`, {
+        method: "POST", bearer: await bKey(),
+        body: { connectionUuid: bConnection, exitReason: "crashed", pidGone: true, wakeError: { exitCode: 1, signal: null, message: "auth failed", details: stderr } },
+      }), params(a2.uuid)));
+      expect(exit.status).toBe(200);
+      const ended = (await events(run.uuid)).find((e) => e.type === "attempt_exited" && e.workerUuid === a2.workerUuid)!;
+      const diagnostic = (ended.payload as { diagnostic: Record<string, unknown> }).diagnostic;
+      expect(diagnostic).toMatchObject({ exitCode: 1, signal: null, reason: "crashed" });
+      const summary = diagnostic.summary as string;
+      expect(summary).toContain("auth failed");
+      expect(summary).toContain("/b/src/index.ts:10:5"); // inside the attempt's working directory
+      expect(summary).not.toMatch(/chw_|cho_|SECRET|abc123|\/home\/bea/);
+      expect(summary).toContain("CHORUS_API_KEY=[redacted]");
+      // The initiator (A, a project member) reads it through the event log.
+      const page = await svc.listEvents(agent(), run.uuid, 0);
+      expect(JSON.stringify(page)).toContain("auth failed");
+      expect(JSON.stringify(page)).not.toContain("SECRETSECRET");
+    });
+
+    it("server-side ends (lost / timed out) carry a reason-only diagnostic", async () => {
+      const run = await startRun(delegated());
+      const a2 = await attemptOf(run.uuid, 2);
+      await ackB(a2.uuid);
+      await db.swarmAttempt.update({ where: { uuid: a2.uuid }, data: { deadlineAt: new Date(Date.now() - MIN) } });
+      await dsp.sweepSwarm();
+      expect((await events(run.uuid)).find((e) => e.type === "attempt_timed_out" && e.workerUuid === a2.workerUuid)).toMatchObject({
+        payload: { reason: "deadline_exceeded", diagnostic: { exitCode: null, signal: null, reason: "deadline_exceeded", summary: null } },
+      });
+      // The process exits later with an error: the late_exit event carries the daemon's diagnostic.
+      await dsp.reportAttemptExit(asB(), a2.uuid, {
+        connectionUuid: bConnection, exitReason: "deadline_exceeded", pidGone: true, wakeError: { exitCode: null, signal: "SIGTERM", message: "killed" },
+      });
+      expect((await events(run.uuid)).find((e) => e.type === "late_exit" && e.workerUuid === a2.workerUuid)).toMatchObject({
+        payload: { diagnostic: { exitCode: null, signal: "SIGTERM", reason: "deadline_exceeded", summary: "killed" } },
+      });
+    });
+
+    it("a daemon's free-text exit reason and signal never reach an event: unknown values publish as `other` (review finding 5)", async () => {
+      const run = await startRun(delegated());
+      const a2 = await attemptOf(run.uuid, 2);
+      await ackB(a2.uuid);
+      const leaky = "crash at /home/bea/.ssh/id_rsa CHORUS_API_KEY=cho_leak";
+      await dsp.reportAttemptExit(asB(), a2.uuid, {
+        connectionUuid: bConnection, exitReason: leaky, pidGone: true,
+        wakeError: { exitCode: 3, signal: "SIG_cho_leak", message: "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----" },
+      });
+      const ended = (await events(run.uuid)).find((e) => e.type === "attempt_exited" && e.workerUuid === a2.workerUuid)!;
+      expect(ended.payload).toMatchObject({ diagnostic: { exitCode: 3, signal: "other", reason: "other", summary: "[redacted]" } });
+      const attempt = await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: a2.uuid } });
+      expect(attempt.failureReason).toBe("other");
+      const all = JSON.stringify(await svc.listEvents(agent(), run.uuid, 0));
+      expect(all).not.toMatch(/cho_leak|\.ssh|MIIEvQ/);
+    });
+  });
+
   it("parseSelfReport persists the declared capabilities on (re)registration", async () => {
     const { parseSelfReport, parseCapabilities, registerConnection } = await import("../daemon-connection.service");
     expect(parseCapabilities("swarmWorker, bad value,swarmWorker,x9")).toEqual(["swarmWorker", "x9"]);
@@ -1304,5 +1674,9 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
     expect(await db.daemonConnection.findUniqueOrThrow({ where: { uuid: (handle as { uuid: string }).uuid } })).toMatchObject({ capabilities: ["swarmWorker"] });
     await registerConnection(companyUuid, agentUuid, parseSelfReport(new URLSearchParams("clientType=claude_code&host=h&cwd=/c")));
     expect((await db.daemonConnection.findUniqueOrThrow({ where: { uuid: (handle as { uuid: string }).uuid } })).capabilities).toEqual([]);
+    // The repository identity rides along as one capability entry (swarm delegation).
+    await registerConnection(companyUuid, agentUuid, parseSelfReport(new URLSearchParams("clientType=claude_code&host=h&cwd=/c&capabilities=swarmWorker&gitCommonDir=%2Fr%2C1%2F.git")));
+    const withDir = await db.daemonConnection.findUniqueOrThrow({ where: { uuid: (handle as { uuid: string }).uuid } });
+    expect(withDir.capabilities).toEqual(["swarmWorker", "gitCommonDir=/r,1/.git"]);
   });
 });

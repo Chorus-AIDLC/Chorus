@@ -9,11 +9,12 @@ const additions = {
   development: ["task:write"],
   review: [],
   lead: ["idea:write", "idea:admin", "proposal:write", "proposal:admin", "task:write", "task:admin", "document:write"],
+  worker: [],
 };
 
 describe("agent team role contract", () => {
-  it("exports exactly the four stable role IDs", () => {
-    expect(AGENT_TEAM_ROLES).toEqual(["product", "development", "review", "lead"]);
+  it("exports exactly the five stable role IDs", () => {
+    expect(AGENT_TEAM_ROLES).toEqual(["product", "development", "review", "lead", "worker"]);
   });
 
   it.each(AGENT_TEAM_ROLES)("requires the exact %s matrix and reports each missing bit", (role) => {

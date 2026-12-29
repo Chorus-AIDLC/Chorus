@@ -9,8 +9,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  GIT_HARDENING_ARGS, SWARM_LOCK_FILE, acquireLock, filterOverrideArgs, sanitizedGitEnv, verifyAfterExit, checkStartState, createSwarmWorktreeManager, ensureWorktree, inspect, isAncestor, isLockHeld,
-  listWorktrees, lockGenerationPath, lockGenerations, lockNames, lockPathFor, readLock, removeIfSafe, resolveRepoRoot, runGit, swarmBranchName, verifyDeliveredSha, worktreePathFor,
+  GIT_HARDENING_ARGS, SWARM_LOCK_FILE, acquireLock, filterOverrideArgs, sanitizedGitEnv, verifyAfterExit, checkStartState, createSwarmWorktreeManager, ensureWorktree, inspect, inspectRetainedHead, isAncestor, isLockHeld, reportRetainedHeadOf,
+  listWorktrees, lockGenerationPath, lockGenerations, lockNames, lockPathFor, readLock, removeIfSafe, resolveGitCommonDirSync, resolveRepoRoot, runGit, swarmBranchName, verifyDeliveredSha, worktreePathFor,
 } from "../swarm-worktree.mjs";
 import { createSwarmAttemptStore, identifyPid, isPidAlive, prepareSwarmAttempt } from "../swarm-worker.mjs";
 import { Waker } from "../waker.mjs";
@@ -82,6 +82,29 @@ describe("repository resolution", () => {
     await expect(resolveRepoRoot(tempDir(), { execFileImpl: noGit })).rejects.toMatchObject({ code: "not_a_git_repo" });
     const { repo } = makeRepo();
     expect(await resolveRepoRoot(join(repo))).toBe(repo);
+  });
+
+  it("resolveGitCommonDirSync: one realpath for a repo, its subdirs and linked worktrees; another for a clone; null outside git", () => {
+    const { repo } = makeRepo();
+    const common = resolveGitCommonDirSync(repo);
+    expect(common).toBe(realpathSync(join(repo, ".git")));
+    mkdirSync(join(repo, "sub"));
+    expect(resolveGitCommonDirSync(join(repo, "sub"))).toBe(common);
+    const linked = join(tempDir(), "linked");
+    git(repo, "worktree", "add", "-q", "-b", "linked", linked);
+    expect(resolveGitCommonDirSync(linked)).toBe(common);
+    const clone = join(tempDir(), "clone");
+    git(repo, "clone", "-q", repo, clone);
+    expect(resolveGitCommonDirSync(clone)).toBe(realpathSync(join(clone, ".git")));
+    expect(resolveGitCommonDirSync(clone)).not.toBe(common);
+    expect(resolveGitCommonDirSync(tempDir())).toBeNull();
+    expect(resolveGitCommonDirSync(join(tempDir(), "missing"))).toBeNull();
+    // A GIT_DIR in the daemon env cannot redirect the answer (hardened env).
+    expect(resolveGitCommonDirSync(clone, { env: { ...process.env, GIT_DIR: join(repo, ".git") } })).toBe(realpathSync(join(clone, ".git")));
+    // git unavailable / empty output → null; a relative answer resolves against the cwd.
+    expect(resolveGitCommonDirSync(repo, { execFileSyncImpl: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); } })).toBeNull();
+    expect(resolveGitCommonDirSync(repo, { execFileSyncImpl: () => "\n" })).toBeNull();
+    expect(resolveGitCommonDirSync(repo, { execFileSyncImpl: () => ".git\n" })).toBe(common);
   });
 
   it("runGit passes an argument vector (no shell): metacharacters stay literal", async () => {
@@ -492,6 +515,54 @@ describe("verifyDeliveredSha: the delivered commit, not the HEAD at exit", () =>
     expect(await verifyDeliveredSha(wt.path, { commitSha: side, startHead, branch })).toMatchObject({ descendsFromStartHead: true, onBranch: false, reason: "not_on_worker_branch" });
     expect(await verifyDeliveredSha(wt.path, { commitSha: delivered, startHead, branch: "main" })).toMatchObject({ reason: "not_a_swarm_branch" });
     expect(await verifyDeliveredSha(wt.path, { commitSha: delivered, startHead: null, branch })).toMatchObject({ descendsFromStartHead: false });
+  });
+});
+
+describe("retained revoked branch: final HEAD report", () => {
+  it("inspectRetainedHead reads the branch head, checks it descends from the base and has commits", async () => {
+    const { repo, base } = makeRepo();
+    const wt = await ensureWorktree({ repoRoot: repo, runShort: RUN_SHORT, index: 1, baseSha: base });
+    const branch = swarmBranchName(RUN_SHORT, 1);
+    expect(await inspectRetainedHead(wt.path, { branch, baseSha: base }))
+      .toEqual({ headSha: base, descendsFromBase: true, hasCommits: false, reason: null });
+    const committed = commitFile(wt.path, "a.ts", "committed, never delivered\n");
+    expect(await inspectRetainedHead(wt.path, { branch, baseSha: base.slice(0, 8) }))
+      .toEqual({ headSha: committed, descendsFromBase: true, hasCommits: true, reason: null });
+    expect(await inspectRetainedHead(wt.path, { branch: "main", baseSha: base })).toMatchObject({ headSha: null, reason: "not_a_swarm_branch" });
+    expect(await inspectRetainedHead(join(repo, "nope"), { branch, baseSha: base })).toMatchObject({ reason: "worktree_missing" });
+    expect(await inspectRetainedHead(wt.path, { branch, baseSha: null })).toMatchObject({ headSha: committed, descendsFromBase: false, reason: "base_sha_unavailable" });
+  });
+
+  it("the cleanup pass reports a revoked worker's committed-but-undelivered HEAD; reportRetainedHeadOf never throws", async () => {
+    const { repo, base } = makeRepo();
+    const store = createSwarmAttemptStore({ path: join(tempDir(), "swarm-attempts.json") });
+    const manager = createSwarmWorktreeManager({ store, agentUuid: "agent-1", logger: silent, lockOptions: FAST_LOCK });
+    const wt = await manager.prepareWorktree({ payload: swarmPayload({ runUuid: RUN, workerUuid: "w-1", workerIndex: 1,
+      attemptUuid: "att-1-1", mode: "writable", baseSha: base, branch: swarmBranchName(RUN_SHORT, 1) }), cwd: repo });
+    const head = commitFile(wt.path, "a.ts", "a\n");
+    wt.cleanup();
+    const rest = {
+      getRun: vi.fn(async () => ({ ok: true, data: { status: "aggregating", mode: "writable", baseSha: base,
+        workers: [{ uuid: "w-1", worktreeState: "retained", revokedBranch: true }] } })),
+      reportWorktree: vi.fn(async () => ({ ok: true })),
+      reportRetainedHead: vi.fn(async () => ({ ok: true, data: { recorded: true } })),
+    };
+    await manager.cleanup({ rest });
+    expect(rest.reportRetainedHead.mock.calls).toEqual([["w-1", { headSha: head, descendsFromBase: true, hasCommits: true, reason: null }]]);
+    expect(existsSync(wt.path)).toBe(true);
+    // The handle's late-exit report uses the same check.
+    rest.reportRetainedHead.mockClear();
+    await wt.reportRetainedHead(rest);
+    expect(rest.reportRetainedHead).toHaveBeenCalledWith("w-1", expect.objectContaining({ headSha: head }));
+    // A non-revoked worker is not reported; a failing server is only logged.
+    rest.getRun.mockResolvedValue({ ok: true, data: { status: "aggregating", mode: "writable", baseSha: base,
+      workers: [{ uuid: "w-1", worktreeState: "retained", revokedBranch: false }] } });
+    rest.reportRetainedHead.mockClear();
+    await manager.cleanup({ rest });
+    expect(rest.reportRetainedHead).not.toHaveBeenCalled();
+    expect(await reportRetainedHeadOf({ reportRetainedHead: async () => { throw new Error("down"); } }, "w-1", wt.path,
+      { branch: wt.branch, baseSha: base }, { logger: silent })).toBeNull();
+    expect(await reportRetainedHeadOf({}, "w-1", wt.path, { branch: wt.branch, baseSha: base })).toBeNull();
   });
 });
 

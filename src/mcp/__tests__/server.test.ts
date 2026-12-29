@@ -250,6 +250,7 @@ const OLD_DEVELOPER_TOOLS = [
 const SWARM_READ_TOOLS = ["chorus_swarm_get_run", "chorus_swarm_list_events", "chorus_swarm_get_deliveries"];
 const SWARM_WRITE_TOOLS = [
   "chorus_swarm_propose_plan", "chorus_swarm_update_plan", "chorus_swarm_launch", "chorus_swarm_cancel", "chorus_swarm_finalize",
+  "chorus_swarm_list_executors",
 ];
 
 const OLD_ADMIN_TOOLS = [

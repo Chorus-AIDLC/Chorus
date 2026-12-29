@@ -58,7 +58,7 @@
 // (the worker runs as the same OS user and could edit ~/.gitconfig). A missing git binary or
 // a cwd outside a git repository fails the attempt with `not_a_git_repo`.
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync,
@@ -256,6 +256,31 @@ function samePath(a, b) {
 async function commonGitDir(repoRoot, opts) {
   const out = (await gitOk(["rev-parse", "--git-common-dir"], { ...opts, cwd: repoRoot })).trim();
   return isAbsolute(out) ? out : resolve(repoRoot, out);
+}
+
+/**
+ * add-swarm-cross-agent-delegation §5: the repository identity a daemon connection reports
+ * at connect time — the realpath of `git rev-parse --git-common-dir` for `cwd` (shared by a
+ * repository and every linked worktree of it), or null when `cwd` is not inside a git
+ * repository / git is unavailable. Synchronous (it runs once per served path while the SSE
+ * listener is built) and hardened like every other daemon git call; never throws.
+ * @param {string} cwd
+ * @param {{ execFileSyncImpl?: typeof execFileSync, env?: NodeJS.ProcessEnv, timeoutMs?: number }} [opts]
+ * @returns {string|null}
+ */
+export function resolveGitCommonDirSync(cwd, opts = {}) {
+  const run = opts.execFileSyncImpl ?? execFileSync;
+  try {
+    const out = String(run("git", [...GIT_HARDENING_ARGS, "rev-parse", "--git-common-dir"], {
+      cwd, encoding: "utf8", windowsHide: true, timeout: opts.timeoutMs ?? 5_000,
+      stdio: ["ignore", "pipe", "ignore"], env: sanitizedGitEnv(opts.env ?? process.env),
+    }) ?? "").trim();
+    if (!out) return null;
+    const absolute = isAbsolute(out) ? out : resolve(cwd, out);
+    try { return realpathSync.native(absolute); } catch { return resolve(absolute); }
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -475,6 +500,58 @@ export async function verifyAfterExit(rest, attemptUuid, verify, worktreePath, l
   }
   logger.warn(`[Chorus] swarm verify for delivery ${verify.deliveryUuid} could not be reported; the restart reconcile will retry`);
   return false;
+}
+
+/**
+ * The final HEAD of a revoked worker's retained branch (add-swarm-cross-agent-delegation §6):
+ * `refs/heads/<branch>` resolved in the worktree, whether it descends from the run's base SHA,
+ * and whether it carries a commit beyond the base. Only reads refs (no filter can run).
+ * @returns {Promise<{ headSha: string|null, descendsFromBase: boolean, hasCommits: boolean, reason: string|null }>}
+ */
+export async function inspectRetainedHead(path, { branch, baseSha }, opts = {}) {
+  const fail = (reason) => ({ headSha: null, descendsFromBase: false, hasCommits: false, reason });
+  if (typeof branch !== "string" || !branch.startsWith(SWARM_BRANCH_PREFIX)) return fail("not_a_swarm_branch");
+  if (!path || !existsSync(path)) return fail("worktree_missing");
+  let head;
+  let base;
+  try {
+    head = await runGit(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`], { ...opts, cwd: path });
+    base = SHA_RE.test(String(baseSha ?? ""))
+      ? await runGit(["rev-parse", "--verify", "--quiet", `${baseSha}^{commit}`], { ...opts, cwd: path })
+      : null;
+  } catch {
+    return fail("git_unavailable");
+  }
+  const headSha = head.code === 0 ? head.stdout.trim().toLowerCase() : null;
+  if (!headSha || !/^[0-9a-f]{40}$/.test(headSha)) return fail("branch_not_found");
+  const baseResolved = base && base.code === 0 ? base.stdout.trim().toLowerCase() : null;
+  if (!baseResolved) return { headSha, descendsFromBase: false, hasCommits: false, reason: "base_sha_unavailable" };
+  const descends = await isAncestor(path, baseResolved, headSha, opts);
+  return {
+    headSha,
+    descendsFromBase: descends === true,
+    hasCommits: headSha !== baseResolved,
+    reason: descends === true ? null : "not_descendant_of_base",
+  };
+}
+
+/**
+ * Report a revoked worker's retained-branch HEAD (`POST …/swarm-workers/:uuid/retained-head`).
+ * Called once the writer is gone: after a late exit report (the attempt had already ended on
+ * the server, e.g. revoked) and on the cleanup pass. The server ignores a worker that is not a
+ * retained revoked branch. Never throws; resolves the server's answer or null.
+ */
+export async function reportRetainedHeadOf(rest, workerUuid, path, { branch, baseSha }, { logger = NOOP_LOGGER, ...opts } = {}) {
+  if (typeof rest?.reportRetainedHead !== "function" || !workerUuid) return null;
+  try {
+    const check = await inspectRetainedHead(path, { branch, baseSha }, opts);
+    const result = await rest.reportRetainedHead(workerUuid, check);
+    if (!result?.ok) logger.warn(`[Chorus] swarm retained-head report for worker ${workerUuid} failed (${result?.status ?? "network"})`);
+    return result ?? null;
+  } catch (error) {
+    logger.warn(`[Chorus] swarm retained-head check for worker ${workerUuid} failed: ${error?.message ?? error}`);
+    return null;
+  }
 }
 
 /** True when the worktree lock names exactly this attempt and pid (restart reconcile ownership proof). */
@@ -1017,6 +1094,9 @@ export function createSwarmWorktreeManager(deps = {}) {
       /** After exit: check the DELIVERED commit the server names (`verify`) and report it. */
       verifyDelivery: (rest, attemptUuid, verify) =>
         verifyAfterExit(rest, attemptUuid, verify, wt.path, { startHead, branch: wt.branch }, { logger, ...gitOpts, ...deps.verifyOptions }),
+      /** After a LATE exit (the attempt had already ended, e.g. its executor was revoked): report the branch's final HEAD. */
+      reportRetainedHead: (rest) =>
+        reportRetainedHeadOf(rest, payload.workerUuid, wt.path, { branch: wt.branch, baseSha: payload.baseSha ?? null }, { logger, ...gitOpts }),
       cleanup: () => lock.release(),
     };
   }
@@ -1077,6 +1157,12 @@ export function createSwarmWorktreeManager(deps = {}) {
         }
         // Not merged: kept. A finished run that never marked it (cancelled) lists it as retained.
         const terminal = ["completed", "partially_failed", "failed", "cancelled"].includes(run.status);
+        // A revoked executor's retained branch: report its final HEAD once no writer holds the
+        // tree, so the owner has a daemon-verified SHA to authorise (the server dedupes per SHA).
+        if (worker.revokedBranch && run.mode === "writable" && !isLockHeld(record.path, { isRecordedAttempt, ...lockOpts })) {
+          await reportRetainedHeadOf(rest, record.workerUuid, record.path, { branch: record.branch, baseSha: run.baseSha ?? null },
+            { logger, ...gitOpts });
+        }
         if (terminal && state !== "retained") {
           await rest.reportWorktree?.(record.workerUuid, { state: "retained", reason: "unmerged" });
           outcomes.push({ ...record, action: "retained", reason: "unmerged" });

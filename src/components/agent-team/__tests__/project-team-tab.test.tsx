@@ -50,7 +50,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const projectTeam: ProjectAgentTeamDto = {
   projectUuid: "project-one", templateUuid: team.uuid, templateName: team.name, frozen: false, revision: 1, overrides: {}, myRoles: [], handoffWarning: null,
-  roles: { product: [], development: [], review: [], lead: [{ agentUuid: capable.uuid, agentName: capable.name, eligible: true, missingPermissions: [], hasProjectAccess: true, online: false, activeCount: 0 }] },
+  roles: { product: [], development: [], review: [], lead: [{ agentUuid: capable.uuid, agentName: capable.name, eligible: true, missingPermissions: [], hasProjectAccess: true, online: false, activeCount: 0 }], worker: [] },
 };
 const projectTemplate = { ...team, members: [{ role: "lead", agentUuid: capable.uuid, agentName: capable.name, eligible: true, missingPermissions: [] }] };
 
@@ -229,7 +229,7 @@ describe("personal project team controls", () => {
     let saved: ProjectAgentTeamDto = {
       ...projectTeam, templateUuid: frozen ? null : projectTeam.templateUuid, frozen,
       overrides: { development: ["deleted-agent"] },
-      roles: { product: [], development: [], review: [], lead: [] },
+      roles: { product: [], development: [], review: [], lead: [], worker: [] },
     };
     const user = setupProject(saved);
     authFetch.mockImplementation(async (url: string, init?: RequestInit) => {

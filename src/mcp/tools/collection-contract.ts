@@ -455,6 +455,7 @@ export const TOOL_COLLECTION_CLASSIFICATION = {
   chorus_swarm_get_deliveries: "non-collection",
   chorus_swarm_cancel: "non-collection",
   chorus_swarm_finalize: "non-collection",
+  chorus_swarm_list_executors: "non-collection",
   chorus_swarm_worker_context: "non-collection",
   chorus_swarm_heartbeat: "non-collection",
   chorus_swarm_progress: "non-collection",

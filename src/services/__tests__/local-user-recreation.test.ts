@@ -4,6 +4,15 @@ import { NextRequest } from "next/server";
 import type { User } from "@/generated/prisma/client";
 import { localAuth, makeLocalUser, password, rawToken } from "./local-user.fixture";
 
+// Swarm executor revocation (add-swarm-cross-agent-delegation §6): recorded, never touches the db.
+const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn(), afterCommit: vi.fn() }));
+vi.mock("@/services/swarm-revocation.service", () => ({
+  revokeForExecutor: async (...args: unknown[]) => {
+    swarmRevocation.revokeForExecutor(...args);
+    return { workerUuids: [], afterCommit: async () => { swarmRevocation.afterCommit(); } };
+  },
+}));
+
 const db = vi.hoisted(() => ({
   $transaction: vi.fn(), user: { findFirst: vi.fn(), findMany: vi.fn() },
   apiKey: { findUnique: vi.fn(), update: vi.fn() },

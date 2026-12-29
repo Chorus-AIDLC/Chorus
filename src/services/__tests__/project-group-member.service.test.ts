@@ -1,6 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fixture, auth, group, groupMember, project, localMember } from "./project-group.fixture";
 
+// Swarm executor revocation (add-swarm-cross-agent-delegation §6): recorded, never touches the db.
+const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn(), afterCommit: vi.fn() }));
+vi.mock("@/services/swarm-revocation.service", () => ({
+  revokeForExecutor: async (...args: unknown[]) => {
+    swarmRevocation.revokeForExecutor(...args);
+    return { workerUuids: [], afterCommit: async () => { swarmRevocation.afterCommit(); } };
+  },
+}));
+
 vi.mock("@/lib/prisma", async () => ({ prisma: (await import("./project-group.fixture")).fixture.prisma }));
 vi.mock("@/lib/event-bus", async () => ({ eventBus: (await import("./project-group.fixture")).events }));
 
@@ -68,6 +77,20 @@ describe("automatic group Admin presentation", () => {
 });
 
 describe("automatic group Admin mutations", () => {
+  it("re-checks every live-run owner on every child project for each roster change, including the first explicit Admin", async () => {
+    group("g", "private", false);
+    groupMember("g", "admin", "admin");
+    project("p");
+    project("q");
+    await addGroupMember(auth(), "g", "viewer", "editor");
+    await updateGroupMember(auth(), "g", "viewer", "viewer");
+    await removeGroupMember(auth(), "g", "viewer");
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledTimes(3);
+    for (const call of swarmRevocation.revokeForExecutor.mock.calls) {
+      expect(call[1]).toEqual({ companyUuid: "c", projectUuid: expect.arrayContaining(["p", "q"]), source: "project_access" });
+    }
+    expect(swarmRevocation.afterCommit).toHaveBeenCalledTimes(3);
+  });
   it.each([false, true])("blocks automatic Admin removal and demotion with an existing row: %s", async (existing) => {
     group("g", "private", false);
     if (existing) groupMember("g", "admin", "viewer");

@@ -21,6 +21,7 @@ const { mockPrisma, mockGetPreferences, mockCreateBatch } = vi.hoisted(() => ({
     comment: { findUnique: vi.fn() },
     task: { findFirst: vi.fn() },
     daemonConnection: { findMany: vi.fn() },
+    swarmAttempt: { groupBy: async () => [] },
     daemonExecution: { groupBy: vi.fn() },
     projectAgentCwdPreference: { findMany: vi.fn() },
     idea: { findFirst: vi.fn() },

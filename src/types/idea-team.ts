@@ -20,6 +20,16 @@ export interface IdeaTeamContextDto {
     productAgentUuid: string | null;
     roles: Record<AgentTeamRole, ProjectTeamMember[]>;
   } | null;
+  /**
+   * Owner-private and informational: on an UNMANAGED Idea, the caller's (or the caller's
+   * owner's) own Team roster on the Idea's project — what swarm executor recommendations read.
+   * It does not route the Idea (the unmanaged workflow applies). Null on managed Ideas (see
+   * `routing`) and when the caller has no Team on the project.
+   */
+  viewerTeam?: {
+    ownerUuid: string;
+    roles: Record<AgentTeamRole, ProjectTeamMember[]>;
+  } | null;
 }
 
 export interface IdeaTeamRecommendationDto {

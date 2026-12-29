@@ -964,6 +964,10 @@
         "lead": {
           "name": "Lead",
           "description": "Assign and resolve ideas, delegate tasks, gate proposals and tasks, and write completion reports."
+        },
+        "worker": {
+          "name": "Worker",
+          "description": "Run swarm workers for the main agent. Never routed for orchestration, product, review or handoff. Needs only the five read permissions."
         }
       }
     },
@@ -2733,7 +2737,12 @@
       "attempt_lost": "Attempt lost",
       "attempt_timed_out": "Attempt timed out",
       "request_created": "Goal requested",
-      "launched": "Launched by the agent"
+      "launched": "Launched by the agent",
+      "executor_revoked": "executor revoked",
+      "swarm_delegation_dispatched": "delegated",
+      "revoked_merge_authorized": "revoked merge allowed",
+      "revoked_branch_head": "retained branch verified",
+      "revoked_branch_unverified": "retained branch not verified"
     },
     "eligibility": {
       "checking": "Checking whether a swarm is available…",
@@ -2760,7 +2769,13 @@
       "not_main_agent": "Only the main agent can do this",
       "no_capable_daemon": "No swarm-capable daemon is online for the main agent",
       "no_root_idea": "The target is not linked to an Idea",
-      "unauthorized": "Your session expired. Sign in again"
+      "unauthorized": "Your session expired. Sign in again",
+      "executor_not_same_owner": "Workers can only run on agents with the same owner as the main agent.",
+      "executor_not_in_pool": "That agent is not in this run's agent pool.",
+      "executor_ineligible": "That agent cannot run here (no project access, or its owner is inactive).",
+      "revoked_merge_unconfirmed": "This worker's executor was revoked; its kept branch can only be merged after the owner allows it.",
+      "revoked_branch_unverified": "The kept branch has no verified commit yet (or it changed). Wait for the executor's daemon to report it, then review again.",
+      "revoked_merge_unauthorized": "The owner has not allowed merging this kept branch at its verified commit."
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3005,7 +3020,11 @@
       "completed": "All workers are done; the agent is reviewing the results",
       "finalized": "The agent wrote the final result",
       "cancelled": "The swarm was cancelled",
-      "withReason": "{text}: {reason}"
+      "withReason": "{text}: {reason}",
+      "executor_revoked": "{worker}'s executor lost access",
+      "revoked_merge_authorized": "The owner allowed merging {worker}'s kept branch",
+      "revoked_branch_head": "The daemon verified the final commit of {worker}'s kept branch",
+      "revoked_branch_unverified": "The daemon could not verify {worker}'s kept branch"
     },
     "cancel": {
       "run": "Cancel run",
@@ -3047,6 +3066,7 @@
         "deadline_exceeded": "the deadline passed",
         "heartbeat_stalled": "the heartbeat stopped",
         "not_received": "the daemon never received it",
+        "other": "Other",
         "connection_unreachable": "the daemon connection was lost",
         "daemon_restart": "the daemon restarted",
         "superseded": "replaced by a newer attempt",
@@ -3066,7 +3086,11 @@
         "aggregation_timeout": "the main agent did not finalize within 24 hours",
         "worktree_dirty": "the worktree has uncommitted changes",
         "start_head_diverged": "the worktree HEAD no longer descends from the base commit",
-        "writable_requires_yolo": "the daemon runs in chorus mode (readonly only); writable needs a yolo daemon"
+        "writable_requires_yolo": "the daemon runs in chorus mode (readonly only); writable needs a yolo daemon",
+        "executor_revoked": "the executor's access was revoked",
+        "executor_repo_mismatch": "the executor is not on the main agent's repository",
+        "no_capable_daemon": "no capable agent computer",
+        "project_access_lost": "project access was lost"
       },
       "worktree": {
         "active": "active",
@@ -3098,6 +3122,93 @@
     "sessionLink": {
       "partOf": "Part of swarm: {goal}"
     },
-    "theAgentSubject": "The agent"
+    "theAgentSubject": "The agent",
+    "executor": {
+      "label": "Executor",
+      "unknown": "Unknown agent",
+      "kind": {
+        "research": "Research",
+        "development": "Development",
+        "review": "Review"
+      },
+      "source": {
+        "plan": "Assigned",
+        "recommended": "Recommended",
+        "default": "Default"
+      },
+      "enforcement": "Read-only: {readonly} · Budget: {budget}",
+      "enforcementPending": "Enforcement known once it starts",
+      "reconfirm": "An executor changed in this plan version. Confirm the plan again before it runs.",
+      "enforcementWritable": "Writable · Budget: {budget}",
+      "teamRole": "Team role",
+      "kindLabel": "Worker kind"
+    },
+    "agents": {
+      "title": "Agents",
+      "hint": "Workers may run on the selected agents. The assignee is always included.",
+      "selected": "{count, plural, one {# agent selected} other {# agents selected}}",
+      "loading": "Loading your agents…",
+      "teamPaused": "The Team is paused for this idea, so the assignee runs every worker.",
+      "group": {
+        "assignee": "Assignee",
+        "worker": "Team · Worker",
+        "development": "Team · Development",
+        "review": "Team · Review",
+        "product": "Team · Product",
+        "other": "Your other agents"
+      },
+      "online": "Online",
+      "offline": "Offline",
+      "fixed": "Always included",
+      "capable": "Swarm-capable",
+      "notCapable": "Not swarm-capable",
+      "load": "{count, plural, =0 {idle} one {# active} other {# active}}",
+      "reason": {
+        "ineligible": "Cannot run here: no project access, or its owner is inactive",
+        "offline": "Offline: start this agent's daemon to select it",
+        "not_capable": "Its daemon cannot run swarm workers for this mode"
+      }
+    },
+    "diagnostic": {
+      "title": "Exit diagnostic",
+      "exitCode": "exit code {code}",
+      "signal": "signal {signal}"
+    },
+    "revoked": {
+      "title": "Branch kept after the executor's access was revoked",
+      "description": "The executor started on {branch} and then lost access. The branch and worktree are kept and are never merged unless the owner allows it.",
+      "merge": "Allow merge",
+      "confirmTitle": "Allow merging this branch?",
+      "confirmDescription": "The main agent will be allowed to merge commit {sha} of {branch} from {worker} when it finalizes the run. It may merge only that exact commit. The work was done by an executor whose access was later revoked, so review it first.",
+      "keep": "Keep it unmerged",
+      "confirmed": "Merge allowed. The main agent merges this commit when it finalizes the run.",
+      "confirmedBadge": "Merge allowed",
+      "ownerOnly": "Only the main agent's owner can allow this merge.",
+      "closed": "This run can no longer merge branches.",
+      "finalizeNote": "Allowing the merge does not merge anything now: the main agent merges the allowed commit itself when it finalizes the run.",
+      "verifiedSha": "Verified commit: {sha}",
+      "pending": "Waiting for the executor's daemon to report the branch's final commit. The merge can be allowed once it is verified.",
+      "noCommits": "The branch has no commit beyond the run's base, so there is nothing to merge."
+    }
+  },
+  "ideaTeamSection": {
+    "title": "Team",
+    "state": {
+      "active": "Active",
+      "paused": "Paused",
+      "unmanaged": "Unmanaged"
+    },
+    "pausedBecause": "Paused: {reason}",
+    "reason": {
+      "orchestrator_ineligible": "the orchestrator can no longer edit this project's ideas",
+      "unknown": "unknown reason"
+    },
+    "orchestrator": "Orchestrator",
+    "productDelegate": "Product delegate",
+    "noProductDelegate": "Not delegated",
+    "none": "None",
+    "onlinePerRole": "Online agents per role",
+    "onlineCount": "{online}/{total} online",
+    "unmanagedHint": "This Idea is not Team-managed. Swarm executor recommendations still come from your Team on this project."
   }
 }

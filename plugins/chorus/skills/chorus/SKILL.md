@@ -209,7 +209,17 @@ Chorus renders the link as a compact citation: hover or keyboard focus reveals t
 
 ### Swarm Runs
 
-A swarm run fans a Task, Idea or Proposal you own out to parallel worker processes of your own agent (readonly or writable, at most 8). A human confirms every agent-proposed plan, or submits a goal request (`swarm_requested` wake) that you plan and launch with `chorus_swarm_launch`; you are woken once with `swarm_run_completed` and then aggregate and finalize. Full flow and the worker contract: the develop skill, section "Swarm Runs".
+Three terms that are easy to confuse:
+
+| Term | Meaning |
+|------|---------|
+| **Chorus Team** | Your owner's per-project role configuration (product / development / review / lead / worker). It decides who owns work: who an Idea, Task or review is assigned or delegated to. |
+| **sub-agent** | An in-host child agent of your own harness (Claude Code Agent Teams, Codex subagents). Not a Chorus concept. |
+| **swarm worker** | One daemon-executed shard of a Chorus swarm run. Its **executor** is you (the run's **main agent**) by default, or another agent of your same owner. |
+
+**Team or swarm?** If one party must own the work end to end, use Team delegation (assign / delegate). If several parties should work in parallel and you merge the results, use a swarm. They nest: a Team-assigned developer may swarm its own Task. Pick executors with `chorus_swarm_list_executors` (leave executors empty for the server to fill, or use its per-worker `workers[]` preview; never copy one recommendation into many workers); never reassign inside a run. Swarm review workers produce evidence, never a VERDICT. YOLO never auto-confirms an agent-proposed plan.
+
+A swarm run fans a Task, Idea or Proposal you own out to parallel swarm workers (readonly or writable, at most 8). A human confirms every agent-proposed plan, or submits a goal request (`swarm_requested` wake) that you plan and launch with `chorus_swarm_launch`; you are woken once with `swarm_run_completed` and then aggregate and finalize. Full flow and the worker contract: the develop skill, section "Swarm Runs".
 
 | Tool | Who | Purpose |
 |------|-----|---------|
@@ -221,6 +231,7 @@ A swarm run fans a Task, Idea or Proposal you own out to parallel worker process
 | `chorus_swarm_get_deliveries` | main agent or reader (`task:read`) | Accepted and late deliveries |
 | `chorus_swarm_cancel` | main agent (`task:write`) | Cancel the run or one worker |
 | `chorus_swarm_finalize` | main agent (`task:write`) | Finalize an `aggregating` run with a linked summary |
+| `chorus_swarm_list_executors` | main agent (`task:write`) | Read-only: same-owner agents you may delegate workers to, with a per-kind Team recommendation |
 | `chorus_swarm_worker_context` / `_progress` / `_heartbeat` / `_deliver` | worker token (`chw_`) only | The worker's assignment, notes, liveness and its single delivery |
 
 ### Assignments

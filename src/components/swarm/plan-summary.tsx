@@ -9,7 +9,8 @@ import { useTranslations } from "next-intl";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { useSwarmFormat } from "./swarm-format";
-import { SWARM_PILL } from "./swarm-status";
+import { SWARM_CALLOUT, SWARM_PILL } from "./swarm-status";
+import { ExecutorCell, executorInfoOf, type ExecutorInfo } from "./executor-chip";
 
 export type UsdEnforcement = "enforced" | "estimate";
 
@@ -69,7 +70,7 @@ export interface PlanSummaryData {
   goal: string;
   mode: string;
   baseSha: string | null;
-  workers: Array<{ key: string; index: number; goal: string; expectedOutput: string; writeScope: string[] }>;
+  workers: Array<{ key: string; index: number; goal: string; expectedOutput: string; writeScope: string[]; executor?: ExecutorInfo | null }>;
   workerTimeoutSec: number;
   maxAttemptsPerWorker: number;
   dispatchWaitSec: number;
@@ -82,13 +83,20 @@ export interface PlanSummaryData {
 export function planSummaryFromRun(run: {
   goal: string; mode: string; baseSha: string | null; workerTimeoutSec: number; maxAttemptsPerWorker: number; dispatchWaitSec: number;
   budgetTokens: number | null; workerBudgetTokens: number | null; workerBudgetUsd: number | null;
-  workers: Array<{ uuid: string; index: number; goal: string; expectedOutput: string; writeScope: string[] }>;
+  workers: Array<{
+    uuid: string; index: number; goal: string; expectedOutput: string; writeScope: string[];
+    executorAgentUuid?: string | null; executorName?: string | null; executorTeamRoles?: string[] | null; kind?: string | null; executorSource?: string | null;
+    currentAttempt?: number;
+    attempts?: Array<{ attempt: number; readonlyEnforcement: string | null; budgetEnforcement: string | null }>;
+  }>;
 }): PlanSummaryData {
   return {
     goal: run.goal,
     mode: run.mode,
     baseSha: run.baseSha,
-    workers: run.workers.map((w) => ({ key: w.uuid, index: w.index, goal: w.goal, expectedOutput: w.expectedOutput, writeScope: w.writeScope })),
+    workers: run.workers.map((w) => ({
+      key: w.uuid, index: w.index, goal: w.goal, expectedOutput: w.expectedOutput, writeScope: w.writeScope, executor: executorInfoOf(w),
+    })),
     workerTimeoutSec: run.workerTimeoutSec,
     maxAttemptsPerWorker: run.maxAttemptsPerWorker,
     dispatchWaitSec: run.dispatchWaitSec,
@@ -103,11 +111,14 @@ export function PlanSummary({
   clientType,
   showGoal = true,
   planVersion,
+  executorsChanged = false,
 }: {
   plan: PlanSummaryData;
   clientType: string | null | undefined;
   showGoal?: boolean;
   planVersion?: number;
+  /** The latest version changed a worker's executor: the plan must be confirmed again. */
+  executorsChanged?: boolean;
 }) {
   const t = useTranslations("swarm");
   const f = useSwarmFormat();
@@ -121,6 +132,11 @@ export function PlanSummary({
           <span className="text-muted-foreground">{t("plan.version", { version: planVersion })}</span>
         )}
       </div>
+      {executorsChanged && (
+        <p className={cn(SWARM_CALLOUT.AMBER, "px-3 py-2")} role="status" data-testid="swarm-executor-reconfirm">
+          {t("executor.reconfirm")}
+        </p>
+      )}
       {showGoal && <p className="min-w-0 whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]" data-testid="swarm-plan-summary-goal">{plan.goal}</p>}
       <ol className="flex min-w-0 flex-col gap-2">
         {plan.workers.map((worker) => (
@@ -130,6 +146,7 @@ export function PlanSummary({
               {worker.goal}
             </p>
             <p className="mt-1 min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{t("planSummary.expects", { output: worker.expectedOutput })}</p>
+            {worker.executor && <ExecutorCell executor={worker.executor} mode={plan.mode} className="mt-2" />}
             {writable && worker.writeScope.length > 0 && (
               <p className="mt-1 min-w-0 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{t("planSummary.scope", { scope: worker.writeScope.join(", ") })}</p>
             )}

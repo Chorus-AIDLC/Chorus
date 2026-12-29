@@ -5,6 +5,15 @@ import type { AuthContext } from "@/types/auth";
 // ===== In-memory store with a per-project lock emulating SELECT … FOR UPDATE =====
 interface Row { uuid: string; projectUuid: string; userUuid: string; companyUuid: string; role: string }
 
+// Swarm executor revocation (add-swarm-cross-agent-delegation §6): recorded, never touches the db.
+const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn(), afterCommit: vi.fn() }));
+vi.mock("@/services/swarm-revocation.service", () => ({
+  revokeForExecutor: async (...args: unknown[]) => {
+    swarmRevocation.revokeForExecutor(...args);
+    return { workerUuids: [], afterCommit: async () => { swarmRevocation.afterCommit(); } };
+  },
+}));
+
 const state = vi.hoisted(() => ({
   visibility: "public" as string,
   members: [] as Row[],
@@ -334,6 +343,11 @@ describe("removeMember", () => {
     expect(roles()).not.toHaveProperty("u-v");
     expect(mockCreateActivityInTx).toHaveBeenCalledWith(lastTx.tx, expect.objectContaining({ action: "project_member_removed" }));
     expect(mockEventBus.emitProjectAccessChanged).toHaveBeenCalledWith({ companyUuid: C, projectUuid: P, userUuids: ["u-v"] });
+    // Every live-run owner of the project is re-checked (and revoked) in the same transaction.
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledWith(lastTx.tx, {
+      companyUuid: C, projectUuid: P, source: "project_access",
+    });
+    expect(swarmRevocation.afterCommit).toHaveBeenCalled();
   });
 
   it("404s an unknown member", async () => {

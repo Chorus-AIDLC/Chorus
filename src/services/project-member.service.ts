@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 import { eventBus } from "@/lib/event-bus";
 import { ApiError } from "@/lib/api-handler";
 import * as activityService from "@/services/activity.service";
+import { revokeForExecutor, type ExecutorRevocationResult } from "@/services/swarm-revocation.service";
 import {
   invalidateProjectAccessCache,
   isProjectMemberRole,
@@ -120,10 +121,16 @@ async function mutateUnderLock<T>(
 ): Promise<T> {
   await requireProjectOperation(auth, projectUuid, op);
 
-  const { result, publish, changedUserUuids } = await prisma.$transaction(async (tx) => {
+  const { result, publish, changedUserUuids, revocation } = await prisma.$transaction(async (tx) => {
     await lockProjectAccess(tx, auth.companyUuid, projectUuid);
     const project = await assertOperationUnderLock(tx, auth, projectUuid, op);
     const out = await fn(tx, project);
+    // Every committed ACL change (membership, demotion, visibility, the first explicit Admin
+    // ending the implicit one) re-checks every owner behind a live swarm run of the project:
+    // whoever fell below viewer has the workers of their agents revoked in this transaction.
+    const revocation: ExecutorRevocationResult | undefined = out.changedUserUuids
+      ? await revokeForExecutor(tx, { companyUuid: auth.companyUuid, projectUuid, source: "project_access" })
+      : undefined;
     let publish: (() => void) | undefined;
     if (out.activity) {
       ({ publish } = await activityService.createActivityInTx(tx, {
@@ -137,7 +144,7 @@ async function mutateUnderLock<T>(
         value: out.activity.value,
       }));
     }
-    return { result: out.result, publish, changedUserUuids: out.changedUserUuids };
+    return { result: out.result, publish, changedUserUuids: out.changedUserUuids, revocation };
   });
 
   if (changedUserUuids) {
@@ -153,6 +160,7 @@ async function mutateUnderLock<T>(
     });
   }
   publish?.();
+  await revocation?.afterCommit();
   return result;
 }
 

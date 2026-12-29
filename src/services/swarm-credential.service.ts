@@ -18,6 +18,7 @@ import { eventBus } from "@/lib/event-bus";
 import logger from "@/lib/logger";
 import { isAgentOwnerEligible } from "@/lib/api-key";
 import { computeEffectivePermissions } from "@/lib/authz/permissions";
+import { canActorAccessProject } from "@/services/project-access.service";
 import { SWARM_WORKER_READ_PERMISSIONS, type SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
 import { SWARM_WORKER_TRIGGER, hasSwarmToken, redactSwarmTurnPayload } from "@/services/swarm-turn-payload";
 import type { Prisma } from "@/generated/prisma/client";
@@ -39,16 +40,50 @@ export function hashWorkerToken(raw: string): string {
   return createHash("sha256").update(raw).digest("hex");
 }
 
-/** `<agent name> · worker <n>` — the audit label of every worker action. */
-export function swarmWorkerLabel(agentName: string | null | undefined, workerIndex: number | null | undefined): string {
-  return `${agentName || "agent"} · worker ${workerIndex ?? "?"}`;
+/**
+ * `<executor> · worker <n>` — the audit label of every worker action — plus
+ * ` (delegated by <main agent>)` when the worker runs on another agent than the run's
+ * main agent (add-swarm-cross-agent-delegation §7). Pass `delegatedBy` only then.
+ */
+export function swarmWorkerLabel(
+  agentName: string | null | undefined,
+  workerIndex: number | null | undefined,
+  delegatedBy?: string | null,
+): string {
+  const label = `${agentName || "agent"} · worker ${workerIndex ?? "?"}`;
+  return delegatedBy ? `${label} (delegated by ${delegatedBy})` : label;
+}
+
+/** The run's main agent, plus its name when it is not the executor (a delegated worker). */
+export interface SwarmDelegator {
+  initiatorAgentUuid: string;
+  /** The main agent's name, or null when the worker is not delegated. */
+  initiatorName: string | null;
+}
+
+type AgentNameReader = { agent: { findFirst: Tx["agent"]["findFirst"] } };
+
+/**
+ * Who delegated a worker: the run's main agent and, when it differs from the executor,
+ * its name for the `(delegated by …)` label. One read, only for a delegated worker.
+ */
+export async function resolveSwarmDelegator(
+  db: AgentNameReader,
+  run: { companyUuid: string; mainAgentUuid: string },
+  executorAgentUuid: string,
+): Promise<SwarmDelegator> {
+  if (run.mainAgentUuid === executorAgentUuid) return { initiatorAgentUuid: run.mainAgentUuid, initiatorName: null };
+  const agent = await db.agent.findFirst({ where: { uuid: run.mainAgentUuid, companyUuid: run.companyUuid }, select: { name: true } });
+  return { initiatorAgentUuid: run.mainAgentUuid, initiatorName: agent?.name || "agent" };
 }
 
 /**
- * Audit identity of a worker request, derived only from the credential-bound context:
- * Activity `sessionName` and event `actorLabel` are the same `<agent> · worker <n>`.
+ * Audit identity of a worker request, derived only from the credential-bound context and
+ * the run's main agent: the actor is the executor (the credential's agent); Activity
+ * `sessionName` and event `actorLabel` are the same `<executor> · worker <n>` label, with
+ * ` (delegated by <main agent>)` for a delegated worker.
  */
-export function swarmWorkerAudit(auth: SwarmWorkerAuthContext): {
+export function swarmWorkerAudit(auth: SwarmWorkerAuthContext, delegator?: SwarmDelegator | null): {
   actorType: "agent";
   actorUuid: string;
   sessionName: string;
@@ -56,8 +91,10 @@ export function swarmWorkerAudit(auth: SwarmWorkerAuthContext): {
   runUuid: string;
   workerUuid: string;
   attempt: number;
+  initiatorAgentUuid: string;
+  executorAgentUuid: string;
 } {
-  const label = swarmWorkerLabel(auth.agentName, auth.swarmWorker.workerIndex);
+  const label = swarmWorkerLabel(auth.agentName, auth.swarmWorker.workerIndex, delegator?.initiatorName);
   return {
     actorType: "agent",
     actorUuid: auth.actorUuid,
@@ -66,6 +103,8 @@ export function swarmWorkerAudit(auth: SwarmWorkerAuthContext): {
     runUuid: auth.swarmWorker.runUuid,
     workerUuid: auth.swarmWorker.workerUuid,
     attempt: auth.swarmWorker.attempt,
+    initiatorAgentUuid: delegator?.initiatorAgentUuid ?? auth.actorUuid,
+    executorAgentUuid: auth.actorUuid,
   };
 }
 
@@ -191,7 +230,15 @@ export async function revokeForRun(
 // ===== Validation =====
 
 export type StaleReason =
-  | "revoked" | "expired" | "superseded" | "worker_terminal" | "run_not_running" | "worker_missing" | "agent_ineligible";
+  | "revoked" | "expired" | "superseded" | "worker_terminal" | "run_not_running" | "worker_missing" | "agent_ineligible"
+  // add-swarm-cross-agent-delegation §6: the main agent's or the executor's owner no longer
+  // has ≥ viewer access to the run's project, checked on every request;
+  | "project_access_lost"
+  // the attempt was revoked by `revokeForExecutor` (its worker failed `executor_revoked`).
+  | "executor_revoked";
+
+/** Worker failure reason written by `revokeForExecutor` (swarm-revocation.service). */
+export const EXECUTOR_REVOKED_REASON = "executor_revoked";
 
 export type WorkerTokenValidation =
   | { ok: SwarmWorkerAuthContext }
@@ -201,20 +248,47 @@ export type WorkerTokenValidation =
 const TERMINAL_WORKER = new Set(["succeeded", "failed", "cancelled"]);
 
 /**
+ * Revoke the attempt credential of a token rejected `project_access_lost`. Best effort: a
+ * failure is logged and the request is still rejected (the check repeats on every request).
+ */
+async function revokeLostAccessCredential(credential: SwarmWorkerCredentialRow, now: Date): Promise<void> {
+  try {
+    await prisma.$transaction((tx) => revokeForAttempt(tx, {
+      companyUuid: credential.companyUuid, workerUuid: credential.workerUuid, attempt: credential.attempt,
+    }, now));
+  } catch (error) {
+    credentialLogger.error({ err: error, credentialUuid: credential.uuid }, "Failed to revoke a project_access_lost worker credential");
+  }
+}
+
+/**
  * Resolve a `chw_` bearer token. `null` for an unknown hash (write nothing); `stale` for a
  * known credential that no longer authenticates (revoked, expired, superseded attempt,
- * terminal worker, ended run, removed or ineligible agent); `ok` otherwise, with an agent
- * context whose permissions are the agent's own ∩ the five `:read` bits.
+ * terminal worker, ended run, removed or ineligible agent, lost project access of either
+ * owner, revoked executor); `ok` otherwise, with an agent context whose permissions are the
+ * agent's own ∩ the five `:read` bits.
  */
 export async function validateWorkerToken(raw: string, now: Date = new Date()): Promise<WorkerTokenValidation> {
   if (!raw.startsWith(WORKER_TOKEN_PREFIX) || raw.length > MAX_TOKEN_LENGTH) return null;
   const credential = await prisma.swarmWorkerCredential.findUnique({ where: { tokenHash: hashWorkerToken(raw) } });
   if (!credential) return null;
   const stale = (reason: StaleReason) => ({ stale: credential, reason });
-  if (credential.revokedAt) return stale("revoked");
+  const { companyUuid } = credential;
+  if (credential.revokedAt) {
+    // The revocation marker of `revokeForExecutor`: the worker failed `executor_revoked`
+    // for this very attempt.
+    const revokedWorker = await prisma.swarmWorker.findFirst({
+      where: { uuid: credential.workerUuid, companyUuid },
+      select: { failureReason: true, currentAttempt: true },
+    });
+    return stale(
+      revokedWorker?.failureReason === EXECUTOR_REVOKED_REASON && revokedWorker.currentAttempt === credential.attempt
+        ? "executor_revoked"
+        : "revoked",
+    );
+  }
   if (credential.expiresAt.getTime() <= now.getTime()) return stale("expired");
 
-  const { companyUuid } = credential;
   const [worker, run, agent] = await Promise.all([
     prisma.swarmWorker.findFirst({
       where: { uuid: credential.workerUuid, runUuid: credential.runUuid, companyUuid },
@@ -222,7 +296,7 @@ export async function validateWorkerToken(raw: string, now: Date = new Date()): 
     }),
     prisma.swarmRun.findFirst({
       where: { uuid: credential.runUuid, companyUuid },
-      select: { status: true, rootIdeaUuid: true },
+      select: { status: true, rootIdeaUuid: true, projectUuid: true, mainAgentUuid: true },
     }),
     prisma.agent.findFirst({
       where: { uuid: credential.agentUuid, companyUuid },
@@ -234,6 +308,17 @@ export async function validateWorkerToken(raw: string, now: Date = new Date()): 
   if (TERMINAL_WORKER.has(worker.status)) return stale("worker_terminal");
   if (run.status !== "running") return stale("run_not_running");
   if (!agent || !(await isAgentOwnerEligible(agent))) return stale("agent_ineligible");
+  // Both owners — the main agent's (A) and the executor's (B) — must still see the
+  // project. Agents resolve to their owner's membership, so this is the owner check.
+  const subjects = [...new Set([run.mainAgentUuid, agent.uuid])];
+  for (const agentUuid of subjects) {
+    if (!(await canActorAccessProject(companyUuid, { type: "agent", uuid: agentUuid }, run.projectUuid, "viewer"))) {
+      // Permanent: the attempt's credential is revoked (and its token scrubbed) at the first
+      // rejection, so re-granting access later never revives it.
+      await revokeLostAccessCredential(credential, now);
+      return stale("project_access_lost");
+    }
+  }
 
   const effective = computeEffectivePermissions(agent.roles, agent.permissions);
   const context: AgentAuthContext = {
@@ -281,14 +366,19 @@ export async function recordStaleRejection(
     const { appendEvent, lockRun } = await import("@/services/swarm-run.service");
     const result = await prisma.$transaction(async (tx) => {
       const run = await lockRun(tx, credential.companyUuid, credential.runUuid);
-      const [worker, agent] = await Promise.all([
+      const [worker, agent, delegator] = await Promise.all([
         tx.swarmWorker.findFirst({ where: { uuid: credential.workerUuid, companyUuid: credential.companyUuid }, select: { index: true } }),
         tx.agent.findFirst({ where: { uuid: credential.agentUuid, companyUuid: credential.companyUuid }, select: { name: true } }),
+        resolveSwarmDelegator(tx, run, credential.agentUuid),
       ]);
       const { duplicate } = await appendEvent(tx, run, {
         type: "delivery_rejected_stale",
         dedupeKey,
-        actor: { actorType: "worker", actorUuid: credential.agentUuid, actorLabel: swarmWorkerLabel(agent?.name, worker?.index) },
+        actor: {
+          actorType: "worker",
+          actorUuid: credential.agentUuid,
+          actorLabel: swarmWorkerLabel(agent?.name, worker?.index, delegator.initiatorName),
+        },
         workerUuid: credential.workerUuid,
         attempt: credential.attempt,
         payload: {

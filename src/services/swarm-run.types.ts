@@ -27,6 +27,21 @@ export const SWARM_ERROR_STATUS = {
   writable_requires_yolo: 409,
   no_agent_owner: 422,
   no_root_idea: 422,
+  // add-swarm-cross-agent-delegation §3 (assertExecutorsValid, checked in this order):
+  // a pool member or executor whose owner differs from the main agent's owner;
+  executor_not_same_owner: 403,
+  // an executor outside the run's candidate pool (or a pool wider than the authorised one);
+  executor_not_in_pool: 422,
+  // an executor that is not eligible (owner inactive, or no project access).
+  executor_ineligible: 422,
+  // §6: finalize lists a `revokedBranch` worker as merged without `confirmRevokedMerge`.
+  revoked_merge_unconfirmed: 409,
+  // §6: a revoked worker's retained branch has no daemon-verified SHA yet (pending the
+  // executor daemon's final-HEAD report), or the reported HEAD has no commit to merge.
+  revoked_branch_unverified: 409,
+  // §6: finalize lists a `revokedBranch` worker whose verified SHA the main agent's owner has not
+  // authorised (`revoked_merge_authorized`), or names a SHA other than the authorised one.
+  revoked_merge_unauthorized: 409,
 } as const;
 
 export type SwarmErrorCode = keyof typeof SWARM_ERROR_STATUS;
@@ -142,16 +157,35 @@ export const BASE_SHA_RE = /^[0-9a-f]{7,40}$/;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 
+export const SWARM_WORKER_KINDS = ["research", "development", "review"] as const;
+export type SwarmWorkerKind = (typeof SWARM_WORKER_KINDS)[number];
+
+/** Where a worker's executor came from: the plan, the recommender, or the main-agent default. */
+export const SWARM_EXECUTOR_SOURCES = ["plan", "recommended", "default"] as const;
+export type SwarmExecutorSource = (typeof SWARM_EXECUTOR_SOURCES)[number];
+
+/** Max agents in a run's candidate pool (the main agent included). */
+export const MAX_CANDIDATE_AGENTS = 50;
+
+const agentUuid = z.string().uuid().transform((value) => value.toLowerCase());
+const candidateAgentUuids = z.array(agentUuid).max(MAX_CANDIDATE_AGENTS);
+
 export const swarmWorkerPlanSchema = z.object({
   goal: text(4000),
   input: z.unknown().optional(),
   expectedOutput: text(4000),
   writeScope: z.array(text(500)).max(50).optional(),
+  /** The agent whose daemon runs this worker; omitted / null = the main agent. */
+  executorAgentUuid: agentUuid.nullable().optional(),
+  kind: z.enum(SWARM_WORKER_KINDS).optional(),
 });
 
 /**
  * A plan card. Unknown keys (e.g. a client-supplied `mainAgentUuid`, `mainSessionId`,
- * `executionHost`) are stripped: those values are resolved server-side only.
+ * `executionHost`) are stripped: the main agent, the wake anchor and every execution place
+ * are resolved server-side only. The plan MAY name per-worker executors and a candidate pool;
+ * the server validates both (same owner as the main agent, pool membership, eligibility) and
+ * never substitutes another executor.
  */
 export const swarmPlanSchema = z.object({
   goal: text(4000),
@@ -164,6 +198,8 @@ export const swarmPlanSchema = z.object({
   workerBudgetTokens: z.number().int().positive().nullable().optional(),
   workerBudgetUsd: z.number().positive().max(10_000).nullable().optional(),
   baseSha: z.string().trim().nullable().optional(),
+  /** Agents the workers may be assigned to; the main agent is always added. */
+  candidateAgentUuids: candidateAgentUuids.optional(),
   workers: z.array(swarmWorkerPlanSchema).min(1).max(SWARM_LIMITS.maxWorkers),
 }).superRefine((plan, ctx) => {
   if (plan.workers.length > plan.maxWorkers) {
@@ -233,6 +269,8 @@ export const MIN_WORKER_BUDGET_USD = 0.05;
 export const swarmRequestSchema = z.object({
   goal: text(4000),
   budgetTier: z.enum(SWARM_BUDGET_TIER_NAMES).default(DEFAULT_BUDGET_TIER),
+  /** The human-selected candidate pool (accepted only from the main agent's owner). */
+  candidateAgentUuids: candidateAgentUuids.optional(),
 });
 export type SwarmRequestInput = z.input<typeof swarmRequestSchema>;
 export type SwarmRequest = z.output<typeof swarmRequestSchema>;
@@ -319,6 +357,13 @@ export const finalizeSchema = z.object({
    * `mergedWorkerUuids` there is rejected `invalid_summary`.
    */
   mergedWorkerUuids: z.array(z.string().min(1)).max(SWARM_LIMITS.maxWorkers).default([]),
+  /**
+   * add-swarm-cross-agent-delegation §6: required to list a worker whose executor was
+   * revoked with a retained branch (`revokedBranch`) as merged. Not sufficient on its own:
+   * finalize also requires the owner's `revoked_merge_authorized` event for the branch's
+   * daemon-verified SHA, and the merged SHA must equal it (swarm-retained-branch).
+   */
+  confirmRevokedMerge: z.boolean().default(false),
   /** Writable: workers whose branch could not be merged; each becomes a `conflict` run event. */
   conflicts: z.array(z.object({
     workerUuid: z.string().min(1),
@@ -397,6 +442,7 @@ export interface SwarmAttemptDTO {
   credentialIsolation: string | null;
   cliVersion: string | null;
   failureReason: string | null;
+  executorAgentUuid: string;
   createdAt: string;
 }
 
@@ -416,6 +462,20 @@ export interface SwarmWorkerDTO {
   worktreePath: string | null;
   worktreeState: string | null;
   acceptedDeliveryUuid: string | null;
+  /** The agent whose daemon runs this worker (the main agent unless delegated). */
+  executorAgentUuid: string;
+  executorName: string | null;
+  /**
+   * The executor's roles in the main agent's owner's project Team ([] = none). Owner-private:
+   * null for viewers other than that owner and the owner's agents.
+   */
+  executorTeamRoles?: string[] | null;
+  kind: string | null;
+  executorSource: string;
+  recommendReason: string | null;
+  executionHost: string | null;
+  executionCwd: string | null;
+  revokedBranch: boolean;
   attempts: SwarmAttemptDTO[];
 }
 
@@ -481,6 +541,8 @@ export interface SwarmRunDTO {
   baseSha: string | null;
   executionHost: string | null;
   executionCwd: string | null;
+  /** The agents this run's workers may be assigned to (always contains the main agent once resolved). */
+  candidateAgentUuids: string[];
   summary: unknown;
   cancelReason: string | null;
   lastEventSeq: number;
@@ -503,4 +565,6 @@ export interface SwarmRunDetailDTO extends SwarmRunDTO {
   usage: SwarmUsageDTO;
   /** Known usage per worker uuid (workers with no finished turn are absent). */
   workerUsage: Record<string, SwarmUsageDTO>;
+  /** Known usage per executing agent uuid (delegated workers included; the run total sums them). */
+  executorUsage: Record<string, SwarmUsageDTO>;
 }

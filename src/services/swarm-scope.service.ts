@@ -1,29 +1,27 @@
 // src/services/swarm-scope.service.ts
-// add-swarm-run-single-agent §3.3 — target-bound reads for swarm workers. A worker may read
-// only its run's root Idea and that Idea's Proposals, Tasks and Documents (the run target
-// is always inside that set). Anything else is 403 `swarm_worker_forbidden`, even when
-// the executing agent itself could read it. An unknown entity is also 403, so the check
-// is not an existence oracle.
+// Read scope of a swarm worker (`chw_`) request.
+//
+// add-swarm-cross-agent-delegation §6: the phase-1 restriction to the run's root Idea
+// subtree is lifted, for single-agent runs too. A worker reads through the normal
+// project-access wrapper (`enablePresence` → `authorizeToolProjectAccess`) with its
+// executor's identity, so it can read anything its executor can read in any project the
+// executor's owner can access. What stays restricted is the tool surface: only the read tools in
+// SWARM_WORKER_READ_TOOLS (get_task / get_document / get_idea / get_proposal, each gated by its
+// `:read` bit; the worker context carries the executor's five `:read` bits) plus the four worker tools (SWARM_WORKER_ALLOWED_TOOLS); every
+// write, approve, verify, comment, elaboration, claim and spawn tool remains forbidden.
+// Project access itself is re-checked on every request by `validateWorkerToken`
+// (`project_access_lost`).
+//
+// `assertInSwarmScope` is kept, as a no-op, as the hook a future scoped mode would fill in.
 
-import { resolveDirectIdeaUuid } from "@/services/lineage.service";
-import {
-  SwarmWorkerForbiddenError,
-  isSwarmWorkerContext,
-  type SwarmScopeEntityType,
-} from "@/lib/swarm-worker-guard";
+import type { SwarmScopeEntityType } from "@/lib/swarm-worker-guard";
 import type { AuthContext } from "@/types/auth";
 
-/** No-op for a non-worker context; throws `SwarmWorkerForbiddenError` outside the run's subtree. */
+/** Scope hook for worker reads. Currently a no-op: worker reads use the executor's full read access. */
 export async function assertInSwarmScope(
-  auth: AuthContext,
-  entityType: SwarmScopeEntityType,
-  uuid: string,
+  _auth: AuthContext,
+  _entityType: SwarmScopeEntityType,
+  _uuid: string,
 ): Promise<void> {
-  if (!isSwarmWorkerContext(auth)) return;
-  const rootIdeaUuid = typeof uuid === "string" && uuid
-    ? await resolveDirectIdeaUuid(auth.companyUuid, entityType, uuid)
-    : null;
-  if (!rootIdeaUuid || rootIdeaUuid !== auth.swarmWorker.rootIdeaUuid) {
-    throw new SwarmWorkerForbiddenError(`This ${entityType} is outside the swarm run's scope`);
-  }
+  void _auth; void _entityType; void _uuid;
 }

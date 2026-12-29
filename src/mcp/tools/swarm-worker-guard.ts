@@ -3,8 +3,9 @@
 // Installed by createMcpServer for a `chw_` context, it intercepts EVERY registerTool
 // call (public, session, gated and future modules alike): a tool outside
 // SWARM_WORKER_ALLOWED_TOOLS is never registered, and an allowed read tool is
-// registered only when the agent holds its read bit and runs `assertInSwarmScope` on
-// every call before any other wrapper or the handler sees the arguments.
+// registered only when the agent holds its read bit and runs the `assertInSwarmScope`
+// hook (a no-op since add-swarm-cross-agent-delegation §6: reads use the executor's
+// project access) on every call before any other wrapper or the handler sees the arguments.
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {

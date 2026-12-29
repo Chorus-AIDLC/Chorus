@@ -47,6 +47,7 @@ import { StartDevelopmentButton } from "@/components/start-development-button";
 import { YoloButton } from "@/components/yolo-button";
 import { ReferencesSection } from "@/components/references-section";
 import { SwarmRunsSection } from "@/components/swarm/swarm-runs-section";
+import { IdeaTeamSection } from "@/components/agent-team/idea-team-section";
 import { usePinThenWake } from "@/hooks/use-pin-then-wake";
 import { WakeCwdPickerDialog } from "@/components/agent-presence/wake-cwd-picker-dialog";
 import { FixedCwdAnchor } from "@/components/agent-presence/fixed-cwd-anchor";
@@ -636,6 +637,8 @@ export function IdeaDetailPanel({
                     )}
                   </div>
                 </div>
+
+                <IdeaTeamSection ideaUuid={idea.uuid} />
 
                 <SwarmRunsSection ideaUuid={idea.uuid} />
 
