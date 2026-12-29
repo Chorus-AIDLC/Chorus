@@ -3066,6 +3066,7 @@
         "deadline_exceeded": "已过截止时间",
         "heartbeat_stalled": "心跳中断",
         "not_received": "daemon 未收到",
+        "other": "其他",
         "connection_unreachable": "daemon 连接已断开",
         "daemon_restart": "daemon 已重启",
         "superseded": "已被新的 attempt 取代",

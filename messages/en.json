@@ -3066,6 +3066,7 @@
         "deadline_exceeded": "the deadline passed",
         "heartbeat_stalled": "the heartbeat stopped",
         "not_received": "the daemon never received it",
+        "other": "Other",
         "connection_unreachable": "the daemon connection was lost",
         "daemon_restart": "the daemon restarted",
         "superseded": "replaced by a newer attempt",

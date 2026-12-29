@@ -7,22 +7,47 @@
 // credentials and secret-ish keys, env `KEY=value` pairs, absolute paths outside the
 // attempt's worktree (after resolving `..`), then SWARM_DIAGNOSTIC_LIMIT characters.
 
+//
+// A project-visible diagnostic carries ONLY: a server-defined reason code, an integer exit
+// code, a signal from a fixed enum (`other` for anything unknown) and the redacted,
+// length-capped summary. A daemon's exit reason is mapped to a known code or `other`
+// (normalizeExitReason) before it reaches any event.
+
 import {
+  OTHER,
   REDACTED,
   REDACTED_PATH,
   SWARM_DIAGNOSTIC_LIMIT,
+  SWARM_EXIT_REASONS,
+  SWARM_SIGNALS,
+  normalizeSwarmExitReason,
+  normalizeSwarmSignal,
   redactSwarmDiagnostic,
 } from "../../cli/swarm-diagnostic.mjs";
 
-export { REDACTED, REDACTED_PATH, SWARM_DIAGNOSTIC_LIMIT };
+export { OTHER, REDACTED, REDACTED_PATH, SWARM_DIAGNOSTIC_LIMIT, SWARM_EXIT_REASONS, SWARM_SIGNALS };
 
-const MAX_SIGNAL_LENGTH = 50;
-const MAX_REASON_LENGTH = 100;
+/** A server reason code: lower-case snake case (every reason the services write). */
+const REASON_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** A daemon-reported exit reason as a known code (`exited` when blank, else `other`). */
+export function normalizeExitReason(raw: unknown): string {
+  return normalizeSwarmExitReason(raw);
+}
+
+/** A signal from the fixed enum; null when none was reported, `other` when unknown. */
+export function normalizeSignal(raw: unknown): string | null {
+  return normalizeSwarmSignal(raw);
+}
 
 export interface SwarmExitDiagnostic {
+  /** The process exit code (a safe integer) or null. */
   exitCode: number | null;
+  /** One of SWARM_SIGNALS, `other`, or null. */
   signal: string | null;
+  /** A server-defined reason code (`other` for anything else). */
   reason: string;
+  /** The redacted, length-capped error summary. */
   summary: string | null;
 }
 
@@ -61,9 +86,7 @@ export function buildSwarmDiagnostic(input: {
 }): SwarmExitDiagnostic {
   const raw = input.wakeError && typeof input.wakeError === "object" ? input.wakeError : null;
   const exitCode = typeof raw?.exitCode === "number" && Number.isSafeInteger(raw.exitCode) ? raw.exitCode : null;
-  const signal = typeof raw?.signal === "string" && /^[A-Za-z0-9_+-]{1,50}$/.test(raw.signal.trim())
-    ? raw.signal.trim().slice(0, MAX_SIGNAL_LENGTH)
-    : null;
+  const signal = normalizeSignal(raw?.signal);
   const message = typeof raw?.message === "string" ? raw.message.trim() : "";
   const details = typeof raw?.details === "string" ? raw.details.trim() : "";
   // The message first (the classified error), then the stderr tail. The daemon's details
@@ -72,7 +95,8 @@ export function buildSwarmDiagnostic(input: {
   return {
     exitCode,
     signal,
-    reason: input.reason.slice(0, MAX_REASON_LENGTH),
+    // Callers pass a server-defined code; anything that is not one is never published.
+    reason: REASON_CODE_RE.test(input.reason) ? input.reason : OTHER,
     summary: redactDiagnostic(text, { allowedRoots: input.allowedRoots }),
   };
 }

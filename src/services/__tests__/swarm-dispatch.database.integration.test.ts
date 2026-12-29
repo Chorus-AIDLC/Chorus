@@ -1410,6 +1410,57 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(await db.swarmAttempt.count({ where: { workerUuid: a2.workerUuid } })).toBe(1);
     });
 
+    it("a dispatch-time failure decided outside the run lock never kills a worker a concurrent pass just dispatched (review M1)", async () => {
+      const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
+      const a2 = await attemptOf(run.uuid, 2);
+      // Attempt 1 ended: the worker waits for its retry on B's fixed place (direct state, no dispatch).
+      await db.swarmAttempt.update({ where: { uuid: a2.uuid }, data: { status: "failed", failureReason: "crash", endedAt: new Date() } });
+      await db.swarmWorker.update({ where: { uuid: a2.workerUuid }, data: { status: "retrying" } });
+      // Pass P1 reads B's connections while B is reconnecting (none online). Before P1 takes the
+      // run lock to fail the worker, pass P2 (the sweeper) sees B back online and dispatches it.
+      let interleaved = false;
+      const intercepted = {
+        ...db.daemonConnection,
+        findMany: async (args: { where?: { agentUuid?: string } }) => {
+          if (!interleaved && args?.where?.agentUuid === bUuid) {
+            interleaved = true;
+            state.db = db;
+            const p2 = await dsp.dispatchPending(companyUuid, run.uuid);
+            expect(p2.dispatched.map((d) => d.connectionUuid)).toEqual([bConnection]);
+            return [];
+          }
+          return db.daemonConnection.findMany(args as never);
+        },
+      };
+      state.db = new Proxy(db, {
+        get(target, prop) {
+          if (prop === "daemonConnection") return intercepted;
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      try {
+        const p1 = await dsp.dispatchPending(companyUuid, run.uuid);
+        expect(p1.dispatched).toEqual([]);
+      } finally {
+        state.db = db;
+      }
+      expect(interleaved).toBe(true);
+      // P1's stale `no_capable_daemon` was dropped: the worker stays dispatched on its live attempt 2.
+      expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", currentAttempt: 2, failureReason: null });
+      const live = await attemptOf(run.uuid, 2, 2);
+      expect(live).toMatchObject({ status: "dispatched", connectionUuid: bConnection });
+      expect((await db.swarmWorkerCredential.findFirstOrThrow({ where: { workerUuid: a2.workerUuid, attempt: 2 } })).revokedAt).toBeNull();
+      expect((await events(run.uuid)).some((e) => e.type === "worker_failed" && e.workerUuid === a2.workerUuid)).toBe(false);
+      // The guard itself: a stale snapshot (attempt 1) is a no-op; the current one still fails.
+      expect(await svc.failWorker(companyUuid, a2.workerUuid, "no_capable_daemon", svc.SYSTEM_ACTOR, { undispatchedAttempt: 1 }))
+        .toEqual({ changed: false, completed: false });
+      await db.swarmWorker.update({ where: { uuid: a2.workerUuid }, data: { status: "retrying" } });
+      expect(await svc.failWorker(companyUuid, a2.workerUuid, "no_capable_daemon", svc.SYSTEM_ACTOR, { undispatchedAttempt: 1 }))
+        .toEqual({ changed: false, completed: false });
+      expect((await svc.failWorker(companyUuid, a2.workerUuid, "no_capable_daemon", svc.SYSTEM_ACTOR, { undispatchedAttempt: 2 })).changed).toBe(true);
+    });
+
     describe("writable: same host + equal gitCommonDir", () => {
       beforeEach(async () => {
         await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker", GIT] } });
@@ -1593,6 +1644,23 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect((await events(run.uuid)).find((e) => e.type === "late_exit" && e.workerUuid === a2.workerUuid)).toMatchObject({
         payload: { diagnostic: { exitCode: null, signal: "SIGTERM", reason: "deadline_exceeded", summary: "killed" } },
       });
+    });
+
+    it("a daemon's free-text exit reason and signal never reach an event: unknown values publish as `other` (review finding 5)", async () => {
+      const run = await startRun(delegated());
+      const a2 = await attemptOf(run.uuid, 2);
+      await ackB(a2.uuid);
+      const leaky = "crash at /home/bea/.ssh/id_rsa CHORUS_API_KEY=cho_leak";
+      await dsp.reportAttemptExit(asB(), a2.uuid, {
+        connectionUuid: bConnection, exitReason: leaky, pidGone: true,
+        wakeError: { exitCode: 3, signal: "SIG_cho_leak", message: "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----" },
+      });
+      const ended = (await events(run.uuid)).find((e) => e.type === "attempt_exited" && e.workerUuid === a2.workerUuid)!;
+      expect(ended.payload).toMatchObject({ diagnostic: { exitCode: 3, signal: "other", reason: "other", summary: "[redacted]" } });
+      const attempt = await db.swarmAttempt.findUniqueOrThrow({ where: { uuid: a2.uuid } });
+      expect(attempt.failureReason).toBe("other");
+      const all = JSON.stringify(await svc.listEvents(agent(), run.uuid, 0));
+      expect(all).not.toMatch(/cho_leak|\.ssh|MIIEvQ/);
     });
   });
 
