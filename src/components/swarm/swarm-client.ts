@@ -133,14 +133,15 @@ export function fetchSwarmExecutors(targetType: SwarmTargetType, targetUuid: str
   return call<SwarmExecutorListDTO>(`/api/swarm-runs/executors?${qs.toString()}`);
 }
 
-/** Whether the viewer may confirm a revoked branch merge, and which are confirmed. */
+/** Whether the viewer may allow a revoked branch merge, and each retained branch's verified / allowed state. */
 export function fetchRevokedMergeAccess(runUuid: string) {
   return call<RevokedMergeAccessDTO>(`/api/swarm-runs/${encodeURIComponent(runUuid)}/revoked-merge`);
 }
 
-/** The owner authorises the main agent to merge a revoked executor's retained branch. */
-export function confirmRevokedMerge(runUuid: string, workerUuid: string) {
-  return call<RevokedMergeConfirmationDTO>(`/api/swarm-runs/${encodeURIComponent(runUuid)}/revoked-merge`, json({ workerUuid }));
+/** The owner allows the main agent to merge a revoked executor's retained branch at the verified `sha` they saw. */
+export function confirmRevokedMerge(runUuid: string, workerUuid: string, sha?: string | null) {
+  return call<RevokedMergeConfirmationDTO>(`/api/swarm-runs/${encodeURIComponent(runUuid)}/revoked-merge`,
+    json({ workerUuid, ...(sha ? { sha } : {}) }));
 }
 
 /** An Idea's Team state; `routing` (the private roster) only for the Team owner. */

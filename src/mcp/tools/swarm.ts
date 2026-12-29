@@ -168,8 +168,10 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
       })).optional().describe("Writable: workers whose branch could not be merged. Each is logged as a `conflict` run event; do not also list them in merged."),
       confirmRevokedMerge: z.boolean().optional().describe(
         "Required to list a worker whose executor was revoked (revokedBranch = true, branch retained) in merged; " +
-        "without it finalize fails 409 revoked_merge_unconfirmed. Pass true ONLY after a human comment explicitly " +
-        "authorised merging that retained branch.",
+        "without it finalize fails 409 revoked_merge_unconfirmed. The flag alone is not enough: the server also " +
+        "requires the main agent's owner to have allowed the merge in the UI (a revoked_merge_authorized run event " +
+        "for the branch's daemon-verified SHA, also posted as a comment naming that SHA), and the merged sha must " +
+        "equal it; else 409 revoked_branch_unverified / revoked_merge_unauthorized and the branch stays retained.",
       ),
     }),
   }, async ({ runUuid, status, summary, merged, mergedWorkerUuids, conflicts, confirmRevokedMerge }) =>

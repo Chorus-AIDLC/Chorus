@@ -346,8 +346,12 @@ export async function prepareSwarmAttempt(opts) {
         branch: worktree.branch ?? null, path: worktree.path ?? null,
       } : null,
       startHead: worktree?.startHead ?? null,
-      /** Writable only: `setPid(pid, child)` (lock identity) and `verifyDelivery(rest, attemptUuid, verify)` (delivered-SHA check). */
-      worktreeHandle: worktree ? { setPid: worktree.setPid ?? null, verifyDelivery: worktree.verifyDelivery ?? null } : null,
+      /** Writable only: `setPid(pid, child)` (lock identity), `verifyDelivery(rest, attemptUuid, verify)` (delivered-SHA
+       *  check) and `reportRetainedHead(rest)` (a revoked worker's final branch HEAD, after a late exit). */
+      worktreeHandle: worktree ? {
+        setPid: worktree.setPid ?? null, verifyDelivery: worktree.verifyDelivery ?? null,
+        reportRetainedHead: worktree.reportRetainedHead ?? null,
+      } : null,
       /** Spawner `wake({ swarm })` options. */
       spawn: backend === "claude-code"
         ? { env, unsetEnv, args: claudeArgs, extraArgs }
@@ -450,6 +454,10 @@ export function createSwarmRestClient(opts) {
     reportWorktree: (workerUuid, { state, reason } = {}) =>
       post("worktree", `/api/daemon/swarm-workers/${encodeURIComponent(workerUuid)}/worktree`, opts.apiKey,
         { state, ...(reason ? { reason } : {}) }),
+    /** Report a revoked worker's retained-branch final HEAD (`{ headSha, descendsFromBase, hasCommits, reason }`). */
+    reportRetainedHead: (workerUuid, { headSha = null, descendsFromBase = false, hasCommits = false, reason = null } = {}) =>
+      post("retained-head", `/api/daemon/swarm-workers/${encodeURIComponent(workerUuid)}/retained-head`, opts.apiKey,
+        { headSha, descendsFromBase, hasCommits, ...(reason ? { reason } : {}) }),
   };
 }
 

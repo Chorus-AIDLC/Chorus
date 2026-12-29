@@ -36,6 +36,7 @@ import {
   resolveSwarmDelegator, revokeForRun, scrubAttemptTokens, swarmWorkerAudit, swarmWorkerLabel,
 } from "@/services/swarm-credential.service";
 import { createActivity } from "@/services/activity.service";
+import { loadRetainedBranchStates, type RetainedBranchState } from "@/services/swarm-retained-branch";
 import { isAgentOwnerEligible } from "@/lib/api-key";
 import { recommendSwarmExecutors } from "@/services/swarm-executor.service";
 import { projectTeamRolesByAgent } from "@/services/project-agent-team.service";
@@ -2129,9 +2130,13 @@ export async function redriveCompletions(options: { olderThanMs?: number; limit?
  * deprecated `mergedWorkerUuids` (no SHA) is accepted for readonly runs only.
  *
  * A worker whose executor was revoked with a retained branch (`revokedBranch`, set by
- * swarm-revocation `revokeForExecutor`) has no accepted delivery to verify against: it may
- * be listed only with `confirmRevokedMerge: true` (else `revoked_merge_unconfirmed`, and the
- * branch stays retained), and then its named SHA is recorded as merged as-is.
+ * swarm-revocation `revokeForExecutor`) has no accepted delivery to verify against. It may be
+ * listed only with `confirmRevokedMerge: true` (else `revoked_merge_unconfirmed`) AND only when
+ * the server-side human authorisation exists (swarm-retained-branch): the branch has a
+ * daemon-verified SHA, the main agent's current human owner recorded a `revoked_merge_authorized`
+ * event for exactly that SHA, and the named merged SHA equals it. Otherwise 409
+ * `revoked_branch_unverified` / `revoked_merge_unauthorized`, and the branch stays retained.
+ * Checked inside the finalize transaction, after the run lock.
  */
 async function resolveMerged(
   tx: Tx,
@@ -2147,6 +2152,17 @@ async function resolveMerged(
       `Worker ${revokedListed} was stopped by an executor revocation and its branch is retained; ` +
       "merge it only after a human authorised it, with confirmRevokedMerge: true");
   }
+  const revokedMerged = input.merged.filter((item) => revokedBranchWorkers.has(item.workerUuid));
+  const revokedStates = revokedMerged.length
+    ? await loadRetainedBranchStates(tx, {
+      companyUuid: run.companyUuid,
+      runUuid: run.uuid,
+      ownerUuid: (await tx.agent.findFirst({
+        where: { companyUuid: run.companyUuid, uuid: run.mainAgentUuid }, select: { ownerUuid: true },
+      }))?.ownerUuid ?? null,
+      workerUuids: revokedMerged.map((item) => item.workerUuid),
+    })
+    : new Map<string, RetainedBranchState>();
   if (run.mode !== "writable") {
     if (input.merged.length) throw new SwarmError("invalid_summary", "A readonly run has no commits to merge");
     for (const uuid of input.mergedWorkerUuids) result.set(uuid, null);
@@ -2174,7 +2190,20 @@ async function resolveMerged(
   for (const item of input.merged) {
     if (result.has(item.workerUuid)) throw new SwarmError("invalid_summary", `Worker ${item.workerUuid} is listed twice in merged`);
     if (revokedBranchWorkers.has(item.workerUuid)) {
-      // Confirmed above: the retained branch was merged on a human's authorisation.
+      const branch = revokedStates.get(item.workerUuid);
+      if (!branch?.verifiedSha || !branch.hasCommits) {
+        throw new SwarmError("revoked_branch_unverified",
+          `Worker ${item.workerUuid}: its retained branch has no daemon-verified commit yet; it stays retained`);
+      }
+      if (!branch.authorized) {
+        throw new SwarmError("revoked_merge_unauthorized",
+          `Worker ${item.workerUuid}: the main agent's owner has not allowed merging its retained branch at ${branch.verifiedSha} ` +
+          "(the \"Allow merge\" action records that authorisation); it stays retained");
+      }
+      if (item.sha !== branch.verifiedSha) {
+        throw new SwarmError("revoked_merge_unauthorized",
+          `Worker ${item.workerUuid}: merged sha ${item.sha} is not the authorised retained-branch commit ${branch.verifiedSha}`);
+      }
       result.set(item.workerUuid, item.sha);
       continue;
     }

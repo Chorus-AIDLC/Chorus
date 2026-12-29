@@ -1090,8 +1090,16 @@ export class Waker {
           // (still under our lock) and report it — the worker's own flag is never enough.
           // A verify that did not settle (transient failures) resolves false: the attempt
           // record is kept, so the restart reconcile re-sends the exit and verifies again.
-          onAccepted: (data) => (data?.verify && prepared?.worktreeHandle?.verifyDelivery
-            ? prepared.worktreeHandle.verifyDelivery(deps.rest, attemptUuid, data.verify) : true),
+          onAccepted: async (data) => {
+            // A LATE exit: the attempt had already ended on the server (e.g. its executor was
+            // revoked mid-run). The writer is gone and we still hold the tree: report the
+            // branch's final HEAD (the server ignores a worker without a retained branch).
+            if (data?.outcome === "late_exit" && prepared?.worktreeHandle?.reportRetainedHead) {
+              await prepared.worktreeHandle.reportRetainedHead(deps.rest);
+            }
+            return data?.verify && prepared?.worktreeHandle?.verifyDelivery
+              ? prepared.worktreeHandle.verifyDelivery(deps.rest, attemptUuid, data.verify) : true;
+          },
         });
       if (settled && recorded) deps.store?.remove(attemptUuid);
     };

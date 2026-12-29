@@ -36,6 +36,12 @@ export const SWARM_ERROR_STATUS = {
   executor_ineligible: 422,
   // §6: finalize lists a `revokedBranch` worker as merged without `confirmRevokedMerge`.
   revoked_merge_unconfirmed: 409,
+  // §6: a revoked worker's retained branch has no daemon-verified SHA yet (pending the
+  // executor daemon's final-HEAD report), or the reported HEAD has no commit to merge.
+  revoked_branch_unverified: 409,
+  // §6: finalize lists a `revokedBranch` worker whose verified SHA the main agent's owner has not
+  // authorised (`revoked_merge_authorized`), or names a SHA other than the authorised one.
+  revoked_merge_unauthorized: 409,
 } as const;
 
 export type SwarmErrorCode = keyof typeof SWARM_ERROR_STATUS;
@@ -353,8 +359,9 @@ export const finalizeSchema = z.object({
   mergedWorkerUuids: z.array(z.string().min(1)).max(SWARM_LIMITS.maxWorkers).default([]),
   /**
    * add-swarm-cross-agent-delegation §6: required to list a worker whose executor was
-   * revoked with a retained branch (`revokedBranch`) as merged. An agent may pass it only
-   * after a human comment authorised the merge.
+   * revoked with a retained branch (`revokedBranch`) as merged. Not sufficient on its own:
+   * finalize also requires the owner's `revoked_merge_authorized` event for the branch's
+   * daemon-verified SHA, and the merged SHA must equal it (swarm-retained-branch).
    */
   confirmRevokedMerge: z.boolean().default(false),
   /** Writable: workers whose branch could not be merged; each becomes a `conflict` run event. */

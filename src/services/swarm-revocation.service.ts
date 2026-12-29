@@ -7,9 +7,9 @@
 //   1. fails the worker `executor_revoked` (never reassigned), ending its live attempt;
 //   2. revokes and scrubs the attempt's credential (`validateWorkerToken` then answers
 //      `executor_revoked` → 401 on the next request, on every instance);
-//   3. marks a writable worker whose branch holds an unmerged commit `revokedBranch`
-//      (the branch / worktree are retained — finalize merges it only with
-//      `confirmRevokedMerge`);
+//   3. conservatively marks a writable worker that started `revokedBranch` (the branch /
+//      worktree are retained pending verification: the executor daemon reports the final
+//      HEAD, the owner authorises that SHA, and only then may finalize list it as merged);
 //   4. writes an `executor_revoked` run event with `{ source }`.
 // The returned `afterCommit()` must be called once the transaction has committed: it
 // publishes the run changes, interrupts the ended attempts and delivers the completion
@@ -72,31 +72,31 @@ async function ownerLostAccess(tx: Tx, companyUuid: string, ownerUuid: string, p
 }
 
 /**
- * A writable worker whose branch holds a commit that was never merged: the worker reported
- * a commit (any delivery with a `commitSha`, accepted or late), or an attempt started on a
- * HEAD beyond the run's base SHA (an earlier attempt committed). A worktree without any
- * commit is not a retained branch.
+ * A writable worker that STARTED, so its branch may hold a commit that was never merged. Kept
+ * conservatively, even with no delivery: the worker reported a commit (any delivery with a
+ * `commitSha`, accepted or late), a worktree was prepared for it, or an attempt was acked /
+ * recorded a start HEAD. The server cannot see the branch's final HEAD: the executor daemon
+ * reports it once the writer exited (`revoked_branch_head`, swarm-revoked-merge
+ * `reportRetainedHead`). Until then the branch is retained pending verification and the owner
+ * cannot authorise it. A worker that never started (no attempt reached the daemon) is not kept.
  */
-async function hasCommittedUnmergedBranch(
+async function startedWritableBranch(
   tx: Tx,
-  run: { uuid: string; companyUuid: string; mode: string; baseSha: string | null },
-  worker: { uuid: string; worktreeState: string | null },
+  run: { uuid: string; companyUuid: string; mode: string },
+  worker: { uuid: string; worktreeState: string | null; worktreePath: string | null },
 ): Promise<boolean> {
   if (run.mode !== "writable" || worker.worktreeState === "merged" || worker.worktreeState === "removed") return false;
+  if (worker.worktreePath) return true;
   const delivered = await tx.swarmDelivery.findFirst({
     where: { companyUuid: run.companyUuid, runUuid: run.uuid, workerUuid: worker.uuid, commitSha: { not: null } },
     select: { uuid: true },
   });
   if (delivered) return true;
-  const base = (run.baseSha ?? "").toLowerCase();
-  const attempts = await tx.swarmAttempt.findMany({
-    where: { companyUuid: run.companyUuid, workerUuid: worker.uuid, startHead: { not: null } },
-    select: { startHead: true },
+  const started = await tx.swarmAttempt.findFirst({
+    where: { companyUuid: run.companyUuid, workerUuid: worker.uuid, OR: [{ startHead: { not: null } }, { ackAt: { not: null } }] },
+    select: { uuid: true },
   });
-  return attempts.some(({ startHead }) => {
-    const head = (startHead as string).toLowerCase();
-    return !base || !(head.startsWith(base) || base.startsWith(head));
-  });
+  return !!started;
 }
 
 export async function revokeForExecutor(tx: Tx, scope: ExecutorRevocationScope): Promise<ExecutorRevocationResult> {
@@ -164,7 +164,7 @@ export async function revokeForExecutor(tx: Tx, scope: ExecutorRevocationScope):
     for (const workerUuid of uuids) {
       const worker = await tx.swarmWorker.findFirst({ where: { uuid: workerUuid, companyUuid, runUuid } });
       if (!worker || !LIVE_WORKER_STATUSES.includes(worker.status)) continue;
-      const revokedBranch = await hasCommittedUnmergedBranch(tx, run, worker);
+      const revokedBranch = await startedWritableBranch(tx, run, worker);
       await swarm.transitionWorker(tx, run, worker, "failed", {
         actor: swarm.SYSTEM_ACTOR,
         reason: EXECUTOR_REVOKED_REASON,
@@ -183,7 +183,8 @@ export async function revokeForExecutor(tx: Tx, scope: ExecutorRevocationScope):
           source,
           executorAgentUuid: worker.executorAgentUuid,
           revokedBranch,
-          ...(revokedBranch ? { branch: worker.branch, path: worker.worktreePath } : {}),
+          // The final HEAD is still unknown: the executor daemon reports it (revoked_branch_head).
+          ...(revokedBranch ? { branch: worker.branch, path: worker.worktreePath, pendingVerification: true } : {}),
         },
       });
       workerUuids.push(worker.uuid);

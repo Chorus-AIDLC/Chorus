@@ -2106,7 +2106,7 @@ There is deliberately **no agent-side start or confirm** tool. An agent-proposed
 
 At launch, with `n` workers and `a` = the plan's `maxAttemptsPerWorker`: `budgetTokens` = the tier's tokens (the run-level dispatch stop). `workerBudgetTokens` and `workerBudgetUsd` are both per-attempt caps (the daemon's probe counts one attempt), so the tier is split over every attempt that can run: `a` is first clamped to floor(usd / (n × 0.05)) (at least 1), then `workerBudgetTokens` = floor(tokens / (n × a)) and `workerBudgetUsd` = floor(usd × 100 / (n × a)) / 100 (minimum 0.05). So n × a × `workerBudgetTokens` never exceeds the tier's tokens and n × a × `workerBudgetUsd` never exceeds the tier's USD; with at most 8 workers the clamp only applies to Small with 8 workers (attempts ≤ 2). `unlimited` sets the three budgets to null and keeps the plan's attempts. Budget fields in the agent's plan are ignored. A null tier means `medium`.
 
-Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `writable_requires_yolo`, `no_capable_daemon`, `forbidden`, `not_found`, `attempt_not_found`, `credential_revoked`, `revoked_merge_unconfirmed` (409, see `chorus_swarm_finalize`), and the executor validation codes `executor_not_same_owner` (403), `executor_not_in_pool` (422) and `executor_ineligible` (422) described under **Executors** below.
+Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `writable_requires_yolo`, `no_capable_daemon`, `forbidden`, `not_found`, `attempt_not_found`, `credential_revoked`, `revoked_merge_unconfirmed`, `revoked_branch_unverified` and `revoked_merge_unauthorized` (409, see `chorus_swarm_finalize`), and the executor validation codes `executor_not_same_owner` (403), `executor_not_in_pool` (422) and `executor_ineligible` (422) described under **Executors** below.
 
 **Chorus-mode daemons** (`writable_requires_yolo`). A daemon in the default `chorus` permission mode self-reports `swarmReadonlyOnly` next to `swarmWorker`: its workers have no file-edit or shell tools, and it is never escalated for a swarm. It runs readonly attempts only. A writable plan whose only capable online connection is such a daemon is refused up front by `propose_plan`, plan start / confirmation and `launch` with `writable_requires_yolo` (409; nothing is created or dispatched; plan `readonly`, or restart the daemon in `yolo` mode). A writable run is never dispatched to a `swarmReadonlyOnly` connection; if its daemon reconnects in chorus mode mid-run, its undispatched workers fail `writable_requires_yolo`, and a daemon that refuses a writable attempt anyway reports that exit reason, which is not retried. The `swarm_requested` wake message says so when it applies, and `GET /api/swarm-runs/eligibility` reports `writableAvailable: false`.
 
@@ -2152,12 +2152,20 @@ A stale token gets 401, and the reason is recorded in a metadata-only `delivery_
 
 1. fails the worker `executor_revoked` (non-retryable, never reassigned) and ends its live attempt;
 2. revokes and scrubs the attempt's credential;
-3. sets `revokedBranch: true` on a writable worker whose branch holds a committed, unmerged commit (branch and worktree stay `retained`);
+3. conservatively sets `revokedBranch: true` on every writable worker that started (a worktree, an acked attempt / start HEAD, or a delivered commit), even with no delivery: branch and worktree stay `retained` pending verification (the event payload carries `pendingVerification: true`);
 4. writes an `executor_revoked` run event with `{ source }`;
 5. after commit, interrupts the attempts and delivers the completion wake if that completes the run.
 
 Accepted deliveries are kept.
 
+**Retained revoked branches (merge path).** A `revokedBranch` worker is merged only through three server-enforced steps:
+
+1. **Verify.** Once the writer exited, the executor's daemon reports the branch's final HEAD (`POST /api/daemon/swarm-workers/<workerUuid>/retained-head` with `{ headSha, descendsFromBase, hasCommits }`, executor key only). It does this after a late exit report and on every worktree cleanup pass. That writes a `revoked_branch_head` event. A HEAD that is not a full SHA descending from the run's base writes `revoked_branch_unverified` instead. The branch's verifiable SHA is the newest reported HEAD, else the newest daemon-verified delivery of the worker. Until one exists, the branch is retained pending verification. An executor whose key no longer authenticates cannot report, so its branch stays retained.
+2. **Authorise.** The main agent's human owner, who must also be a project editor, chooses **Allow merge** in the run's UI (`POST /api/swarm-runs/<runUuid>/revoked-merge { workerUuid, sha? }`). This writes a `revoked_merge_authorized` event (actor = the owner, `payload.sha` = the verifiable SHA) and posts a comment on the target naming that SHA. It merges nothing. `GET` on the same route returns `{ canConfirm, confirmedWorkerUuids, branches: [{ workerUuid, verifiedSha, source, hasCommits, authorized }] }`. `canConfirm` uses the POST's own owner + editor predicate. A newer HEAD report voids an earlier authorisation.
+3. **Finalize.** The main agent merges exactly that SHA, then finalizes with `confirmRevokedMerge: true` and `merged: [{ workerUuid, sha }]`. These checks run inside the run lock, and every failure is a 409 that leaves the branch retained:
+   - no flag fails `revoked_merge_unconfirmed`;
+   - no verifiable SHA, or no commits, fails `revoked_branch_unverified`;
+   - no authorisation from the main agent's current owner for that SHA, or a merged `sha` that differs from it, fails `revoked_merge_unauthorized`.
 | `source` | Trigger |
 |----------|---------|
 | `project_access` | ProjectMember / ProjectGroupMember removal or demotion below viewer of the main agent's or an executor's owner. Matched by owner + project, and only when the owner, re-read in the transaction, has lost access. |
@@ -2308,7 +2316,7 @@ Removal from a Chorus Team is **not** a source.
 | summary | array (max 100) | Yes | `{ text, deliveryUuid, attempt, sha? }` items |
 | merged | array (max 8) | No | Writable: `{ workerUuid, sha }` per merged worker; `sha` is the full 40-hex commit you merged and must equal the delivery's `verifiedSha` (default `[]`) |
 | mergedWorkerUuids | string[] | No | **Deprecated.** Readonly runs only; rejected for writable runs (default `[]`) |
-| confirmRevokedMerge | boolean | No | Default `false`. Required to list a worker with `revokedBranch: true` (executor revoked, branch retained) in `merged`; without it finalize fails 409 `revoked_merge_unconfirmed`. An agent passes `true` **only after a human comment explicitly authorised** merging that retained branch. |
+| confirmRevokedMerge | boolean | No | Default `false`. Required to list a worker with `revokedBranch: true` (executor revoked, branch retained) in `merged`; without it finalize fails 409 `revoked_merge_unconfirmed`. The flag alone is **not sufficient**. The required human path is the owner's **Allow merge** in the UI: a `revoked_merge_authorized` event for the branch's daemon-verified SHA. The merged `sha` must equal that SHA, else 409 `revoked_branch_unverified` / `revoked_merge_unauthorized` (see "Retained revoked branches" above). |
 | conflicts | array (max 8) | No | Writable: `{ workerUuid, files?, detail? }` for each worker whose branch could not be merged. Each becomes one `conflict` run event; a worker cannot be both a conflict and merged |
 
 **Output**: Run detail JSON

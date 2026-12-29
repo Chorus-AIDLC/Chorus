@@ -2740,7 +2740,9 @@
       "launched": "智能体已启动",
       "executor_revoked": "执行 Agent 被撤销",
       "swarm_delegation_dispatched": "已委派",
-      "revoked_merge_authorized": "已允许合并撤销分支"
+      "revoked_merge_authorized": "已允许合并撤销分支",
+      "revoked_branch_head": "保留分支已核实",
+      "revoked_branch_unverified": "保留分支未通过核实"
     },
     "eligibility": {
       "checking": "正在检查是否可以使用 Swarm…",
@@ -2771,7 +2773,9 @@
       "executor_not_same_owner": "worker 只能在与主 Agent 同一所有者的 Agent 上运行。",
       "executor_not_in_pool": "该 Agent 不在此运行的 Agent 池中。",
       "executor_ineligible": "该 Agent 无法在此运行（没有项目权限，或其所有者已停用）。",
-      "revoked_merge_unconfirmed": "此 worker 的执行 Agent 已被撤销，保留的分支需所有者允许后才能合并。"
+      "revoked_merge_unconfirmed": "此 worker 的执行 Agent 已被撤销，保留的分支需所有者允许后才能合并。",
+      "revoked_branch_unverified": "保留的分支还没有已核实的提交（或提交已变化）。请等待执行 Agent 的守护进程上报后再审查。",
+      "revoked_merge_unauthorized": "所有者尚未允许按已核实的提交合并此保留分支。"
     },
     "entry": {
       "active": "Swarm · {health}",
@@ -3018,7 +3022,9 @@
       "cancelled": "Swarm 已取消",
       "withReason": "{text}：{reason}",
       "executor_revoked": "{worker} 的执行 Agent 失去了权限",
-      "revoked_merge_authorized": "所有者允许合并 {worker} 保留的分支"
+      "revoked_merge_authorized": "所有者允许合并 {worker} 保留的分支",
+      "revoked_branch_head": "守护进程已核实 {worker} 保留分支的最终提交",
+      "revoked_branch_unverified": "守护进程无法核实 {worker} 的保留分支"
     },
     "cancel": {
       "run": "取消运行",
@@ -3169,15 +3175,19 @@
     },
     "revoked": {
       "title": "执行 Agent 权限被撤销后保留的分支",
-      "description": "执行 Agent 已提交到 {branch}，随后失去了权限。分支和工作树已保留，只有所有者确认后才会合并。",
-      "merge": "合并保留的分支",
+      "description": "执行 Agent 已在 {branch} 上开始工作，随后失去了权限。分支和工作树已保留，除非所有者允许，否则不会合并。",
+      "merge": "允许合并",
       "confirmTitle": "允许合并此分支？",
-      "confirmDescription": "主 Agent 在完成运行时将被允许合并 {worker} 的 {branch}。该提交由之后被撤销权限的执行 Agent 完成，请先审查。",
+      "confirmDescription": "主 Agent 在完成运行时将被允许合并 {worker} 的 {branch} 上的提交 {sha}，且只能合并这一个提交。这些工作由之后被撤销权限的执行 Agent 完成，请先审查。",
       "keep": "保持不合并",
-      "confirmed": "已允许合并，主 Agent 现在可以合并该分支。",
+      "confirmed": "已允许合并，主 Agent 会在完成运行时合并该提交。",
       "confirmedBadge": "已允许合并",
       "ownerOnly": "只有主 Agent 的所有者可以允许此合并。",
-      "closed": "此运行已无法再合并分支。"
+      "closed": "此运行已无法再合并分支。",
+      "finalizeNote": "允许合并不会立即合并任何内容：主 Agent 会在完成运行时自行合并被允许的提交。",
+      "verifiedSha": "已核实的提交：{sha}",
+      "pending": "正在等待执行 Agent 的守护进程上报该分支的最终提交，核实后才能允许合并。",
+      "noCommits": "该分支在运行的基准提交之后没有新提交，无需合并。"
     }
   },
   "ideaTeamSection": {
