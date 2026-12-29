@@ -212,11 +212,22 @@ describe("swarm executor revocation on a real database", () => {
       "/api/swarm-worker/context", "/api/swarm-worker/deliver", "/api/swarm-worker/heartbeat", "/api/swarm-worker/progress",
       "mcp:chorus_swarm_deliver",
     ]);
-    for (const event of stale) expect(event.payload).toMatchObject({ reason: "project_access_lost" });
+    // The first rejection revoked the credentials: later requests are rejected as revoked.
+    for (const event of stale) expect((event.payload as { reason: string }).reason).toMatch(/^(project_access_lost|revoked)$/);
     expect(await db.swarmDelivery.count({ where: { runUuid: run.uuid } })).toBe(0);
-    // Access restored: the token authenticates again (it was never revoked).
-    await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: ownerUuid, role: "viewer" } });
+    expect(await db.swarmWorkerCredential.count({ where: { runUuid: run.uuid, revokedAt: null } })).toBe(0);
+  });
+
+  it("project_access_lost is permanent: re-granting access does not revive the old token (loss → re-grant → still 401)", async () => {
+    await startRun();
     await okAuth(2);
+    await db.projectMember.deleteMany({ where: { projectUuid, userUuid: ownerUuid } });
+    expect(await validate(2)).toMatchObject({ reason: "project_access_lost" });
+    // Access restored within the token's lifetime while the attempt is still running.
+    await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: ownerUuid, role: "viewer" } });
+    expect(await validate(2)).toMatchObject({ reason: "revoked" });
+    expect(await getAuthContext(rest("/api/swarm-worker/context", token(2)))).toBeNull();
+    expect((await callTool(token(2), "chorus_swarm_deliver", { outcome: "succeeded", summary: "x", dedupeKey: "m" })).status).toBe(401);
   });
 
   it("project_access_lost also applies when only the main agent's owner lost access", async () => {
@@ -496,6 +507,121 @@ describe("swarm executor revocation on a real database", () => {
     const groupMembers = await import("../project-group-member.service");
     await groupMembers.removeGroupMember(projectAdmin(), group.uuid, ownerUuid);
     await expectRevoked(run.uuid, 1, "project_access");
+    await expectRevoked(run.uuid, 2, "project_access");
+  });
+
+  // ===== Authorization of the agent / API key sources =====
+
+  it("a same-company non-owner cannot revoke the executor's key or delete it (403, no swarm revocation); a workspace admin can, and the owner can", async () => {
+    const run = await startRun();
+    const { uuid } = await agents.createApiKey({ companyUuid, agentUuid: agentB, name: "k" });
+    // adminUuid (project admin, not the agent's owner, not a workspace admin).
+    await expect(agents.revokeApiKey(uuid, { companyUuid, userUuid: adminUuid })).rejects.toMatchObject({ status: 403 });
+    await expect(agents.deleteAgent(companyUuid, agentB, adminUuid, { userUuid: adminUuid })).rejects.toMatchObject({ status: 403 });
+    expect(await db.apiKey.findUniqueOrThrow({ where: { uuid } })).toMatchObject({ revokedAt: null });
+    expect(await db.agent.count({ where: { uuid: agentB } })).toBe(1);
+    expect((await workers(run.uuid)).map((w) => w.status)).toEqual(["dispatched", "dispatched"]);
+    expect(await events(run.uuid, "executor_revoked")).toHaveLength(0);
+    expect(interrupted).toEqual([]);
+    await okAuth(2);
+    // Another company's manager does not even see the key.
+    const foreign = (await db.company.create({ data: { name: "other" } })).uuid;
+    expect(await agents.revokeApiKey(uuid, { companyUuid: foreign, userUuid: ownerUuid })).toBeNull();
+
+    // The explicit admin path: an active local workspace admin of the company.
+    await db.user.update({ where: { uuid: adminUuid }, data: {
+      authType: "local", workspaceAdmin: true, status: "active", passwordHash: "x", username: `max-${key()}`,
+    } });
+    await agents.revokeApiKey(uuid, { companyUuid, userUuid: adminUuid });
+    await expectRevoked(run.uuid, 2, "api_key_revoked");
+    // The owner deletes their own agent.
+    expect(await agents.deleteAgent(companyUuid, agentA, ownerUuid, { userUuid: ownerUuid })).toMatchObject({ uuid: agentA });
+  });
+
+  // ===== Every effective-access change =====
+
+  it("project_access: public → private revokes the workers of an owner whose only access was the public floor", async () => {
+    await db.project.update({ where: { uuid: projectUuid }, data: { visibility: "public" } });
+    await db.projectMember.deleteMany({ where: { projectUuid, userUuid: ownerUuid } });
+    const run = await startRun();
+    await okAuth(2);
+    const previews = await import("../project-access-preview.service");
+    const preview = await previews.getProjectVisibilityPreview(projectAdmin(), projectUuid, "private");
+    await members.setVisibility(projectAdmin(), projectUuid, "private", preview.confirmationToken);
+    await expectRevoked(run.uuid, 1, "project_access");
+    await expectRevoked(run.uuid, 2, "project_access");
+  });
+
+  it("project_access: the first explicit Admin ending the owner's implicit project Admin revokes their workers", async () => {
+    // No explicit Admin, no group: the first company user (the owner) is the implicit Admin.
+    await db.projectMember.deleteMany({ where: { projectUuid } });
+    const run = await startRun();
+    await okAuth(2);
+    await members.addMember(owner(), projectUuid, adminUuid, "admin");
+    await expectRevoked(run.uuid, 1, "project_access");
+    await expectRevoked(run.uuid, 2, "project_access");
+  });
+
+  it("project_access: moving the project out of the owner's group into another private group revokes", async () => {
+    const groups = await import("../project-group.service");
+    const source = await db.projectGroup.create({ data: { companyUuid, name: "S", visibility: "private" } });
+    const target = await db.projectGroup.create({ data: { companyUuid, name: "T", visibility: "private" } });
+    await db.projectGroupMember.create({ data: { companyUuid, groupUuid: source.uuid, userUuid: adminUuid, role: "admin" } });
+    await db.projectGroupMember.create({ data: { companyUuid, groupUuid: source.uuid, userUuid: ownerUuid, role: "editor" } });
+    await db.projectGroupMember.create({ data: { companyUuid, groupUuid: target.uuid, userUuid: adminUuid, role: "admin" } });
+    await db.project.update({ where: { uuid: projectUuid }, data: { groupUuid: source.uuid } });
+    await db.projectMember.deleteMany({ where: { projectUuid, userUuid: ownerUuid } });
+    const run = await startRun();
+    await okAuth(2);
+    const preview = await groups.getProjectGroupMovePreview(projectAdmin(), projectUuid, target.uuid);
+    await groups.moveProjectToGroup(companyUuid, projectUuid, target.uuid, projectAdmin(), preview.confirmationToken);
+    await expectRevoked(run.uuid, 1, "project_access");
+    await expectRevoked(run.uuid, 2, "project_access");
+  });
+
+  it("project_access: a group turning private revokes owners who only had the public floor on its projects", async () => {
+    const groups = await import("../project-group.service");
+    const group = await db.projectGroup.create({ data: { companyUuid, name: "G", visibility: "public" } });
+    await db.projectGroupMember.create({ data: { companyUuid, groupUuid: group.uuid, userUuid: adminUuid, role: "admin" } });
+    await db.project.update({ where: { uuid: projectUuid }, data: { groupUuid: group.uuid, visibility: "public" } });
+    await db.projectMember.deleteMany({ where: { projectUuid, userUuid: ownerUuid } });
+    const run = await startRun();
+    await okAuth(2);
+    const preview = await groups.getGroupVisibilityPreview(projectAdmin(), group.uuid, "private");
+    await groups.updateProjectGroup({
+      companyUuid, groupUuid: group.uuid, visibility: "private", confirmationToken: preview.confirmationToken,
+    }, projectAdmin());
+    await expectRevoked(run.uuid, 1, "project_access");
+    await expectRevoked(run.uuid, 2, "project_access");
+  });
+
+  it("project_access: the first explicit group Admin ending the owner's implicit group Admin revokes on the child project", async () => {
+    const groupMembers = await import("../project-group-member.service");
+    const group = await db.projectGroup.create({ data: { companyUuid, name: "G", visibility: "private" } });
+    await db.project.update({ where: { uuid: projectUuid }, data: { groupUuid: group.uuid } });
+    // No group Admin: the first company user (the owner) is the implicit group Admin.
+    await db.projectMember.deleteMany({ where: { projectUuid } });
+    const run = await startRun();
+    await okAuth(2);
+    await groupMembers.addGroupMember(owner(), group.uuid, adminUuid, "admin");
+    await expectRevoked(run.uuid, 1, "project_access");
+    await expectRevoked(run.uuid, 2, "project_access");
+  });
+
+  it("project_access: deleting a group but keeping its project re-checks owners; materialized grants keep access", async () => {
+    const groups = await import("../project-group.service");
+    const group = await db.projectGroup.create({ data: { companyUuid, name: "G", visibility: "private" } });
+    await db.projectGroupMember.create({ data: { companyUuid, groupUuid: group.uuid, userUuid: adminUuid, role: "admin" } });
+    await db.projectGroupMember.create({ data: { companyUuid, groupUuid: group.uuid, userUuid: ownerUuid, role: "editor" } });
+    await db.project.update({ where: { uuid: projectUuid }, data: { groupUuid: group.uuid } });
+    await db.projectMember.deleteMany({ where: { projectUuid, userUuid: ownerUuid } });
+    const run = await startRun();
+    await groups.deleteProjectGroup(companyUuid, group.uuid, false, projectAdmin());
+    // The owner's group role was materialized on the kept project: nothing is revoked.
+    expect((await workers(run.uuid)).map((w) => w.status)).toEqual(["dispatched", "dispatched"]);
+    await okAuth(2);
+    // A later ACL change on the kept project is still covered.
+    await members.removeMember(projectAdmin(), projectUuid, ownerUuid);
     await expectRevoked(run.uuid, 2, "project_access");
   });
 

@@ -2,8 +2,9 @@
 // add-swarm-cross-agent-delegation §6 — revocation hook for swarm executors.
 //
 // `revokeForExecutor(tx, scope)` runs inside the transaction of the triggering change
-// (project-access removal / demotion, agent deletion, owner deletion / deactivation, API
-// key revocation) and, for every non-terminal worker of a running run it matches:
+// (any change of effective project access — membership, visibility, group move / deletion,
+// the first explicit Admin ending an implicit one —, agent deletion, owner deletion /
+// deactivation, API key revocation) and, for every non-terminal worker of a running run it matches:
 //   1. fails the worker `executor_revoked` (never reassigned), ending its live attempt;
 //   2. revokes and scrubs the attempt's credential (`validateWorkerToken` then answers
 //      `executor_revoked` → 401 on the next request, on every instance);
@@ -42,6 +43,11 @@ export interface ExecutorRevocationScope {
    * whose worker's executor belongs to the owner, and only when the owner — re-read inside
    * the transaction — no longer has ≥ viewer access (a public project, another membership
    * or a group role may still grant it).
+   *
+   * With neither `agentUuid` nor `ownerUuid` (source `project_access`): a project-wide
+   * recompute for an ACL change that may affect owners other than the edited user — a
+   * visibility change, a group move / deletion, the first explicit Admin ending the implicit
+   * one. Every owner behind a live run of these projects (main agent or executor) is re-checked.
    */
   projectUuid?: string | readonly string[];
   source: ExecutorRevocationSource;
@@ -99,10 +105,50 @@ async function startedWritableBranch(
   return !!started;
 }
 
+/**
+ * The owners behind the live runs of `projects`: the main agents' and the live workers'
+ * executors' owners, sorted for a stable lock order. Ownerless agents have no membership to
+ * lose (and their worker tokens are already `agent_ineligible`).
+ */
+async function liveRunOwners(tx: Tx, companyUuid: string, projects: string[]): Promise<string[]> {
+  const runs = await tx.swarmRun.findMany({
+    where: { companyUuid, status: "running", projectUuid: { in: projects } },
+    select: { uuid: true, mainAgentUuid: true },
+  });
+  if (runs.length === 0) return [];
+  const live = await tx.swarmWorker.findMany({
+    where: { companyUuid, status: { in: LIVE_WORKER_STATUSES }, runUuid: { in: runs.map((run) => run.uuid) } },
+    select: { executorAgentUuid: true },
+  });
+  if (live.length === 0) return [];
+  const agentUuids = [...new Set([...runs.map((run) => run.mainAgentUuid), ...live.map((worker) => worker.executorAgentUuid)])];
+  const agents = await tx.agent.findMany({ where: { companyUuid, uuid: { in: agentUuids } }, select: { ownerUuid: true } });
+  return [...new Set(agents.map((agent) => agent.ownerUuid).filter((uuid): uuid is string => !!uuid))].sort();
+}
+
+function combine(results: ExecutorRevocationResult[]): ExecutorRevocationResult {
+  const effective = results.filter((result) => result.workerUuids.length > 0);
+  if (effective.length === 0) return NOOP;
+  return {
+    workerUuids: effective.flatMap((result) => result.workerUuids),
+    afterCommit: async () => {
+      for (const result of effective) await result.afterCommit();
+    },
+  };
+}
+
 export async function revokeForExecutor(tx: Tx, scope: ExecutorRevocationScope): Promise<ExecutorRevocationResult> {
   const { companyUuid, source } = scope;
   const projects = projectList(scope.projectUuid);
-  if (!scope.agentUuid && !scope.ownerUuid) return NOOP;
+  if (!scope.agentUuid && !scope.ownerUuid) {
+    // Project-wide recompute: re-check every owner behind a live run of these projects.
+    if (!projects || projects.length === 0 || source !== "project_access") return NOOP;
+    const results: ExecutorRevocationResult[] = [];
+    for (const ownerUuid of await liveRunOwners(tx, companyUuid, projects)) {
+      results.push(await revokeForExecutor(tx, { companyUuid, ownerUuid, projectUuid: projects, source }));
+    }
+    return combine(results);
+  }
   if (projects && (!scope.ownerUuid || projects.length === 0)) return NOOP;
 
   // The matched agents: the executor itself, or every agent of the owner.

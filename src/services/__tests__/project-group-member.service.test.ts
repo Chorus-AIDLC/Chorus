@@ -77,22 +77,19 @@ describe("automatic group Admin presentation", () => {
 });
 
 describe("automatic group Admin mutations", () => {
-  it("revokes the swarm workers of a removed or demoted member on every child project, never on add", async () => {
+  it("re-checks every live-run owner on every child project for each roster change, including the first explicit Admin", async () => {
     group("g", "private", false);
     groupMember("g", "admin", "admin");
     project("p");
     project("q");
     await addGroupMember(auth(), "g", "viewer", "editor");
-    expect(swarmRevocation.revokeForExecutor).not.toHaveBeenCalled();
     await updateGroupMember(auth(), "g", "viewer", "viewer");
     await removeGroupMember(auth(), "g", "viewer");
-    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledTimes(2);
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledTimes(3);
     for (const call of swarmRevocation.revokeForExecutor.mock.calls) {
-      expect(call[1]).toEqual({
-        companyUuid: "c", ownerUuid: "viewer", projectUuid: expect.arrayContaining(["p", "q"]), source: "project_access",
-      });
+      expect(call[1]).toEqual({ companyUuid: "c", projectUuid: expect.arrayContaining(["p", "q"]), source: "project_access" });
     }
-    expect(swarmRevocation.afterCommit).toHaveBeenCalledTimes(2);
+    expect(swarmRevocation.afterCommit).toHaveBeenCalledTimes(3);
   });
   it.each([false, true])("blocks automatic Admin removal and demotion with an existing row: %s", async (existing) => {
     group("g", "private", false);

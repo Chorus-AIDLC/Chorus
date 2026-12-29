@@ -343,9 +343,9 @@ describe("removeMember", () => {
     expect(roles()).not.toHaveProperty("u-v");
     expect(mockCreateActivityInTx).toHaveBeenCalledWith(lastTx.tx, expect.objectContaining({ action: "project_member_removed" }));
     expect(mockEventBus.emitProjectAccessChanged).toHaveBeenCalledWith({ companyUuid: C, projectUuid: P, userUuids: ["u-v"] });
-    // The removed owner's swarm workers on this project are revoked in the same transaction.
+    // Every live-run owner of the project is re-checked (and revoked) in the same transaction.
     expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledWith(lastTx.tx, {
-      companyUuid: C, ownerUuid: "u-v", projectUuid: P, source: "project_access",
+      companyUuid: C, projectUuid: P, source: "project_access",
     });
     expect(swarmRevocation.afterCommit).toHaveBeenCalled();
   });

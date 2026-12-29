@@ -40,7 +40,12 @@ export const DELETE = withErrorHandler<{ uuid: string }>(
     }
 
     // Revokes the key, stops the swarm workers its agent executes and publishes the change.
-    await revokeApiKey(apiKey.uuid);
+    // Only the agent's owner (or a workspace admin, logged) may: anyone else gets 403 from
+    // the in-transaction check and nothing is revoked.
+    const revoked = await revokeApiKey(apiKey.uuid, { companyUuid: auth.companyUuid, userUuid: auth.actorUuid });
+    if (!revoked) {
+      return errors.notFound("API Key");
+    }
     return success({ revoked: true });
   }
 );
