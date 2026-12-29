@@ -121,13 +121,20 @@ describe.each([
     expect(redact('Conn_String="Server=x;Password=y" next')).toBe("Conn_String=[redacted] next");
     // Plain lower-case prose assignments stay.
     expect(redact("expected a=b, got x == y")).toBe("expected a=b, got x == y");
+    // Plain diagnostic keys stay readable with short numeric / simple-word values (review round 1)…
+    expect(redact("exit_code=1 status_code=503 maxTurns=30 NODE_ENV=production request_id=abc123 RETRIES=3 timeout=1.5"))
+      .toBe("exit_code=1 status_code=503 maxTurns=30 NODE_ENV=production request_id=abc123 RETRIES=3 timeout=1.5");
+    // …but not with a secret-ish key, a long / random value, or a non-diagnostic key's word.
+    expect(redact("DB_PIN=1234 SIGNING_KEY=12 request_id=aGVsbG8gd29ybGQgdGhpcyBpcyBhIHNlY3Jl NODE_ENV=\"a b\" EXIT_CODE=1234567 A=secretval"))
+      .toBe("DB_PIN=[redacted] SIGNING_KEY=[redacted] request_id=[redacted] NODE_ENV=[redacted] EXIT_CODE=[redacted] A=[redacted]");
   });
 
   it("strips multi-line secret values: quoted values over newlines, PEM blocks, base64 runs (review finding 5)", () => {
-    // A quoted value spans newlines up to its closing quote; an unterminated one, the rest of the text.
+    // A quoted value spans newlines up to its closing quote; an unterminated one, the rest of its line.
     expect(redact('API_SECRET="line one\nline two\nline three" after')).toBe("API_SECRET=[redacted] after");
     expect(redact("password='a\nb' ok")).toBe("password=[redacted] ok");
-    expect(redact('DB_PASS="unterminated\nmore secret\neven more')).toBe("DB_PASS=[redacted]");
+    expect(redact('DB_PASS="unterminated rest\nnext line')).toBe("DB_PASS=[redacted]\nnext line");
+    expect(redact("token='open ended\nnext line")).toBe("token=[redacted]\nnext line");
     // A whole PEM block, any type; a block cut off by the bound runs to the end.
     const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1b2c3D4e5F6g7H8i9J0kLmNoPqRsTuVwXyZ\nabc+/defGHI0123==\n-----END RSA PRIVATE KEY-----";
     expect(redact(`load key:\n${pem}\ndone`)).toBe("load key:\n[redacted]\ndone");
@@ -140,6 +147,13 @@ describe.each([
     // Inline base64 / base64url runs.
     expect(redact("key aGVsbG8gd29ybGQgdGhpcyBpcyBhIHNlY3JldCBrZXk9PQ== end")).toBe("key [redacted] end");
     expect(redact("got Zm9vYmFyYmF6cXV4_-ABCDEFGHIJ0123456789abcd here")).toBe("got [redacted] here");
+    // A run right after `=` / `:` (review round 1, B1): signed-URL params, flags, bare keys.
+    const b64 = "aGVsbG8gd29ybGQgdGhpcyBpcyBhIHNlY3JldCBrZXk9PQ==";
+    expect(redact(`GET https://cdn.example/a.bin?se=2026&sig=${b64}&sp=r failed`)).toBe("GET https://cdn.example/a.bin?se=2026&sig=[redacted]&sp=r failed");
+    expect(redact(`signature=${b64} rejected`)).toBe("signature=[redacted] rejected");
+    expect(redact(`run --key=${b64} --x`)).toBe("run --key=[redacted] --x");
+    expect(redact(`x=${b64}`)).toBe("x=[redacted]");
+    expect(redact(`value:${b64}`)).toBe("value:[redacted]");
     // Not secrets: commit SHAs / hex hashes, long relative paths, identifiers.
     const sha = "abcdef0123456789abcdef0123456789abcdef01";
     expect(redact(`commit ${sha} ok`)).toBe(`commit ${sha} ok`);
@@ -191,6 +205,7 @@ describe("buildSwarmDiagnostic", () => {
 
   it("maps a daemon exit reason to a known code or `other`", () => {
     for (const reason of SWARM_EXIT_REASONS) expect(normalizeExitReason(reason)).toBe(reason);
+    for (const reason of ["no_capable_daemon", "executor_repo_mismatch", "executor_revoked"]) expect(normalizeExitReason(reason)).toBe(reason);
     expect(normalizeExitReason("  crashed ")).toBe("crashed");
     expect(normalizeExitReason("")).toBe("exited");
     expect(normalizeExitReason(undefined)).toBe("exited");

@@ -17,8 +17,11 @@
 //   4. secret-ish keys (`password`, `secret`, `token`, `api_key`, …, any case) with `=` /
 //      `:` keep their key and lose their value; so do env-style `KEY=value` pairs — any key
 //      with an upper-case letter or `_` (`DB_PASS`, `Db_Pass`, `myToken`), or any key after
-//      `export` / `set` / `env`. A quoted value loses everything up to its closing quote,
-//      over newlines (an unterminated quote: the rest of the text);
+//      `export` / `set` / `env` — UNLESS the key is not secret-ish and the value has a plain
+//      diagnostic shape: a short number (`exit_code=1`, `maxTurns=30`), or a simple word for
+//      a diagnostic key (`NODE_ENV=production`, `request_id=abc123`). A quoted value loses
+//      everything up to its closing quote, over newlines (an unterminated quote: the rest of
+//      its line);
 //   5. absolute paths (POSIX, `~/`, Windows drive or UNC, and `file://` URLs) after any
 //      non-path-name character become `[path]` unless the token — split at `:` / `=`, so
 //      each entry of a PATH-style list is checked on its own, and with `.` / `..` resolved
@@ -47,6 +50,8 @@ export const SWARM_EXIT_REASONS = Object.freeze([
   "prepare_failed", "token_unavailable", "unsupported_backend", "worktree_unavailable",
   "writable_requires_yolo", "attempt_already_running", "base_sha_unavailable", "not_a_git_repo",
   "start_head_diverged", "worktree_busy", "worktree_conflict", "worktree_dirty",
+  // Server-defined dispatch / authority ends: never collapsed to `other` if echoed back.
+  "no_capable_daemon", "executor_repo_mismatch", "executor_revoked",
 ]);
 const EXIT_REASON_SET = new Set(SWARM_EXIT_REASONS);
 
@@ -106,14 +111,16 @@ const AUTH_SCHEME_RE = /\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]+/gi;
 // A PEM block (private key, certificate, …): everything to its END line; a block cut off
 // by the length bound runs to the end of the text.
 const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]{1,64}-----[\s\S]*?(?:-----END [A-Z0-9 ]{1,64}-----|$)/g;
-// A base64 / base64url run, `=` padding included; isSecretRun decides.
-const BASE64_RUN_RE = /(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/=_-])/g;
+// A base64 / base64url run, `=` padding included; isSecretRun decides. A run may follow `=`
+// (`sig=…`, `--key=…`, `x=…`): only base64 body characters before it extend the run.
+const BASE64_RUN_RE = /(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/=_-])/g;
 // Sentinel for a redacted base64 run while its continuation lines are folded into it (the
 // control characters were stripped before, so it never collides with input).
 const B64_MARK = "\u0000b64\u0000";
 // A quoted value runs to its closing quote across newlines (multi-line secrets); an
-// unterminated one to the end of the text.
-const VALUE = String.raw`("[^"]*"?|'[^']*'?|[^\s,;"'\x60&]+)`;
+// unterminated one to the end of its line.
+const QUOTED = String.raw`"[^"]*"|"[^"\n]*|'[^']*'|'[^'\n]*`;
+const VALUE = String.raw`(${QUOTED}|[^\s,;"'\x60&]+)`;
 // A key that names a secret, any case, with its separator; the value goes.
 const SECRET_KEY_RE = new RegExp(
   String.raw`(["']?\b[A-Za-z0-9_.-]*(?:passw(?:or)?d|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|credential|session[_-]?id|cookie|auth)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)` +
@@ -121,7 +128,19 @@ const SECRET_KEY_RE = new RegExp(
   "gi",
 );
 // Env-style `KEY=value` / `export k="v"`: see rule 4 for which keys count.
-const ENV_PAIR_RE = /(\b(?:export|set|env)[ \t]+)?\b([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"?|'[^']*'?|[^\s"'`]+)/g;
+const ENV_PAIR_RE = new RegExp(String.raw`(\b(?:export|set|env)[ \t]+)?\b([A-Za-z_][A-Za-z0-9_]*)=(${QUOTED}|[^\s"'\x60]+)`, "g");
+// An env key that may name a secret (broader than SECRET_KEY_RE: `DB_PASS`, `signingKey`, `PIN`).
+const SECRETISH_NAME_RE = /pass|pwd|secret|token|key|auth|cred|sig|session|cookie|priv|salt|otp|pin|cert|conn|dsn/i;
+// A diagnostic (non-secret) key whose simple-word value stays readable.
+const DIAGNOSTIC_NAME_RE = /(?:code|status|env|mode|level|id|turns?|count|version|port|type|kind|size|limit|timeout|retries|attempts?|phase|stage)$|^(?:max|min)/i;
+const SHORT_NUMBER_RE = /^-?\d{1,6}(?:\.\d{1,3})?$/;
+const SIMPLE_WORD_RE = /^[A-Za-z][A-Za-z0-9.-]{0,23}$/;
+
+/** True when an env-style pair is a plain diagnostic value (kept), not a possible secret. */
+function plainEnvPair(key, value) {
+  if (SECRETISH_NAME_RE.test(key)) return false;
+  return SHORT_NUMBER_RE.test(value) || (DIAGNOSTIC_NAME_RE.test(key) && SIMPLE_WORD_RE.test(value));
+}
 // A URL: `file://` URLs are paths; any other keeps its host / path but loses its userinfo.
 const URL_RE = /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s"'`<>()]*)/g;
 const NETWORK_SCHEME_BEFORE_RE = /(?:^|[^A-Za-z0-9+.-])(?:https?|wss?|git|ssh|git\+ssh|ftps?|sftp):$/i;
@@ -224,7 +243,8 @@ export function redactSwarmDiagnostic(text, { allowedRoots = [], limit = SWARM_D
       // Already redacted, or the scheme word of an (already redacted) Authorization value.
       value.startsWith(REDACTED) || /^(?:bearer|basic|token|digest)$/i.test(value) ? match : `${head}${REDACTED}`))
     .replace(ENV_PAIR_RE, (match, prefix, key, value) => (
-      value.startsWith(REDACTED) || (!prefix && !/[A-Z_]/.test(key)) ? match : `${prefix ?? ""}${key}=${REDACTED}`))
+      value.startsWith(REDACTED) || (!prefix && !/[A-Z_]/.test(key)) || plainEnvPair(key, value)
+        ? match : `${prefix ?? ""}${key}=${REDACTED}`))
     .replace(URL_RE, (match, scheme, rest) => {
       if (scheme.toLowerCase() === "file") return fileUrlInside(rest, roots) ? match : REDACTED_PATH;
       // Keep the host and path; userinfo (user:pass@) is a credential.
