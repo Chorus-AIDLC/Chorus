@@ -17,9 +17,10 @@
 //   4. secret-ish keys (`password`, `secret`, `token`, `api_key`, …, any case) with `=` /
 //      `:` keep their key and lose their value; so do env-style `KEY=value` pairs — any key
 //      with an upper-case letter or `_` (`DB_PASS`, `Db_Pass`, `myToken`), or any key after
-//      `export` / `set` / `env` — UNLESS the key is not secret-ish and the value has a plain
-//      diagnostic shape: a short number (`exit_code=1`, `maxTurns=30`), or a simple word for
-//      a diagnostic key (`NODE_ENV=production`, `request_id=abc123`). A quoted value loses
+//      `export` / `set` / `env` — UNLESS the key is on a small diagnostic allow-list
+//      (`exit_code`, `status_code`, `max*`, `*_count`, `*_ms`, `NODE_ENV`, `request_id`, …),
+//      names no secret (`pw`, `pin`, `otp`, `mfa`, `auth`, `verify`, …) and the value is a
+//      short number or a simple word. A quoted value loses
 //      everything up to its closing quote, over newlines (an unterminated quote: the rest of
 //      its line);
 //   5. absolute paths (POSIX, `~/`, Windows drive or UNC, and `file://` URLs) after any
@@ -129,17 +130,30 @@ const SECRET_KEY_RE = new RegExp(
 );
 // Env-style `KEY=value` / `export k="v"`: see rule 4 for which keys count.
 const ENV_PAIR_RE = new RegExp(String.raw`(\b(?:export|set|env)[ \t]+)?\b([A-Za-z_][A-Za-z0-9_]*)=(${QUOTED}|[^\s"'\x60]+)`, "g");
-// An env key that may name a secret (broader than SECRET_KEY_RE: `DB_PASS`, `signingKey`, `PIN`).
-const SECRETISH_NAME_RE = /pass|pwd|secret|token|key|auth|cred|sig|session|cookie|priv|salt|otp|pin|cert|conn|dsn/i;
-// A diagnostic (non-secret) key whose simple-word value stays readable.
-const DIAGNOSTIC_NAME_RE = /(?:code|status|env|mode|level|id|turns?|count|version|port|type|kind|size|limit|timeout|retries|attempts?|phase|stage)$|^(?:max|min)/i;
+// An env key that may name a secret (broader than SECRET_KEY_RE: `DB_PASS`, `Db_Pw`,
+// `signingKey`, `MFA_CODE`, `PIN`). Checked first: it always wins over the allow-list.
+const SECRETISH_NAME_RE = /pass|pwd|pw|secret|token|key|auth|cred|sig|session|cookie|priv|salt|otp|mfa|2fa|pin|verify|cert|conn|dsn/i;
+// The ONLY keys whose value may stay readable (matched on the snake_case form, so
+// `maxTurns` is `max_turns`): process / HTTP status, limits and counters, timings, ports,
+// environment / mode names and request / trace ids. Every other key's value is redacted.
+const DIAGNOSTIC_KEY_RE = new RegExp([
+  String.raw`^(?:exit_code|status|status_code|code|timeout|retries|attempts?|pid|port|node_env|env|mode|level|request_id|trace_id)$`,
+  String.raw`^max(?:_|$)`,
+  String.raw`_(?:count|ms|sec)$`,
+].join("|"));
 const SHORT_NUMBER_RE = /^-?\d{1,6}(?:\.\d{1,3})?$/;
 const SIMPLE_WORD_RE = /^[A-Za-z][A-Za-z0-9.-]{0,23}$/;
 
-/** True when an env-style pair is a plain diagnostic value (kept), not a possible secret. */
+/** `maxTurns` / `MAX_TURNS` / `Max_Turns` → `max_turns`. */
+const snakeKey = (key) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
+
+/**
+ * True only when an env-style pair is a plain diagnostic value (kept): an allow-listed,
+ * non-secret key with a short number or a simple word. Anything else is redacted.
+ */
 function plainEnvPair(key, value) {
-  if (SECRETISH_NAME_RE.test(key)) return false;
-  return SHORT_NUMBER_RE.test(value) || (DIAGNOSTIC_NAME_RE.test(key) && SIMPLE_WORD_RE.test(value));
+  if (SECRETISH_NAME_RE.test(key) || !DIAGNOSTIC_KEY_RE.test(snakeKey(key))) return false;
+  return SHORT_NUMBER_RE.test(value) || SIMPLE_WORD_RE.test(value);
 }
 // A URL: `file://` URLs are paths; any other keeps its host / path but loses its userinfo.
 const URL_RE = /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s"'`<>()]*)/g;
