@@ -154,6 +154,15 @@ export async function isIdeaTeamProductDelegate(companyUuid: string, ideaUuid: s
  * managed Idea (or an unmanaged one) is not. Read errors propagate to the caller.
  */
 export async function isIdeaTeamPausedForOwner(companyUuid: string, ideaUuid: string, ownerUuid: string, client: ProjectTeamClient = prisma): Promise<boolean> {
+  // Cheap governance check first: an Idea can only be managed by its logical agent
+  // assignee's owner. Another owner's Idea is "not paused" before ANY Team read, so a foreign
+  // owner's state (e.g. they lost access to a private project) can never fail this call.
+  const idea = await client.idea.findFirst({ where: { uuid: ideaUuid, companyUuid }, select: { assigneeType: true, assigneeUuid: true } });
+  if (!idea) return false;
+  const orchestratorUuid = await logicalAgentUuid(companyUuid, idea.assigneeType, idea.assigneeUuid, client);
+  if (!orchestratorUuid) return false;
+  const orchestrator = await client.agent.findFirst({ where: { uuid: orchestratorUuid, companyUuid }, select: { ownerUuid: true } });
+  if (orchestrator?.ownerUuid !== ownerUuid) return false;
   const state = await resolveState(companyUuid, ideaUuid, client);
   return Boolean(state?.managed && !state.active && state.ownerUuid === ownerUuid);
 }

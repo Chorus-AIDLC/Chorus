@@ -1037,6 +1037,8 @@ interface PlanExecutor {
   executorAgentUuid: string;
   executorSource: SwarmExecutorSource;
   recommendReason: string | null;
+  goal: string;
+  kind: string | null;
 }
 
 /** A pending plan's stored executors by worker index. */
@@ -1048,7 +1050,7 @@ async function readPlanExecutors(
   const rows = await client.swarmWorker.findMany({
     where: { runUuid, companyUuid },
     orderBy: { index: "asc" },
-    select: { index: true, executorAgentUuid: true, executorSource: true, recommendReason: true },
+    select: { index: true, executorAgentUuid: true, executorSource: true, recommendReason: true, goal: true, kind: true },
   });
   return new Map(rows.map((row) => [row.index, { ...row, executorSource: row.executorSource as SwarmExecutorSource }]));
 }
@@ -1069,8 +1071,25 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
   // executor, source and reason — an edit of goals / budgets never drops a recommendation.
   // Moving it to the main agent takes an explicit value (`null` = default, or A's UUID).
   const before = await readPlanExecutors(prisma, auth.companyUuid, runUuid);
+  // Worker identity: plans carry no worker id, so a worker is the stored one with the same
+  // goal + kind (survives reordering); else — only when the list keeps its length — the one at
+  // the same position with the same kind (an in-place text edit). A changed kind, a reordered
+  // or shortened list without a goal match, or a new worker keeps nothing.
+  const stored = [...before.values()];
+  const matched = new Array<PlanExecutor | null>(edit.workers.length).fill(null);
+  const consumed = new Set<number>();
+  edit.workers.forEach((worker, i) => {
+    const same = stored.find((row) => !consumed.has(row.index) && row.goal === worker.goal && row.kind === (worker.kind ?? null));
+    if (same) { matched[i] = same; consumed.add(same.index); }
+  });
+  if (edit.workers.length === stored.length) {
+    edit.workers.forEach((worker, i) => {
+      const row = before.get(i + 1);
+      if (!matched[i] && row && !consumed.has(row.index) && row.kind === (worker.kind ?? null)) { matched[i] = row; consumed.add(row.index); }
+    });
+  }
   const kept = edit.workers.map((worker, i) => {
-    const current = before.get(i + 1);
+    const current = matched[i];
     if (!current || (worker.executorAgentUuid !== undefined && worker.executorAgentUuid !== current.executorAgentUuid)) return null;
     // A narrowed pool that drops the executor falls back to the main agent.
     return pool.includes(current.executorAgentUuid) ? current : null;
@@ -1101,7 +1120,7 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
     const previous = await readPlanExecutors(tx, auth.companyUuid, runUuid);
     // The kept executors were read before the lock: a concurrent edit that changed one of
     // them makes this edit stale instead of resurrecting the overwritten executor.
-    if (kept.some((current, i) => current && !sameExecutor(current, previous.get(i + 1)))) {
+    if (kept.some((current) => current && !sameExecutor(current, previous.get(current.index)))) {
       throw new SwarmError("stale_plan_version", "The plan changed concurrently; re-read it and retry");
     }
     const executorsBefore: string[] = [];
