@@ -148,6 +148,16 @@ export async function isIdeaTeamProductDelegate(companyUuid: string, ideaUuid: s
   return Boolean(state?.active && state.productAgentUuid === agentUuid);
 }
 
+/**
+ * Server-internal (no access check): is `ownerUuid`'s Team automation paused on this Idea?
+ * Only an Idea managed under that owner's Team can be paused for them — another owner's
+ * managed Idea (or an unmanaged one) is not. Read errors propagate to the caller.
+ */
+export async function isIdeaTeamPausedForOwner(companyUuid: string, ideaUuid: string, ownerUuid: string, client: ProjectTeamClient = prisma): Promise<boolean> {
+  const state = await resolveState(companyUuid, ideaUuid, client);
+  return Boolean(state?.managed && !state.active && state.ownerUuid === ownerUuid);
+}
+
 /** The current eligible product delegate of an active managed Idea, or null. */
 export async function getIdeaTeamProductDelegate(companyUuid: string, ideaUuid: string, client: ProjectTeamClient = prisma): Promise<string | null> {
   const state = await resolveState(companyUuid, ideaUuid, client);

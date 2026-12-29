@@ -69,7 +69,7 @@ const FAR = "f1000000-0000-4000-8000-000000000000";
 
 function candidate(agentUuid: string, name: string, over: Partial<SwarmExecutorCandidate> = {}): SwarmExecutorCandidate {
   return {
-    agentUuid, name, isMainAgent: agentUuid === A, teamRoles: [], eligible: true, online: true,
+    agentUuid, name, isMainAgent: agentUuid === A, teamRoles: [], eligible: true, readPermissions: true, online: true,
     swarmCapable: true, writableCapable: true, load: 0, inDefaultPool: false, ...over,
   };
 }
