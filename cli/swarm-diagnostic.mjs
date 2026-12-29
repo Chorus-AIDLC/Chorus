@@ -136,24 +136,40 @@ const SECRETISH_NAME_RE = /pass|pwd|pw|secret|token|key|auth|cred|sig|session|co
 // The ONLY keys whose value may stay readable (matched on the snake_case form, so
 // `maxTurns` is `max_turns`): process / HTTP status, limits and counters, timings, ports,
 // environment / mode names and request / trace ids. Every other key's value is redacted.
-const DIAGNOSTIC_KEY_RE = new RegExp([
-  String.raw`^(?:exit_code|status|status_code|code|timeout|retries|attempts?|pid|port|node_env|env|mode|level|request_id|trace_id)$`,
+const NUMERIC_KEY_RE = new RegExp([
+  String.raw`^(?:exit_code|status_code|timeout|retries|attempts?|pid|port)$`,
   String.raw`^max(?:_|$)`,
   String.raw`_(?:count|ms|sec)$`,
 ].join("|"));
+// Keys whose value may be a word — but only a word from a fixed vocabulary, so a
+// password-like value under `ENV=` / `LEVEL=` is still redacted.
+const WORD_KEY_RE = /^(?:status|node_env|env|mode|level)$/;
+const WORD_VALUES = new Set([
+  "production", "prod", "development", "dev", "test", "staging", "local",
+  "debug", "info", "warn", "warning", "error", "fatal", "trace", "silent",
+  "readonly", "writable", "yolo", "chorus", "ok", "failed", "success", "timeout", "killed",
+]);
+// Ids that are kept only when they look like a uuid / hex id.
+const ID_KEY_RE = /^(?:request_id|trace_id)$/;
 const SHORT_NUMBER_RE = /^-?\d{1,6}(?:\.\d{1,3})?$/;
-const SIMPLE_WORD_RE = /^[A-Za-z][A-Za-z0-9.-]{0,23}$/;
+const HEX_ID_RE = /^[0-9a-f]{8}(?:-?[0-9a-f]{4}){0,3}-?[0-9a-f]{0,12}$/i;
 
 /** `maxTurns` / `MAX_TURNS` / `Max_Turns` → `max_turns`. */
 const snakeKey = (key) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 
 /**
- * True only when an env-style pair is a plain diagnostic value (kept): an allow-listed,
- * non-secret key with a short number or a simple word. Anything else is redacted.
+ * True only when an env-style pair is a plain diagnostic value (kept): a non-secret key from
+ * the allow-list with a value of the expected shape — a short number for numeric keys, a word
+ * from a fixed vocabulary for word keys, a hex / uuid id for id keys. A bare `code` key is never
+ * kept (it can hold a one-time code). Anything else is redacted.
  */
 function plainEnvPair(key, value) {
-  if (SECRETISH_NAME_RE.test(key) || !DIAGNOSTIC_KEY_RE.test(snakeKey(key))) return false;
-  return SHORT_NUMBER_RE.test(value) || SIMPLE_WORD_RE.test(value);
+  if (SECRETISH_NAME_RE.test(key)) return false;
+  const k = snakeKey(key);
+  if (NUMERIC_KEY_RE.test(k)) return SHORT_NUMBER_RE.test(value);
+  if (WORD_KEY_RE.test(k)) return WORD_VALUES.has(value.toLowerCase()) || (k === "status" && SHORT_NUMBER_RE.test(value));
+  if (ID_KEY_RE.test(k)) return HEX_ID_RE.test(value);
+  return false;
 }
 // A URL: `file://` URLs are paths; any other keeps its host / path but loses its userinfo.
 const URL_RE = /\b([A-Za-z][A-Za-z0-9+.-]*):\/\/([^\s"'`<>()]*)/g;

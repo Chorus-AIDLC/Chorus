@@ -122,21 +122,21 @@ describe.each([
     // Plain lower-case prose assignments stay.
     expect(redact("expected a=b, got x == y")).toBe("expected a=b, got x == y");
     // Plain diagnostic keys stay readable with short numeric / simple-word values (review round 1)…
-    expect(redact("exit_code=1 status_code=503 maxTurns=30 NODE_ENV=production request_id=abc123 RETRIES=3 timeout=1.5"))
-      .toBe("exit_code=1 status_code=503 maxTurns=30 NODE_ENV=production request_id=abc123 RETRIES=3 timeout=1.5");
+    expect(redact("exit_code=1 status_code=503 maxTurns=30 NODE_ENV=production request_id=3f2a9c1e-4b7d-4e21-9a0b-1c2d3e4f5a6b RETRIES=3 timeout=1.5"))
+      .toBe("exit_code=1 status_code=503 maxTurns=30 NODE_ENV=production request_id=3f2a9c1e-4b7d-4e21-9a0b-1c2d3e4f5a6b RETRIES=3 timeout=1.5");
     // …but not with a secret-ish key, a long / random value, or a non-diagnostic key's word.
     expect(redact("DB_PIN=1234 SIGNING_KEY=12 request_id=aGVsbG8gd29ybGQgdGhpcyBpcyBhIHNlY3Jl NODE_ENV=\"a b\" EXIT_CODE=1234567 A=secretval"))
       .toBe("DB_PIN=[redacted] SIGNING_KEY=[redacted] request_id=[redacted] NODE_ENV=[redacted] EXIT_CODE=[redacted] A=[redacted]");
     // Only allow-listed keys keep a short number (review round 2, B2): a numeric password,
     // PIN or one-time code under any other key is redacted.
     for (const pair of [
-      "MYSQL_ROOT_PW=123456", "Db_Pw=123456", "MFA_CODE=482913", "PW=1", "OTP=123456", "AUTH_CODE=1234", "VERIFY_CODE=1234",
+      "CODE=123456", "ENV=hunter2", "LEVEL=letmein", "request_id=Passw0rdSecret1", "STATUS=letmein", "MYSQL_ROOT_PW=123456", "Db_Pw=123456", "MFA_CODE=482913", "PW=1", "OTP=123456", "AUTH_CODE=1234", "VERIFY_CODE=1234",
       "TWO_2FA=1234", "USER_PASSWD=1", "APP_NUMBER=123456", "Retry_Seed=42",
     ]) {
       expect(redact(`failed ${pair} end`)).toBe(`failed ${pair.split("=")[0]}=[redacted] end`);
     }
-    expect(redact("PID=4242 HTTP_PORT=x PORT=8637 elapsed_ms=120 wait_sec=5 item_count=3 MODE=readonly LOG_LEVEL=debug LEVEL=debug trace_id=t1"))
-      .toBe("PID=4242 HTTP_PORT=[redacted] PORT=8637 elapsed_ms=120 wait_sec=5 item_count=3 MODE=readonly LOG_LEVEL=[redacted] LEVEL=debug trace_id=t1");
+    expect(redact("PID=4242 HTTP_PORT=x PORT=8637 elapsed_ms=120 wait_sec=5 item_count=3 MODE=readonly LOG_LEVEL=debug LEVEL=debug trace_id=t1 trace_id=0af7651916cd43dd"))
+      .toBe("PID=4242 HTTP_PORT=[redacted] PORT=8637 elapsed_ms=120 wait_sec=5 item_count=3 MODE=readonly LOG_LEVEL=[redacted] LEVEL=debug trace_id=[redacted] trace_id=0af7651916cd43dd");
   });
 
   it("strips multi-line secret values: quoted values over newlines, PEM blocks, base64 runs (review finding 5)", () => {
