@@ -79,6 +79,17 @@ ensure_state() {
   fi
 }
 
+# Diagnostic behind `state-check`. An existing read-only state dir passes
+# ensure_state (nothing needs creating), so probe with a real temp file — the
+# same operation mcp-tool performs. Kept out of ensure_state so reads stay cheap
+# and keep working on a read-only dir.
+check_state() {
+  ensure_state
+  local probe
+  probe=$(mktemp "${STATE_DIR}/.probe.XXXXXX" 2>&1) || die "cannot write to state directory ${STATE_DIR}: ${probe}. Check that it is writable."
+  rm -f "$probe"
+}
+
 # ===== State Management =====
 
 state_get() {
@@ -423,7 +434,7 @@ shift || true
 case "$cmd" in
   checkin)          cmd_checkin "$@" ;;
   mcp-tool)         cmd_mcp_tool "$@" ;;
-  state-check)      ensure_state ;;
+  state-check)      check_state ;;
   state-get)        state_get "${1:-}" ;;
   state-set)        state_set "${1:-}" "${2:-}" ;;
   state-delete)     state_delete "${1:-}" ;;
