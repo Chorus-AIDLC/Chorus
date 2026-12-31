@@ -306,7 +306,7 @@ export function AgentsDashboard({
             </time>
           )}
           {!checkingAccess && !forbidden && (
-            <div role="group" aria-label={t("viewMode")} className="hidden self-center overflow-hidden rounded-lg border border-[#E5E2DC] dark:border-[#2a2a2e] md:flex">
+            <div role="group" aria-label={t("viewMode")} className="hidden self-center overflow-hidden rounded-lg border border-border md:flex">
               {VIEW_MODES.map((mode) => {
                 const Icon = mode === "list" ? List : Grid2X2;
                 return (
