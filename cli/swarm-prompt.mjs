@@ -38,11 +38,11 @@ export function composeSwarmWorkerPrompt(params) {
       ? `Mode: WRITABLE. Work only in this worktree on branch ${swarm.branch ?? "(assigned by the daemon)"} ` +
         `created from base ${swarm.baseSha}. Change only files matching your write scope: ` +
         `${swarm.writeScope.join(", ")}. Commit your work on that branch; never merge, rebase or push other branches.`
-      : `Mode: READONLY. Do not modify any file, branch or Chorus entity. Investigate and report only.`,
+      : `Mode: READONLY. Do not modify any file, branch or Chorus entity. Investigate and report only. Code and test execution are not guaranteed. Report tests you could not execute as not run, never passed.`,
     `Time limit: ${swarm.timeoutSec} seconds from start.`,
     ``,
     `Use only the Chorus swarm worker tools:`,
-    `- chorus_swarm_worker_context to re-read this assignment;`,
+    `- chorus_swarm_worker_context to read your server-asserted identity (main agent and executor) and assignment;`,
     `- chorus_swarm_progress for short progress notes (optional);`,
     `- chorus_swarm_heartbeat is optional (the daemon heartbeats for you);`,
     `- chorus_swarm_deliver exactly once at the end, with outcome "succeeded" or "failed", a concise summary, ` +

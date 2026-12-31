@@ -74,7 +74,7 @@ export interface PresenceEvent {
  * present ONLY for `deliver_turn`; the connection-wide reconnect-backfill sweep (the
  * lost-ping safety net) needs no turnUuid and is unaffected.
  */
-export interface ControlEvent {
+interface ControlEventBase {
   type: "control";
   command: "interrupt" | "resume" | "deliver_turn";
   targetConnectionUuid: string;
@@ -100,6 +100,11 @@ export interface ControlEvent {
  * Keyed per connection (NOT per agent) so an interrupt reaches only the one daemon
  * stream holding the subprocess, never every connection of the agent.
  */
+export type ControlEvent = ControlEventBase & (
+  | { stopRequestUuid?: never }
+  | { command: "interrupt"; entityType: "swarm_worker"; sessionId: string; stopRequestUuid: string }
+);
+
 export function controlEventName(connectionUuid: string): string {
   return `control:${connectionUuid}`;
 }
@@ -160,7 +165,7 @@ class ChorusEventBus extends EventEmitter {
 
   // Override emit to publish to Redis when available
   emit(event: string | symbol, ...args: unknown[]): boolean {
-    if (typeof event === "string" && isRedisEnabled()) {
+    if (typeof event === "string" && event !== "newListener" && event !== "removeListener" && isRedisEnabled()) {
       const pub = getRedisPublisher();
       if (pub && pub.status === "ready") {
         const envelope: RedisEnvelope = {

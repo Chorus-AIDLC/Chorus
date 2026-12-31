@@ -23,6 +23,7 @@ import logger from "@/lib/logger";
 import type { AuthContext } from "@/types/auth";
 import {
   ProjectAccessDeniedError,
+  ProjectNotFoundError,
   canActorAccessProject,
   requireEntityAccess,
   requireProjectAccess,
@@ -37,8 +38,10 @@ import {
 } from "@/services/swarm-credential.service";
 import { createActivity } from "@/services/activity.service";
 import { loadRetainedBranchStates, type RetainedBranchState } from "@/services/swarm-retained-branch";
-import { isAgentOwnerEligible } from "@/lib/api-key";
-import { recommendSwarmExecutors, type SwarmMainPlace } from "@/services/swarm-executor.service";
+import { ApiError } from "@/lib/api-handler";
+import { getUserAccountState } from "./local-user.service";
+import { isRevokedForRun, startedWritableBranch, revocationForRun, terminateWorkerForRevocation } from "./swarm-revocation.service";
+import { effectiveKind, recommendSwarmExecutors, type SwarmMainPlace } from "@/services/swarm-executor.service";
 import { projectTeamRolesByAgent } from "@/services/project-agent-team.service";
 import type { AgentTeamRole } from "@/lib/agent-team-roles";
 import type { SwarmWorkerAuthContext } from "@/lib/swarm-worker-guard";
@@ -571,35 +574,41 @@ function storedPool(run: Pick<RunRow, "mainAgentUuid" | "candidateAgentUuids">):
   return normalizePool(run.mainAgentUuid, run.candidateAgentUuids);
 }
 
+const mainAgentRevoked = () => Object.assign(new ApiError("main_agent_revoked", "The main agent lost access to this run", 409), { swarmCode: "main_agent_revoked" });
+
+async function agentEligible(tx: Tx, target: ExecutorTarget, agent: { uuid: string; ownerUuid: string | null }) {
+  if (agent.ownerUuid) {
+    const owner = await getUserAccountState(target.companyUuid, agent.ownerUuid, tx);
+    if (!owner || owner.status !== "active" || owner.deletedAt || (owner.authType === "local" && (!owner.company.localAuthEnabled || owner.company.oidcEnabled))) return false;
+  }
+  return canActorAccessProject(target.companyUuid, { type: "agent", uuid: agent.uuid }, target.projectUuid, "viewer", tx);
+}
+
+async function ineligibleForRun(tx: Tx, run: RunRow, agentUuid = run.mainAgentUuid) {
+  const { companyUuid, createdAt: runCreatedAt } = run;
+  if (await isRevokedForRun({ companyUuid, agentUuid, runCreatedAt }, tx)) return true;
+  const agent = await tx.agent.findFirst({ where: { companyUuid, uuid: agentUuid }, select: { uuid: true, ownerUuid: true } });
+  return !agent || !await agentEligible(tx, run, agent);
+}
+
 interface ExecutorTarget {
+  createdAt?: Date;
   companyUuid: string;
   projectUuid: string;
   mainAgentUuid: string;
 }
 
-/**
- * Validate a plan's candidate pool and per-worker executors (design §3), in this order:
- *  1. every pool member and every executor shares the main agent's owner, else
- *     `executor_not_same_owner` (an agent that does not exist in the company cannot be shown
- *     to share the owner, so it fails here too);
- *  2. every executor is in the pool, and (when `allowedPool` is given) every pool member is
- *     in that authorised pool, else `executor_not_in_pool`;
- *  3. every delegated executor (≠ main agent) is eligible: its owner is an active account and
- *     the executor can read the run's project, else `executor_ineligible`.
- * Never substitutes an executor. Returns the agents' names for the payload / DTOs.
- *
- * Uses the global client: call it BEFORE a run transaction, never inside one.
- */
 export async function assertExecutorsValid(
   target: ExecutorTarget,
   pool: readonly string[],
   executors: ReadonlyArray<string | null | undefined>,
-  options: { allowedPool?: readonly string[] } = {},
+  options: { allowedPool?: readonly string[]; tx?: Tx } = {},
 ): Promise<Map<string, string>> {
+  const tx = options.tx ?? prisma;
   const { companyUuid, mainAgentUuid } = target;
   const resolved = executors.map((executor) => executor ?? mainAgentUuid);
   const others = [...new Set([...pool, ...resolved])];
-  const agents = await prisma.agent.findMany({
+  const agents = await tx.agent.findMany({
     where: { companyUuid, uuid: { in: others } },
     select: { uuid: true, name: true, ownerUuid: true, companyUuid: true },
   });
@@ -608,6 +617,15 @@ export async function assertExecutorsValid(
   const sameOwner = (uuid: string) =>
     uuid === mainAgentUuid || (mainOwner !== null && byUuid.get(uuid)?.ownerUuid === mainOwner);
 
+  for (const uuid of others) {
+    if (uuid === mainAgentUuid) continue;
+    const agent = byUuid.get(uuid);
+    const revoked = target.createdAt && await isRevokedForRun({ companyUuid, agentUuid: uuid, runCreatedAt: target.createdAt }, tx);
+    if (revoked || (agent && sameOwner(uuid) && !await agentEligible(tx, target, agent))) {
+      const workerIndex = resolved.indexOf(uuid) + 1;
+      throw new SwarmError("executor_ineligible", workerIndex ? `Worker ${workerIndex}'s executor is not eligible` : `Candidate ${uuid} is not eligible`, { agentUuid: uuid, ...(workerIndex ? { workerIndex } : {}) });
+    }
+  }
   for (const uuid of pool) {
     if (!sameOwner(uuid)) {
       throw new SwarmError("executor_not_same_owner", `Candidate agent ${uuid} does not share the main agent's owner`, { agentUuid: uuid });
@@ -634,16 +652,6 @@ export async function assertExecutorsValid(
     }
   });
 
-  for (const uuid of new Set(resolved)) {
-    if (uuid === mainAgentUuid) continue;
-    const agent = byUuid.get(uuid)!;
-    const eligible = (await isAgentOwnerEligible(agent)) &&
-      (await canActorAccessProject(companyUuid, { type: "agent", uuid }, target.projectUuid, "viewer"));
-    if (!eligible) {
-      const workerIndex = resolved.indexOf(uuid) + 1;
-      throw new SwarmError("executor_ineligible", `Worker ${workerIndex}'s executor is not eligible to run on this project`, { workerIndex, agentUuid: uuid });
-    }
-  }
   return new Map(agents.map((agent) => [agent.uuid, agent.name]));
 }
 
@@ -680,8 +688,8 @@ async function teamWorkerMembers(companyUuid: string, ownerUuid: string, project
 }
 
 /** The main agent's owner (null = none, or the agent is gone). */
-async function mainAgentOwner(companyUuid: string, mainAgentUuid: string): Promise<string | null> {
-  const agent = await prisma.agent.findFirst({ where: { companyUuid, uuid: mainAgentUuid }, select: { ownerUuid: true } });
+async function mainAgentOwner(companyUuid: string, mainAgentUuid: string, client: Tx = prisma): Promise<string | null> {
+  const agent = await client.agent.findFirst({ where: { companyUuid, uuid: mainAgentUuid }, select: { ownerUuid: true } });
   return agent?.ownerUuid ?? null;
 }
 
@@ -693,12 +701,12 @@ async function assertPoolSelector(
   auth: AuthContext,
   target: ExecutorTarget,
   agents: readonly string[],
-  options: { allowMainAgent?: boolean } = {},
+  options: { allowMainAgent?: boolean; tx?: Tx } = {},
 ): Promise<void> {
   if (agents.every((uuid) => uuid === target.mainAgentUuid)) return;
   // The main agent may widen its own pending plan (it then waits for a human confirmation).
   if (options.allowMainAgent && auth.type === "agent" && auth.actorUuid === target.mainAgentUuid) return;
-  const owner = await mainAgentOwner(target.companyUuid, target.mainAgentUuid);
+  const owner = await mainAgentOwner(target.companyUuid, target.mainAgentUuid, options.tx);
   if (auth.type !== "user" || owner === null || owner !== auth.actorUuid) {
     throw new SwarmError("forbidden", "Only the main agent's owner can select the candidate agents");
   }
@@ -884,7 +892,10 @@ export async function proposePlan(
   const keyed: KeyedCreate = { targetType: input.targetType, targetUuid: input.targetUuid, kind: "plan" };
   if (key) {
     const replay = await findRunByKey(auth, key, keyed, "propose");
-    if (replay) return getRunDetail(auth.companyUuid, replay.uuid, auth);
+    if (replay) {
+      if (await ineligibleForRun(prisma, replay)) throw mainAgentRevoked();
+      return getRunDetail(auth.companyUuid, replay.uuid, auth);
+    }
   }
   const targetType = parseTargetType(input.targetType);
   const plan = parsePlan(input.plan);
@@ -925,6 +936,8 @@ export async function proposePlan(
           ...planRunData(plan),
         },
       });
+      if (await ineligibleForRun(tx, created)) throw mainAgentRevoked();
+      await assertExecutorsValid(created, delegation.pool, delegation.workers.map(worker => worker.executorAgentUuid), { tx });
       await createWorkers(tx, created, plan, null, delegation);
       await appendEvent(tx, created, {
         type: "plan_created",
@@ -1065,8 +1078,9 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
   const edit = parsePlan(rawPlan);
   const pre = await loadRun(auth.companyUuid, runUuid);
   await assertRunOperator(auth, pre);
+  if (await ineligibleForRun(prisma, pre)) throw mainAgentRevoked();
   // No pool in the edit: the run keeps its pool.
-  const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: pre.mainAgentUuid };
+  const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: pre.mainAgentUuid, createdAt: pre.createdAt };
   const pool = edit.candidateAgentUuids ? normalizePool(pre.mainAgentUuid, edit.candidateAgentUuids) : storedPool(pre);
   // A worker whose executor the edit does not touch (omitted, or the same agent) keeps its
   // executor, source and reason — an edit of goals / budgets never drops a recommendation.
@@ -1120,6 +1134,15 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
   const actor = actorFromAuth(auth);
   const run = await runTx(async (tx) => {
     const locked = await lockRun(tx, auth.companyUuid, runUuid);
+    if (await ineligibleForRun(tx, locked)) throw mainAgentRevoked();
+    for (const [index, current] of matched.entries()) {
+      if (current && edit.workers[index].executorAgentUuid === undefined && !delegation.pool.includes(current.executorAgentUuid) &&
+          await ineligibleForRun(tx, locked, current.executorAgentUuid)) {
+        throw new SwarmError("executor_ineligible", `Worker ${index + 1} needs a replacement executor`, { workerIndex: index + 1, agentUuid: current.executorAgentUuid });
+      }
+    }
+    if (!edit.candidateAgentUuids) delegation.pool = storedPool(locked);
+    await assertExecutorsValid(locked, delegation.pool, delegation.workers.map(worker => worker.executorAgentUuid), { tx });
     if (locked.status !== "pending_confirmation") {
       throw new SwarmError("invalid_transition", "Only a plan awaiting confirmation can be edited");
     }
@@ -1185,31 +1208,7 @@ export async function confirmPlan(
     await requireEntityAccess(auth, owner.targetType, owner.targetUuid, "editor");
   } catch (error) {
     // A deleted target is "not actionable" (cancel below); every other failure propagates.
-    if (!(error instanceof SwarmError && error.swarmCode === "not_found")) throw error;
-  }
-  let confirmedPool: string[] | null = null;
-  if (owner && pre.status === "pending_confirmation" && pre.planVersion === input.planVersion) {
-    // Re-validate the stored executors (owners, access and eligibility may have changed since
-    // the plan was proposed). A concurrent edit bumps planVersion, so the transaction below
-    // rejects it as stale (the pool only changes with the plan version).
-    const workers = await prisma.swarmWorker.findMany({
-      where: { runUuid, companyUuid: auth.companyUuid },
-      orderBy: { index: "asc" },
-      select: { executorAgentUuid: true, executorSource: true },
-    });
-    // Checked against the RE-RESOLVED main agent (the run's main agent is rewritten below);
-    // a `default` worker follows the main agent, an assigned executor never changes.
-    const executors = workers.map((worker) => (worker.executorSource === "default" ? null : worker.executorAgentUuid));
-    const delegated = executors.filter((uuid): uuid is string => uuid !== null && uuid !== owner!.mainAgentUuid);
-    // A plan that delegates nothing keeps no pool beyond the main agent: if the target was
-    // reassigned, the pool becomes the new main agent (phase-1 behaviour), never [new, old].
-    confirmedPool = owner.mainAgentUuid !== pre.mainAgentUuid && delegated.length === 0
-      ? [owner.mainAgentUuid]
-      : normalizePool(owner.mainAgentUuid, pre.candidateAgentUuids);
-    const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: owner.mainAgentUuid };
-    await assertExecutorsValid(target, confirmedPool, executors);
-    // Confirming a plan that runs workers on other agents is the owner's decision.
-    await assertPoolSelector(auth, target, delegated);
+    if (!(error instanceof SwarmError && (error.swarmCode === "not_found" || (error.swarmCode === "no_agent_owner" && await ineligibleForRun(prisma, pre))))) throw error;
   }
   const actor = actorFromAuth(auth);
   const now = new Date();
@@ -1223,6 +1222,32 @@ export async function confirmPlan(
     }
     if (run.planVersion !== input.planVersion) {
       throw new SwarmError("stale_plan_version", `Plan version ${input.planVersion} is stale (current ${run.planVersion})`);
+    }
+    if (await ineligibleForRun(tx, run) || (owner && owner.mainAgentUuid !== run.mainAgentUuid && await ineligibleForRun(tx, run, owner.mainAgentUuid))) {
+      return { run, kind: "revoked" as const, attempts: await cancelInTx(tx, run, actor, "main_agent_revoked") };
+    }
+    let confirmedPool: string[] | null = null;
+    if (owner) {
+      // Re-validate the stored executors (owners, access and eligibility may have changed since
+      // the plan was proposed), using the pool from the locked row.
+      const workers = await tx.swarmWorker.findMany({
+        where: { runUuid, companyUuid: auth.companyUuid },
+        orderBy: { index: "asc" },
+        select: { executorAgentUuid: true, executorSource: true },
+      });
+      // Checked against the RE-RESOLVED main agent (the run's main agent is rewritten below);
+      // a `default` worker follows the main agent, an assigned executor never changes.
+      const executors = workers.map((worker) => (worker.executorSource === "default" ? null : worker.executorAgentUuid));
+      const delegated = executors.filter((uuid): uuid is string => uuid !== null && uuid !== owner!.mainAgentUuid);
+      // A plan that delegates nothing keeps no pool beyond the main agent: if the target was
+      // reassigned, the pool becomes the new main agent (phase-1 behaviour), never [new, old].
+      confirmedPool = owner.mainAgentUuid !== run.mainAgentUuid && delegated.length === 0
+        ? [owner.mainAgentUuid]
+        : normalizePool(owner.mainAgentUuid, run.candidateAgentUuids);
+      const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: run.projectUuid, mainAgentUuid: owner.mainAgentUuid, createdAt: run.createdAt };
+      await assertExecutorsValid(target, confirmedPool, executors, { tx });
+      // Confirming a plan that runs workers on other agents is the owner's decision.
+      await assertPoolSelector(auth, target, delegated, { tx });
     }
     const status = await readTargetStatus(tx, auth.companyUuid, run.targetType as SwarmTargetType, run.targetUuid);
     if (!owner || !isTargetActionable(run.targetType as SwarmTargetType, status)) {
@@ -1272,6 +1297,11 @@ export async function confirmPlan(
     }
     return { run, kind: "started" as const };
   });
+  if (outcome.kind === "revoked") {
+    await afterCommit(outcome.run, { interrupt: outcome.attempts });
+    if (outcome.run.requestGoal) await notifyRequestCancelled(outcome.run, "main_agent_revoked", actor);
+    throw mainAgentRevoked();
+  }
   if (outcome.kind === "cancelled") {
     await afterCommit(outcome.run, { actorUuid: auth.actorUuid, interrupt: outcome.attempts });
     throw new SwarmError(
@@ -1518,7 +1548,7 @@ export async function redriveRequestWakes(options: { olderThanMs?: number; limit
 }
 
 /** Tell the requesting user that their goal request was declined, expired or cancelled. */
-async function notifyRequestCancelled(run: RunRow, reason: string, by: EventActor): Promise<void> {
+export async function notifyRequestCancelled(run: RunRow, reason: string, by: EventActor): Promise<void> {
   if (run.createdByType !== "user") return;
   const uuid = deterministicUuid(`${requestWakeKey(run.uuid)}:cancelled`);
   try {
@@ -1565,7 +1595,22 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
   if (auth.type !== "agent" || auth.actorUuid !== pre.mainAgentUuid) {
     throw new SwarmError("not_main_agent", "Only the run's main agent can launch it");
   }
-  await requireProjectAccess(auth, pre.projectUuid, "editor");
+  try {
+    await requireProjectAccess(auth, pre.projectUuid, "editor");
+  } catch (error) {
+    if (error instanceof ProjectNotFoundError && pre.status === "requested") {
+      const outcome = await runTx(async tx => {
+        const run = await lockRun(tx, auth.companyUuid, runUuid);
+        if (run.status !== "requested" || !await ineligibleForRun(tx, run)) return null;
+        return { run, attempts: await cancelInTx(tx, run, SYSTEM_ACTOR, "main_agent_revoked") };
+      });
+      if (outcome) {
+        await afterCommit(outcome.run, { interrupt: outcome.attempts });
+        await notifyRequestCancelled(outcome.run, "main_agent_revoked", SYSTEM_ACTOR);
+      }
+    }
+    throw error;
+  }
   if (wasLaunched(pre)) return getRunDetail(auth.companyUuid, runUuid, auth);
   const plan = parsePlan(rawPlan);
   // Re-resolve the owner AS the caller (like proposePlan). If the target was reassigned since
@@ -1585,9 +1630,9 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
   }
   // The request's pool is the authorisation: the plan may narrow it, never widen it.
   let delegation: SwarmDelegation | null = null;
-  if (owner && !ownerChanged && pre.status === "requested") {
+  if (owner && !ownerChanged && pre.status === "requested" && !await ineligibleForRun(prisma, pre)) {
     const requested = storedPool(pre);
-    const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: pre.mainAgentUuid };
+    const target: ExecutorTarget = { companyUuid: auth.companyUuid, projectUuid: pre.projectUuid, mainAgentUuid: pre.mainAgentUuid, createdAt: pre.createdAt };
     delegation = await applyExecutorRecommendations(
       target, { rootIdeaUuid: owner.rootIdeaUuid, mode: plan.mode, mainPlace: mainPlaceOf(owner) }, plan,
       await resolveDelegation(
@@ -1603,6 +1648,11 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
     if (run.status !== "requested") {
       if (wasLaunched(run)) return { run, kind: "replay" as const };
       throw new SwarmError("invalid_transition", `Run is ${run.status}`);
+    }
+    if (await ineligibleForRun(tx, run)) return { run, kind: "revoked" as const, attempts: await cancelInTx(tx, run, actor, "main_agent_revoked") };
+    if (delegation) {
+      if (!plan.candidateAgentUuids) delegation.pool = storedPool(run);
+      await assertExecutorsValid(run, delegation.pool, delegation.workers.map(worker => worker.executorAgentUuid), { tx, allowedPool: storedPool(run) });
     }
     if (ownerChanged) {
       const attempts = await cancelInTx(tx, run, actor, "owner_changed");
@@ -1647,6 +1697,11 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
     await afterCommit(outcome.run, { actorUuid: auth.actorUuid, interrupt: outcome.attempts });
     await notifyRequestCancelled(outcome.run, "owner_changed", actor);
     throw new SwarmError("not_main_agent", "The target was reassigned since the request; the swarm request was cancelled");
+  }
+  if (outcome.kind === "revoked") {
+    await afterCommit(outcome.run, { interrupt: outcome.attempts });
+    if (outcome.run.requestGoal) await notifyRequestCancelled(outcome.run, "main_agent_revoked", actor);
+    throw mainAgentRevoked();
   }
   if (outcome.kind === "cancelled") {
     await afterCommit(outcome.run, { actorUuid: auth.actorUuid, interrupt: outcome.attempts });
@@ -1743,7 +1798,7 @@ async function assertRunOperator(auth: AuthContext, run: RunRow): Promise<void> 
 }
 
 /** Cancel a run inside a transaction: every live worker and attempt ends `cancelled`. */
-async function cancelInTx(tx: Tx, run: RunRow, actor: EventActor, reason: string): Promise<SwarmAttemptRef[]> {
+export async function cancelInTx(tx: Tx, run: RunRow, actor: EventActor, reason: string): Promise<SwarmAttemptRef[]> {
   assertTransition("run", run.status, "cancelled");
   const workers = await tx.swarmWorker.findMany({ where: { runUuid: run.uuid, companyUuid: run.companyUuid } });
   for (const worker of workers) {
@@ -1858,6 +1913,14 @@ export async function failWorker(
     if (options.undispatchedAttempt !== undefined) {
       const waiting = current.status === "pending" || current.status === "retrying";
       if (!waiting || current.currentAttempt !== options.undispatchedAttempt) return { run, changed: false, completed: false, attempts: [] };
+    }
+    if (options.undispatchedAttempt !== undefined || options.dispatchWaitExpiredAt) {
+      if (await isRevokedForRun({ companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt }, tx)) return { run, changed: false, completed: false, attempts: [] };
+      const record = await revocationForRun({ companyUuid, agentUuid: current.executorAgentUuid, runCreatedAt: run.createdAt }, tx);
+      if (record) {
+        const ended = await terminateWorkerForRevocation(tx, { run, worker: current, attempt: current.currentAttempt, source: record.source });
+        return { run, changed: true, completed: await maybeComplete(tx, run), attempts: ended ? [ended] : [] };
+      }
     }
     await transitionWorker(tx, run, current, "failed", { actor, reason, ...(options.payload ? { payload: options.payload } : {}) });
     const attempts = await endActiveAttempts(tx, run, "failed", workerUuid, reason);
@@ -2330,6 +2393,7 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     if (run.status === input.status && (await tx.swarmRunEvent.findUnique({ where: { dedupeKey: `finalize:${runUuid}` } }))) {
       return { run, changed: false };
     }
+    if (run.status === "aggregating" && await ineligibleForRun(tx, run)) throw mainAgentRevoked();
     assertTransition("run", run.status, input.status);
     const deliveries = await tx.swarmDelivery.findMany({
       where: { runUuid, companyUuid: auth.companyUuid, accepted: true, uuid: { in: input.summary.map((item) => item.deliveryUuid) } },
@@ -2353,6 +2417,14 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     });
     const workers = await tx.swarmWorker.findMany({ where: { runUuid, companyUuid: auth.companyUuid } });
     const workerUuids = new Set(workers.map((worker) => worker.uuid));
+    if (run.mode === "writable") {
+      for (const worker of workers) {
+        if (!worker.revokedBranch && await isRevokedForRun({ companyUuid: run.companyUuid, agentUuid: worker.executorAgentUuid, runCreatedAt: run.createdAt }, tx) && await startedWritableBranch(tx, run, worker)) {
+          await tx.swarmWorker.update({ where: { uuid: worker.uuid }, data: { revokedBranch: true, worktreeState: "retained" } });
+          worker.revokedBranch = true;
+        }
+      }
+    }
     const revokedBranchWorkers = new Set(workers.filter((worker) => worker.revokedBranch).map((worker) => worker.uuid));
     const mergedShas = await resolveMerged(tx, run, input, revokedBranchWorkers);
     const unknown = [...mergedShas.keys()].find((uuid) => !workerUuids.has(uuid));
@@ -2477,10 +2549,10 @@ async function notifyAutoFinalized(run: RunRow, cited: number): Promise<void> {
  * every accepted delivery as unreviewed, nothing is marked merged (worktrees are
  * `retained`), the completion outbox is closed, and the run's human is notified.
  */
-export async function autoFinalizeStaleRuns(options: { now?: Date; limit?: number } = {}): Promise<number> {
+export async function autoFinalizeStaleRuns(options: { now?: Date; limit?: number; revokedRun?: { companyUuid: string; runUuid: string } } = {}): Promise<number> {
   const now = options.now ?? new Date();
   const stale = await prisma.swarmRunEvent.findMany({
-    where: { type: "completed", createdAt: { lt: new Date(now.getTime() - SWARM_AGGREGATION_TTL_MS) }, run: { status: "aggregating" } },
+    where: { type: "completed", ...(options.revokedRun ?? { createdAt: { lt: new Date(now.getTime() - SWARM_AGGREGATION_TTL_MS) } }), run: { status: "aggregating" } },
     select: { companyUuid: true, runUuid: true },
     orderBy: [{ createdAt: "asc" }, { uuid: "asc" }],
     take: options.limit ?? 200,
@@ -2729,7 +2801,7 @@ function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO 
   };
 }
 
-export function toAttemptDTO(attempt: AttemptRow): SwarmAttemptDTO {
+export function toAttemptDTO(attempt: AttemptRow): SwarmAttemptDTO & { executionCapability: string | null } {
   return {
     uuid: attempt.uuid,
     workerUuid: attempt.workerUuid,
@@ -2746,6 +2818,7 @@ export function toAttemptDTO(attempt: AttemptRow): SwarmAttemptDTO {
     endedAt: iso(attempt.endedAt),
     startHead: attempt.startHead,
     readonlyEnforcement: attempt.readonlyEnforcement,
+    executionCapability: attempt.executionCapability,
     budgetEnforcement: attempt.budgetEnforcement,
     credentialIsolation: attempt.credentialIsolation,
     cliVersion: attempt.cliVersion ?? null,
@@ -2952,6 +3025,8 @@ export async function listDeliveries(auth: AuthContext, runUuid: string): Promis
 // ===== Worker side (a `chw_` attempt context) =====
 
 export interface SwarmWorkerContextDTO {
+  identity: { mainAgentUuid: string; mainAgentName: string | null; executorAgentUuid: string; executorAgentName: string | null; delegated: boolean;
+    kind: string | null; effectiveKind: string; executorSource: string; recommendReason: string | null };
   runUuid: string;
   runGoal: string;
   mode: string;
@@ -2989,7 +3064,12 @@ async function loadWorkerAttempt(client: Tx, auth: SwarmAttemptAuth) {
 /** The worker's own assignment (no secrets): run goal, shard, mode, scope, limits. */
 export async function getWorkerContext(auth: SwarmAttemptAuth): Promise<SwarmWorkerContextDTO> {
   const { run, worker, attempt } = await loadWorkerAttempt(prisma, auth);
+  if (attempt.executorAgentUuid !== auth.actorUuid || attempt.runUuid !== run.uuid || worker.currentAttempt !== attempt.attempt) throw new SwarmError("attempt_not_found");
+  const agents = await prisma.agent.findMany({ where: { companyUuid: auth.companyUuid, uuid: { in: [run.mainAgentUuid, attempt.executorAgentUuid] } }, select: { uuid: true, name: true } });
+  const name = (uuid: string) => agents.find(agent => agent.uuid === uuid)?.name ?? null;
   return {
+    identity: { mainAgentUuid: run.mainAgentUuid, mainAgentName: name(run.mainAgentUuid), executorAgentUuid: attempt.executorAgentUuid, executorAgentName: name(attempt.executorAgentUuid), delegated: attempt.executorAgentUuid !== run.mainAgentUuid,
+      kind: worker.kind, effectiveKind: effectiveKind(worker.kind as SwarmWorkerKind | null, run.mode as SwarmMode), executorSource: worker.executorSource, recommendReason: worker.recommendReason },
     runUuid: run.uuid,
     runGoal: run.goal,
     mode: run.mode,

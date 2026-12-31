@@ -10,7 +10,7 @@ import { getGroupVisibilityPreview, getProjectGroupMovePreview } from "@/service
 import { auditGroup, groupAuth, lockGroups, lockProjects, materializeGroupGrants, publishGroupAccess } from "@/services/project-group-mutation.service";
 import { firstCompanyUser } from "@/services/project-group-implicit-admin.service";
 import { detachIdeaLineageForProjects } from "@/services/idea.service";
-import { revokeForExecutor } from "@/services/swarm-revocation.service";
+import { enqueueStopRequests, sendStopRequests, revokeForExecutor } from "@/services/swarm-revocation.service";
 export { getGroupVisibilityPreview, getProjectGroupMovePreview } from "@/services/project-group-preview.service";
 
 async function groupProjectWhere(companyUuid: string, auth?: AuthContext) {
@@ -197,7 +197,7 @@ export async function updateProjectGroup(params: ProjectGroupUpdateParams, auth?
 export async function deleteProjectGroup(companyUuid: string, groupUuid: string, deleteProjects = false, auth?: AuthContext): Promise<boolean> {
   const actor = groupAuth(companyUuid, auth);
   if (!(await getGroupAccess(actor, groupUuid)).group) return false;
-  const { projectUuids, revocation } = await prisma.$transaction(async (tx) => {
+  const { projectUuids, revocation, stops } = await prisma.$transaction(async (tx) => {
     await lockGroups(tx, companyUuid, [groupUuid]);
     await requireGroupOperation(actor, groupUuid, "delete_group", tx);
     const projects = await tx.project.findMany({ where: { companyUuid, groupUuid }, orderBy: { uuid: "asc" } });
@@ -210,6 +210,7 @@ export async function deleteProjectGroup(companyUuid: string, groupUuid: string,
     }
     await auditGroup(tx, actor, groupUuid, projects.map((p) => p.uuid), "group_deleted", { deleteProjects });
     const uuids = projects.map((p) => p.uuid);
+    const stops = deleteProjects ? await enqueueStopRequests(tx, { companyUuid, projectUuids: uuids, reason: "group_deleted" }) : [];
     if (deleteProjects) {
       await detachIdeaLineageForProjects(tx, companyUuid, projects.map((p) => p.uuid));
       await tx.project.deleteMany({ where: { companyUuid, groupUuid } });
@@ -219,10 +220,11 @@ export async function deleteProjectGroup(companyUuid: string, groupUuid: string,
     // implicit Admin: owners left below viewer have their agents' swarm workers revoked.
     // (Deleted projects take their runs with them, as a project deletion does.)
     return {
-      projectUuids: uuids,
+      projectUuids: uuids, stops,
       revocation: deleteProjects ? null : await revokeForExecutor(tx, { companyUuid, projectUuid: uuids, source: "project_access" }),
     };
   });
+  if (stops.length) await sendStopRequests(stops);
   publishGroupAccess(actor, groupUuid, projectUuids);
   eventBus.emitChange({ companyUuid, projectUuid: "", entityType: "project_group", entityUuid: groupUuid, action: "deleted", actorUuid: actor.actorUuid });
   await revocation?.afterCommit();

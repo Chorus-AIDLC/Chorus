@@ -111,7 +111,7 @@ const AGGREGATION_TTL_MS = 24 * 60 * 60 * 1000; // SWARM_AGGREGATION_TTL_MS
 export const NOTABLE_EVENTS = new Set([
   "request_created", "launched", "confirmed", "retry", "heartbeat_stalled", "no_capable_daemon", "budget_warning",
   "worker_succeeded", "worker_failed", "worker_cancelled", "attempt_lost", "attempt_timed_out", "conflict",
-  "worktree_retained", "completed", "finalized", "cancelled", "executor_revoked", "revoked_merge_authorized",
+  "worktree_retained", "completed", "finalized", "cancelled", "candidate_revoked", "executor_revoked", "revoked_merge_authorized",
   "revoked_branch_head", "revoked_branch_unverified",
 ]);
 
@@ -901,7 +901,10 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
                 </div>
                 {executorInfoOf(worker) && <ExecutorCell executor={executorInfoOf(worker)!} mode={run.mode} />}
                 {delivery ? (
-                  <p className={cn("line-clamp-3 text-muted-foreground", WRAP)}>{plainPreview(delivery.summary)}</p>
+                  <>
+                    <p className={cn("line-clamp-3 text-muted-foreground", WRAP)}>{plainPreview(delivery.summary)}</p>
+                    <DeliveryCapabilityNote attempt={worker.attempts.find(row => row.attempt === delivery.attempt)} />
+                  </>
                 ) : worker.failureReason ? (
                   <>
                     <p className={cn("line-clamp-3 text-destructive", WRAP)} title={codeLabel(t, "reason", worker.failureReason)}>{t("worker.failedBecause", { reason: codeLabel(t, "reason", worker.failureReason) })}</p>
@@ -1016,6 +1019,7 @@ function ProgressPane({ run, events, now, f, agent, agentSubject, onSelectWorker
                   </div>
                   {executorInfoOf(worker) && <ExecutorCell executor={executorInfoOf(worker)!} mode={run.mode} />}
                   <p className={cn("line-clamp-2 text-muted-foreground", WRAP)} title={line}>{line}</p>
+                  {delivery && <DeliveryCapabilityNote attempt={worker.attempts.find(row => row.attempt === delivery.attempt)} />}
                   {worker.failureReason && <DiagnosticBlock diagnostic={latestDiagnostic(events, worker.uuid)} compact />}
                 </div>
               );
@@ -1119,6 +1123,7 @@ function WorkerPane({ run, worker, events, now, f, revokedAccess, onCancelWorker
           <div className={cn("rounded-md border border-border bg-card p-3 text-sm text-foreground", MARKDOWN_LISTS, MARKDOWN_WRAP)} data-testid="swarm-worker-output-body">
             {delivery.outcome !== "succeeded" && <Badge className={cn(SWARM_PILL.RED, "mb-2")}>{t("worker.reportedFailure")}</Badge>}
             <MarkdownContent>{delivery.summary}</MarkdownContent>
+            <DeliveryCapabilityNote attempt={worker.attempts.find(row => row.attempt === delivery.attempt)} />
           </div>
         ) : worker.failureReason ? (
           <div className={cn(SWARM_CALLOUT.RED, "flex min-w-0 flex-col gap-1.5 px-3 py-2 text-xs", WRAP)}>
@@ -1283,6 +1288,7 @@ function AttemptCard({ attempt, current, deliveries, events, diagnostic, now, f 
             <Kv k={t("details.startedAt")} v={f.time(attempt.ackAt)} />
             <Kv k={t("details.lastHeartbeatAt")} v={f.time(attempt.lastHeartbeatAt)} />
             <Kv k={t("details.deadlineAt")} v={f.time(attempt.deadlineAt)} />
+            <Kv k={t("execution.label")} v={t(`execution.level.${capabilityKey(attempt)}`)} />
             <Kv k={t("details.readonlyEnforcement")} v={codeLabel(t, "readonly", attempt.readonlyEnforcement)} />
             <Kv k={t("details.budgetEnforcement")} v={codeLabel(t, "budget", attempt.budgetEnforcement)} />
             <Kv k={t("details.credentialIsolation")} v={codeLabel(t, "isolation", attempt.credentialIsolation)} />
@@ -1295,6 +1301,7 @@ function AttemptCard({ attempt, current, deliveries, events, diagnostic, now, f 
             <div key={d.uuid} className="min-w-0 rounded-md border border-dashed border-border p-2 text-xs opacity-80" data-testid="swarm-delivery">
               <Badge className={cn(SWARM_PILL.AMBER, "mb-1")}>{t("delivery.lateOne")}</Badge>
               <p className={cn("line-clamp-4 whitespace-pre-wrap text-foreground", WRAP)}>{d.summary}</p>
+              <DeliveryCapabilityNote attempt={attempt} />
             </div>
           ))}
 
@@ -1476,6 +1483,18 @@ function Signal({ title, children, testId }: { title: string; children: React.Re
   );
 }
 
+function capabilityKey(attempt?: SwarmAttemptDTO) {
+  const value = payloadString(attempt, "executionCapability");
+  return value === "none" || value === "restricted" || value === "unrestricted" ? value : "unconfirmed";
+}
+
+function DeliveryCapabilityNote({ attempt }: { attempt?: SwarmAttemptDTO }) {
+  const t = useTranslations("swarm");
+  const capability = capabilityKey(attempt);
+  if (capability === "unrestricted") return null;
+  return <p className="text-xs text-muted-foreground" data-testid="swarm-delivery-note">{t(`execution.note.${capability}`)}</p>;
+}
+
 function Kv({ k, v }: { k: string; v: string }) {
   return (
     <div className="flex min-w-0 flex-col">
@@ -1491,6 +1510,14 @@ function Kv({ k, v }: { k: string; v: string }) {
 export function activitySentence(t: T, event: SwarmRunEventDTO, workerIndex: number | undefined): string {
   const worker = workerIndex !== undefined ? t("workerLabel", { index: workerIndex }) : t("aWorker");
   const reasonCode = payloadString(event.payload, "reason");
+  if (event.type === "executor_revoked" || event.type === "candidate_revoked") {
+    const name = payloadString(event.payload, "executorAgentName") ?? payloadString(event.payload, "executorAgentUuid");
+    if (name) {
+      const indexes = (event.payload as { workerIndexes?: unknown }).workerIndexes;
+      return event.type === "executor_revoked" && Array.isArray(indexes) && indexes.length
+        ? t("execution.executorRevoked", { name, workers: indexes.join(", ") }) : t("execution.candidateRevoked", { name });
+    }
+  }
   const key = `activity.${event.type}`;
   const text = t.has(key) ? t(key, { worker }) : enumLabel(t, "eventType", event.type);
   if (reasonCode && ["retry", "worker_failed", "worker_cancelled", "attempt_lost", "attempt_timed_out", "cancelled", "worktree_retained"].includes(event.type)) {

@@ -132,6 +132,7 @@ export function PlanSummary({
           <span className="text-muted-foreground">{t("plan.version", { version: planVersion })}</span>
         )}
       </div>
+      {!writable && <p className="text-muted-foreground">{t("execution.plan")}</p>}
       {executorsChanged && (
         <p className={cn(SWARM_CALLOUT.AMBER, "px-3 py-2")} role="status" data-testid="swarm-executor-reconfirm">
           {t("executor.reconfirm")}

@@ -259,6 +259,42 @@ describe("Agents multi-select (request form)", () => {
 });
 
 describe("Executor column", () => {
+  it.each(["readonly", "writable"])("shows the verification warning only for read-only plans (%s)", async mode => {
+    handler = url => url === "/api/swarm-runs/r1" ? ok(runDetail({ status: "pending_confirmation", mode })) : url.includes("eligibility") ? ok(eligibility()) : ok({ events: [], lastSeq: 0 });
+    renderShell({ plan: "confirm" });
+    fireEvent.click(screen.getByText("open-confirm"));
+    const card = await screen.findByTestId("swarm-plan-summary");
+    expect(Boolean(within(card).queryByText(en.swarm.execution.plan))).toBe(mode === "readonly");
+  });
+
+  it.each(["none", "restricted", "unrestricted", "unconfirmed"] as const)("labels a delivery's test claims according to its own attempt (%s)", async (capability) => {
+    const run = runDetail({ workers: [worker({ attempts: [attempt({ executionCapability: capability === "unconfirmed" ? null : capability })] })],
+      deliveries: [{ uuid: "d1", workerUuid: "w1", attempt: 1, accepted: true, outcome: "succeeded", summary: "all tests passed" }] });
+    handler = url => url === "/api/swarm-runs/r1" ? ok(run) : ok({ events: [], lastSeq: 0 });
+    renderShell({ runUuid: "r1", workerUuid: "w1" });
+    fireEvent.click(screen.getByText("open-run"));
+    const body = await screen.findByTestId("swarm-worker-output-body");
+    expect(within(body).getByTestId("markdown").textContent).toBe("all tests passed");
+    if (capability === "unrestricted") expect(within(body).queryByTestId("swarm-delivery-note")).toBeNull();
+    else expect(within(body).getByTestId("swarm-delivery-note").textContent).toBe(en.swarm.execution.note[capability]);
+    if (capability === "restricted") expect(body.textContent).not.toMatch(/not executed|not run/i);
+    expect(body.querySelector('[data-slot="badge"]')).toBeNull();
+    fireEvent.click(screen.getByTestId("swarm-worker-details-toggle"));
+    expect(within(screen.getByTestId("swarm-worker-details")).getByText(en.swarm.execution.level[capability])).toBeTruthy();
+  });
+
+  it("renders candidate, executor and cancellation reasons in the run history", async () => {
+    const history = [event(1, "candidate_revoked", { payload: { executorAgentName: "Bo" } }),
+      event(2, "executor_revoked", { payload: { executorAgentName: "Bo", workerIndexes: [1, 3] } })];
+    handler = url => url === "/api/swarm-runs/r1" ? ok(runDetail({ status: "cancelled", cancelReason: "main_agent_revoked" })) : ok({ events: history, lastSeq: 2 });
+    renderShell({ runUuid: "r1" });
+    fireEvent.click(screen.getByText("open-run"));
+    expect((await screen.findByTestId("swarm-result")).textContent).toContain(en.swarm.codes.reason.main_agent_revoked);
+    fireEvent.click(screen.getByTestId("swarm-activity-toggle"));
+    expect(await screen.findByText("Bo was removed from the candidate pool.")).toBeTruthy();
+    expect(await screen.findByText("Bo lost access for workers 1, 3.")).toBeTruthy();
+  });
+
   it("the plan card shows each worker's executor with role tag, source chip and enforcement, and a re-confirm notice after an executor change", async () => {
     const pending = runDetail({
       status: "pending_confirmation", planVersion: 2, confirmedVersion: null,

@@ -92,6 +92,11 @@ export const READONLY_LEVELS = ["harness_sandbox", "tool_denylist", "credential_
  * the budget flags nor operator args can be swallowed as tool names.
  * @param {"harness_sandbox"|"tool_denylist"|"credential_only"} level
  */
+export function executionCapabilityFor(backend, level) {
+  if (level === "credential_only" || !level) return "unrestricted";
+  return backend === "claude-code" ? "none" : "restricted";
+}
+
 export function claudeReadonlyArgs(level) {
   const asked = ["--disallowedTools", "AskUserQuestion", ...CLAUDE_READONLY_DENIED_TOOLS];
   if (level === "harness_sandbox") {
@@ -338,7 +343,9 @@ export async function prepareSwarmAttempt(opts) {
       mcpConfigPath,
       codexConfigOverrides: codex?.config ?? null,
       extraArgs,
-      levels: { readonlyEnforcement, budgetEnforcement, credentialIsolation },
+      levels: { readonlyEnforcement, budgetEnforcement, credentialIsolation,
+        ...(payload.reportExecutionCapability ? { executionCapability: executionCapabilityFor(backend, readonlyEnforcement) } : {}),
+      },
       budget: { tokens: budgetTokens, usd: budgetUsd },
       // Reported in ack: worker, base SHA, branch, path (and startHead beside it).
       worktree: worktree ? {
@@ -435,9 +442,11 @@ export function createSwarmRestClient(opts) {
   const daemonReport = (op, attemptUuid, body, connectionUuid) => {
     const conn = connection(connectionUuid);
     if (!conn) return Promise.resolve({ ok: false, status: null, error: "no connectionUuid" });
-    return post(op, attemptPath(attemptUuid, op), opts.apiKey, { connectionUuid: conn, ...body });
+    const path = op === "ack" && body.executionCapability ? `/api/swarm-runs/attempts/${encodeURIComponent(attemptUuid)}/ack` : attemptPath(attemptUuid, op);
+    return post(op, path, opts.apiKey, { connectionUuid: conn, ...body });
   };
   return {
+    ackStop: (uuid, outcome) => post("stop-ack", `/api/swarm-runs/stop-requests/${encodeURIComponent(uuid)}/ack`, opts.apiKey, { outcome }),
     received: (attemptUuid) => daemonReport("received", attemptUuid, {}),
     ack: (attemptUuid, body) => daemonReport("ack", attemptUuid, body),
     exit: (attemptUuid, { exitReason, pidGone = true, detail, wakeError, connectionUuid } = {}) =>

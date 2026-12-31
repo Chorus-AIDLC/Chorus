@@ -1266,6 +1266,7 @@ model SwarmAttempt {
   endedAt             DateTime?
   startHead           String? // writable: HEAD recorded under the worktree lock at start
   readonlyEnforcement String? // harness_sandbox | tool_denylist | credential_only
+  executionCapability String?
   budgetEnforcement   String? // harness_native | probe | advisory
   credentialIsolation String? // full | best_effort
   cliVersion          String? // worker backend CLI version reported at ack
@@ -1280,6 +1281,47 @@ model SwarmAttempt {
   @@index([companyUuid, status])
   @@index([connectionUuid, status])
   @@index([executorAgentUuid, status])
+}
+
+model SwarmExecutorRevocation {
+  uuid            String    @id @default(uuid())
+  companyUuid     String
+  scopeKind       String
+  agentName       String?
+  agentUuid       String?
+  ownerUuid       String?
+  projectUuids    String[]  @default([])
+  source          String
+  cutoffAt        DateTime  @default(dbgenerated("clock_timestamp()"))
+  processedAt     DateTime?
+  processAttempts Int       @default(0)
+  lastAttemptAt   DateTime?
+  lastError       String?
+
+  @@index([companyUuid, scopeKind, agentUuid, cutoffAt], map: "swarm_revoked_agent_cutoff_idx")
+  @@index([companyUuid, scopeKind, ownerUuid, cutoffAt], map: "swarm_revoked_owner_cutoff_idx")
+  @@index([processedAt, lastAttemptAt])
+}
+
+model SwarmStopRequest {
+  uuid              String   @id @default(uuid())
+  companyUuid       String
+  executorAgentUuid String
+  connectionUuid    String
+  workerUuid        String
+  sessionId         String
+  daemonSessionUuid String?
+  attempt           Int
+  reason            String
+  createdAt         DateTime @default(now())
+  lastSentAt        DateTime?
+  sendCount         Int      @default(0)
+  ackedAt           DateTime?
+  expiresAt         DateTime
+
+  @@unique([workerUuid, attempt])
+  @@index([ackedAt, expiresAt])
+  @@index([connectionUuid, ackedAt])
 }
 
 model SwarmDelivery {

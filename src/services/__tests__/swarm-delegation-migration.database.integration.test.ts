@@ -3,14 +3,15 @@
 // and the run's pool is [main agent].
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
-import { afterAll, describe, expect, it } from "vitest";
+import { openSwarmTestDatabase } from "./swarm-test-database";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const MIGRATION = "20261227120000_swarm_delegation";
 
 describe("swarm delegation migration backfill", () => {
-  const database = new PGlite();
-  afterAll(async () => { await database.close(); });
+  let database: Awaited<ReturnType<typeof openSwarmTestDatabase>>;
+  beforeAll(async () => { database = await openSwarmTestDatabase(false); });
+  afterAll(async () => { await database?.close(); });
 
   it("backfills executorAgentUuid, the worker place and the run pool, drops orphan rows, then enforces NOT NULL", async () => {
     const migrations = (await readdir("prisma/migrations")).filter((name) => /^\d/.test(name)).sort();
@@ -36,21 +37,21 @@ describe("swarm delegation migration backfill", () => {
     `);
     await database.exec(await sql(MIGRATION));
 
-    const runs = await database.query<{ uuid: string; candidateAgentUuids: string[] }>(`SELECT "uuid","candidateAgentUuids" FROM "SwarmRun" ORDER BY "uuid"`);
+    const runs = await database.pool.query<{ uuid: string; candidateAgentUuids: string[] }>(`SELECT "uuid","candidateAgentUuids" FROM "SwarmRun" ORDER BY "uuid"`);
     expect(runs.rows).toEqual([{ uuid: "run-1", candidateAgentUuids: ["agent-a"] }, { uuid: "run-2", candidateAgentUuids: ["agent-b"] }]);
-    const workers = await database.query(`SELECT "uuid","executorAgentUuid","executorSource","kind","executionHost","executionCwd","revokedBranch" FROM "SwarmWorker" ORDER BY "uuid"`);
+    const workers = await database.pool.query(`SELECT "uuid","executorAgentUuid","executorSource","kind","executionHost","executionCwd","revokedBranch" FROM "SwarmWorker" ORDER BY "uuid"`);
     expect(workers.rows).toEqual([
       { uuid: "w-1", executorAgentUuid: "agent-a", executorSource: "default", kind: null, executionHost: "box", executionCwd: "/repo", revokedBranch: false },
       { uuid: "w-2", executorAgentUuid: "agent-a", executorSource: "default", kind: null, executionHost: "box", executionCwd: "/repo", revokedBranch: false },
       { uuid: "w-3", executorAgentUuid: "agent-b", executorSource: "default", kind: null, executionHost: null, executionCwd: null, revokedBranch: false },
     ]);
-    const attempts = await database.query(`SELECT "uuid","executorAgentUuid" FROM "SwarmAttempt"`);
+    const attempts = await database.pool.query(`SELECT "uuid","executorAgentUuid" FROM "SwarmAttempt"`);
     expect(attempts.rows).toEqual([{ uuid: "a-1", executorAgentUuid: "agent-a" }]);
 
-    const orphans = await database.query(`SELECT "uuid" FROM "SwarmWorker" WHERE "uuid" = 'w-orphan' UNION ALL SELECT "uuid" FROM "SwarmAttempt" WHERE "uuid" = 'a-orphan'`);
+    const orphans = await database.pool.query(`SELECT "uuid" FROM "SwarmWorker" WHERE "uuid" = 'w-orphan' UNION ALL SELECT "uuid" FROM "SwarmAttempt" WHERE "uuid" = 'a-orphan'`);
     expect(orphans.rows).toEqual([]);
 
-    const indexes = await database.query<{ indexname: string }>(
+    const indexes = await database.pool.query<{ indexname: string }>(
       `SELECT indexname FROM pg_indexes WHERE indexname LIKE '%executorAgentUuid%' ORDER BY indexname`,
     );
     expect(indexes.rows.map((row) => row.indexname)).toEqual([

@@ -2654,6 +2654,23 @@
     }
   },
   "swarm": {
+    "execution": {
+      "plan": "Running code or tests is not guaranteed. Plan a separate verification step.",
+      "label": "Code execution",
+      "level": {
+        "none": "Cannot run code",
+        "restricted": "Limited (read-only sandbox)",
+        "unrestricted": "Not restricted",
+        "unconfirmed": "Unconfirmed"
+      },
+      "note": {
+        "none": "This worker could not run code. Test results in its report were not executed by it.",
+        "restricted": "This worker ran in a read-only sandbox with limited capability. Test results in its report were not independently verified by Chorus.",
+        "unconfirmed": "Execution capability is unconfirmed. Test results were not independently verified by Chorus."
+      },
+      "executorRevoked": "{name} lost access for workers {workers}.",
+      "candidateRevoked": "{name} was removed from the candidate pool."
+    },
     "useSwarm": "Use swarm",
     "loading": "Loading…",
     "none": "—",
@@ -2738,6 +2755,7 @@
       "attempt_timed_out": "Attempt timed out",
       "request_created": "Goal requested",
       "launched": "Launched by the agent",
+      "candidate_revoked": "Candidate removed",
       "executor_revoked": "executor revoked",
       "swarm_delegation_dispatched": "delegated",
       "revoked_merge_authorized": "revoked merge allowed",
@@ -3055,6 +3073,7 @@
     },
     "codes": {
       "reason": {
+        "main_agent_revoked": "The main agent lost access",
         "budget_exhausted": "the budget was used up",
         "budget_exceeded": "the budget was exceeded",
         "attempts_exhausted": "no attempts left",

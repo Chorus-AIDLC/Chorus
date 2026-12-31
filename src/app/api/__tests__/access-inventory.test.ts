@@ -98,6 +98,8 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/swarm-runs/eligibility/route.ts": "swarm eligibility; target viewer + editor access checked in swarm-run.service",
   "src/app/api/swarm-runs/executors/route.ts": "swarm executor list; target viewer access + main agent / its owner checked in swarm-executor.service",
   "src/app/api/swarm-runs/[uuid]/route.ts": "swarm run read / plan edit; run project access checked in swarm-run.service",
+  "src/app/api/swarm-runs/attempts/[uuid]/ack/route.ts": "daemon attempt ACK; own agent and connection required by swarm-dispatch.service",
+  "src/app/api/swarm-runs/stop-requests/[uuid]/ack/route.ts": "post-delete stop ACK; own agent and company required by swarm-revocation.service",
   "src/app/api/swarm-runs/[uuid]/events/route.ts": "swarm event log; run project viewer access checked in swarm-run.service",
   "src/app/api/swarm-runs/[uuid]/confirm/route.ts": "swarm confirm; user editor access on project and target checked in swarm-run.service",
   "src/app/api/swarm-runs/[uuid]/cancel/route.ts": "swarm cancel; main agent / project editor checked in swarm-run.service",

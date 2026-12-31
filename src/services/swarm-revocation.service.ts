@@ -1,30 +1,9 @@
-// src/services/swarm-revocation.service.ts
-// add-swarm-cross-agent-delegation §6 — revocation hook for swarm executors.
-//
-// `revokeForExecutor(tx, scope)` runs inside the transaction of the triggering change
-// (any change of effective project access — membership, visibility, group move / deletion,
-// the first explicit Admin ending an implicit one —, agent deletion, owner deletion /
-// deactivation, API key revocation) and, for every non-terminal worker of a running run it matches:
-//   1. fails the worker `executor_revoked` (never reassigned), ending its live attempt;
-//   2. revokes and scrubs the attempt's credential (`validateWorkerToken` then answers
-//      `executor_revoked` → 401 on the next request, on every instance);
-//   3. conservatively marks a writable worker that started `revokedBranch` (the branch /
-//      worktree are retained pending verification: the executor daemon reports the final
-//      HEAD, the owner authorises that SHA, and only then may finalize list it as merged);
-//   4. writes an `executor_revoked` run event with `{ source }`.
-// The returned `afterCommit()` must be called once the transaction has committed: it
-// publishes the run changes, interrupts the ended attempts and delivers the completion
-// wake for a run the revocation completed.
-//
-// Removal from a Chorus Team is deliberately NOT a source. Accepted deliveries are kept.
-//
-// The swarm-run module is imported lazily: the callers (agent / member / user services)
-// are light modules and must not pull the whole swarm graph in at evaluation time.
-
 import logger from "@/lib/logger";
 import { computeProjectAccess, levelAtLeast, type ProjectAccessClient } from "@/services/project-access.service";
 import { EXECUTOR_REVOKED_REASON, revokeForRun } from "@/services/swarm-credential.service";
-import type { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma";
+import { controlEventName, eventBus, type ControlEvent } from "@/lib/event-bus";
+import { ApiError } from "@/lib/api-handler";
 
 const revocationLogger = logger.child({ module: "swarm-revocation.service" });
 
@@ -61,7 +40,54 @@ export interface ExecutorRevocationResult {
 }
 
 const LIVE_WORKER_STATUSES = ["pending", "dispatched", "running", "retrying"];
+const LIVE_RUN_STATUSES = ["requested", "pending_confirmation", "running", "aggregating"];
 const NOOP: ExecutorRevocationResult = { workerUuids: [], afterCommit: async () => {} };
+
+type StopRequest = Awaited<ReturnType<Tx["swarmStopRequest"]["findFirstOrThrow"]>>;
+
+export async function enqueueStopRequests(tx: Tx, input: { companyUuid: string; projectUuids: string[]; reason: "project_deleted" | "group_deleted" }) {
+  const { companyUuid, projectUuids, reason } = input;
+  const runs = await tx.swarmRun.findMany({ where: { companyUuid, projectUuid: { in: projectUuids } }, select: { uuid: true }, orderBy: { uuid: "asc" } });
+  if (!runs.length) return [];
+  const { lockRun } = await import("./swarm-run.service");
+  for (const run of runs) await lockRun(tx, companyUuid, run.uuid);
+  const attempts = await tx.swarmAttempt.findMany({ where: { companyUuid, runUuid: { in: runs.map(run => run.uuid) }, connectionUuid: { not: null }, exitConfirmedAt: null } });
+  const expiresAt = new Date(Date.now() + 86400_000);
+  return tx.swarmStopRequest.createManyAndReturn({ data: attempts.map(row => ({
+    companyUuid, executorAgentUuid: row.executorAgentUuid, connectionUuid: row.connectionUuid!,
+    workerUuid: row.workerUuid, attempt: row.attempt, sessionId: row.sessionId, daemonSessionUuid: row.daemonSessionUuid, reason, expiresAt,
+  })), skipDuplicates: true });
+}
+
+export async function sendStopRequests(rows: StopRequest[], now = new Date()) {
+  for (const row of rows) {
+    try {
+      const claimed = await prisma.swarmStopRequest.updateMany({ where: { uuid: row.uuid, companyUuid: row.companyUuid, ackedAt: null, expiresAt: { gt: now }, sendCount: row.sendCount }, data: { sendCount: { increment: 1 }, lastSentAt: now } });
+      if (!claimed.count) continue;
+      const event: ControlEvent = { type: "control", command: "interrupt", entityType: "swarm_worker", entityUuid: row.workerUuid, targetConnectionUuid: row.connectionUuid, sessionId: row.sessionId, stopRequestUuid: row.uuid };
+      eventBus.emit(controlEventName(row.connectionUuid), event);
+    } catch (err) {
+      revocationLogger.warn({ err, stopRequestUuid: row.uuid }, "Swarm stop send failed; request remains queued");
+    }
+  }
+}
+
+export async function resendPendingStops(connectionUuid?: string, now = new Date()) {
+  const rows = await prisma.swarmStopRequest.findMany({ where: { connectionUuid, ackedAt: null, expiresAt: { gt: now } } });
+  await sendStopRequests(rows.filter(row => connectionUuid || !row.lastSentAt || now.getTime() - row.lastSentAt.getTime() >= Math.min(2 ** row.sendCount, 30) * 60_000), now);
+  if (!connectionUuid) {
+    const lt = new Date(now.getTime() - 7 * 86400_000);
+    await prisma.swarmStopRequest.deleteMany({ where: { OR: [{ ackedAt: { lt } }, { ackedAt: null, expiresAt: { lt } }] } });
+  }
+}
+
+export async function acknowledgeStop(companyUuid: string, executorAgentUuid: string, uuid: string, outcome: unknown) {
+  if (outcome !== "interrupted" && outcome !== "not_running") throw new ApiError("invalid_outcome", "Unknown stop outcome", 400);
+  const where = { companyUuid, executorAgentUuid, uuid };
+  const result = await prisma.swarmStopRequest.updateMany({ where: { ...where, ackedAt: null }, data: { ackedAt: new Date() } });
+  if (!result.count && !await prisma.swarmStopRequest.findFirst({ where, select: { uuid: true } })) throw new ApiError("not_found", "Stop request not found", 404);
+  return { accepted: true };
+}
 
 function projectList(value: ExecutorRevocationScope["projectUuid"]): string[] | null {
   if (value === undefined) return null;
@@ -86,7 +112,7 @@ async function ownerLostAccess(tx: Tx, companyUuid: string, ownerUuid: string, p
  * `reportRetainedHead`). Until then the branch is retained pending verification and the owner
  * cannot authorise it. A worker that never started (no attempt reached the daemon) is not kept.
  */
-async function startedWritableBranch(
+export async function startedWritableBranch(
   tx: Tx,
   run: { uuid: string; companyUuid: string; mode: string },
   worker: { uuid: string; worktreeState: string | null; worktreePath: string | null },
@@ -110,24 +136,23 @@ async function startedWritableBranch(
  * executors' owners, sorted for a stable lock order. Ownerless agents have no membership to
  * lose (and their worker tokens are already `agent_ineligible`).
  */
-async function liveRunOwners(tx: Tx, companyUuid: string, projects: string[]): Promise<string[]> {
+async function liveRunOwners(tx: Tx, companyUuid: string, projects: string[], cutoffAt: Date): Promise<string[]> {
   const runs = await tx.swarmRun.findMany({
-    where: { companyUuid, status: "running", projectUuid: { in: projects } },
-    select: { uuid: true, mainAgentUuid: true },
+    where: { companyUuid, status: { in: LIVE_RUN_STATUSES }, projectUuid: { in: projects }, createdAt: { lte: cutoffAt } },
+    select: { uuid: true, mainAgentUuid: true, candidateAgentUuids: true },
   });
   if (runs.length === 0) return [];
   const live = await tx.swarmWorker.findMany({
-    where: { companyUuid, status: { in: LIVE_WORKER_STATUSES }, runUuid: { in: runs.map((run) => run.uuid) } },
+    where: { companyUuid, runUuid: { in: runs.map((run) => run.uuid) } },
     select: { executorAgentUuid: true },
   });
-  if (live.length === 0) return [];
-  const agentUuids = [...new Set([...runs.map((run) => run.mainAgentUuid), ...live.map((worker) => worker.executorAgentUuid)])];
+  const agentUuids = [...new Set([...runs.flatMap((run) => [run.mainAgentUuid, ...run.candidateAgentUuids]), ...live.map((worker) => worker.executorAgentUuid)])];
   const agents = await tx.agent.findMany({ where: { companyUuid, uuid: { in: agentUuids } }, select: { ownerUuid: true } });
   return [...new Set(agents.map((agent) => agent.ownerUuid).filter((uuid): uuid is string => !!uuid))].sort();
 }
 
 function combine(results: ExecutorRevocationResult[]): ExecutorRevocationResult {
-  const effective = results.filter((result) => result.workerUuids.length > 0);
+  const effective = results.filter((result) => result !== NOOP);
   if (effective.length === 0) return NOOP;
   return {
     workerUuids: effective.flatMap((result) => result.workerUuids),
@@ -137,15 +162,92 @@ function combine(results: ExecutorRevocationResult[]): ExecutorRevocationResult 
   };
 }
 
+export async function revocationForRun(input: { companyUuid: string; agentUuid: string; runCreatedAt: Date }, tx: Tx = prisma) {
+  const { companyUuid, agentUuid, runCreatedAt } = input;
+  const [record] = await tx.$queryRaw<Array<{ source: ExecutorRevocationSource }>>`
+    SELECT "source" FROM "SwarmExecutorRevocation"
+    WHERE "companyUuid" = ${companyUuid} AND "cutoffAt" >= ${runCreatedAt.toISOString()}::timestamp
+      AND (("scopeKind" = 'agent' AND "agentUuid" = ${agentUuid})
+        OR ("scopeKind" = 'owner' AND "ownerUuid" = (SELECT "ownerUuid" FROM "Agent" WHERE "companyUuid" = ${companyUuid} AND "uuid" = ${agentUuid})))
+    ORDER BY "cutoffAt" DESC LIMIT 1`;
+  return record ?? null;
+}
+
+export async function isRevokedForRun(input: Parameters<typeof revocationForRun>[0], tx: Tx = prisma) {
+  return !!await revocationForRun(input, tx);
+}
+
 export async function revokeForExecutor(tx: Tx, scope: ExecutorRevocationScope): Promise<ExecutorRevocationResult> {
+  const projects = projectList(scope.projectUuid);
+  if ((!scope.agentUuid && !scope.ownerUuid && !projects?.length) || (projects && (scope.agentUuid || !projects.length || scope.source !== "project_access"))) return NOOP;
+  const deleted = scope.source === "agent_deleted" && scope.agentUuid ? await tx.agent.findFirst({ where: { companyUuid: scope.companyUuid, uuid: scope.agentUuid }, select: { name: true } }) : null;
+  const row = await tx.swarmExecutorRevocation.create({ data: {
+    agentName: deleted?.name,
+    companyUuid: scope.companyUuid, agentUuid: scope.agentUuid, ownerUuid: scope.ownerUuid,
+    projectUuids: projects ?? [], source: scope.source,
+    scopeKind: scope.agentUuid ? "agent" : projects ? scope.ownerUuid ? "owner_projects" : "project_recompute" : "owner",
+  } });
+  const workerUuids: string[] = [];
+  return { workerUuids, afterCommit: async () => {
+    try {
+      const result = await processExecutorRevocation(row.uuid);
+      workerUuids.push(...result.workerUuids);
+      await result.afterCommit();
+    } catch (error) {
+      revocationLogger.error({ err: error, recordUuid: row.uuid }, "Swarm revocation post-commit processing failed");
+    }
+  } };
+}
+
+export async function processExecutorRevocation(uuid: string, now = new Date()): Promise<ExecutorRevocationResult> {
+  const row = await prisma.swarmExecutorRevocation.findUnique({ where: { uuid } });
+  if (!row || row.processedAt || (row.lastAttemptAt && now.getTime() - row.lastAttemptAt.getTime() < Math.min(1_800_000, 30_000 * 2 ** (row.processAttempts - 1)))) return NOOP;
+  const where = { uuid, companyUuid: row.companyUuid, processedAt: null, processAttempts: row.processAttempts };
+  try {
+    return await prisma.$transaction(async (tx) => {
+      if (!(await tx.swarmExecutorRevocation.updateMany({ where, data: { processAttempts: { increment: 1 }, lastAttemptAt: now } })).count) return NOOP;
+      const result = await applyRevocation(tx, {
+        companyUuid: row.companyUuid, agentUuid: row.agentUuid ?? undefined, ownerUuid: row.ownerUuid ?? undefined,
+        projectUuid: ["owner_projects", "project_recompute"].includes(row.scopeKind) ? row.projectUuids : undefined,
+        source: row.source as ExecutorRevocationSource,
+      }, row.cutoffAt, uuid, row.agentName);
+      await tx.swarmExecutorRevocation.update({ where: { uuid }, data: { processedAt: now, lastError: null } });
+      return result;
+    }, { timeout: 30_000 });
+  } catch (error) {
+    const { redactSecrets } = await import("./swarm-run.service");
+    const lastError = redactSecrets(error instanceof Error ? error.message : String(error)).slice(0, 2000);
+    revocationLogger.error({ uuid, scopeKind: row.scopeKind, lastError }, row.processAttempts >= 9 ? "swarm.revocation.stuck" : "swarm.revocation.failed");
+    await prisma.swarmExecutorRevocation.updateMany({ where, data: { processAttempts: { increment: 1 }, lastAttemptAt: now, lastError } });
+    return NOOP;
+  }
+}
+
+export async function sweepRevocations(now: Date) {
+  const pending = await prisma.$queryRaw<Array<{ uuid: string }>>`
+    SELECT "uuid" FROM "SwarmExecutorRevocation"
+    WHERE "processedAt" IS NULL AND ("lastAttemptAt" IS NULL OR
+      "lastAttemptAt" + LEAST(interval '30 minutes', interval '30 seconds' * power(2, LEAST(6, GREATEST(0, "processAttempts" - 1)))) <= ${now.toISOString()}::timestamp)
+    ORDER BY "lastAttemptAt" NULLS FIRST, "cutoffAt", "uuid" LIMIT 200`;
+  for (const row of pending) await (await processExecutorRevocation(row.uuid, now)).afterCommit();
+  const count = await prisma.swarmExecutorRevocation.count({ where: { processedAt: null, processAttempts: { gte: 10 } } });
+  if (count) revocationLogger.error({ count }, "swarm.revocation.stuck_count");
+  await prisma.$executeRaw`
+    DELETE FROM "SwarmExecutorRevocation" ledger
+    WHERE ledger."processedAt" < ${now.toISOString()}::timestamp - interval '30 days'
+      AND NOT EXISTS (SELECT 1 FROM "SwarmRun" run WHERE run."companyUuid" = ledger."companyUuid"
+        AND run."createdAt" <= ledger."cutoffAt" AND run."status" IN ('requested', 'pending_confirmation', 'running', 'aggregating'))`;
+}
+
+async function applyRevocation(tx: Tx, scope: ExecutorRevocationScope, cutoffAt: Date, recordUuid: string, deletedName: string | null = null): Promise<ExecutorRevocationResult> {
   const { companyUuid, source } = scope;
   const projects = projectList(scope.projectUuid);
   if (!scope.agentUuid && !scope.ownerUuid) {
     // Project-wide recompute: re-check every owner behind a live run of these projects.
     if (!projects || projects.length === 0 || source !== "project_access") return NOOP;
     const results: ExecutorRevocationResult[] = [];
-    for (const ownerUuid of await liveRunOwners(tx, companyUuid, projects)) {
-      results.push(await revokeForExecutor(tx, { companyUuid, ownerUuid, projectUuid: projects, source }));
+    for (const ownerUuid of await liveRunOwners(tx, companyUuid, projects, cutoffAt)) {
+      results.push(await applyRevocation(tx, { companyUuid, ownerUuid, projectUuid: projects, source }, cutoffAt, recordUuid));
     }
     return combine(results);
   }
@@ -170,86 +272,69 @@ export async function revokeForExecutor(tx: Tx, scope: ExecutorRevocationScope):
     if (lostProjects.length === 0) return NOOP;
   }
 
-  const runs = await tx.swarmRun.findMany({
-    where: {
-      companyUuid,
-      status: "running",
-      ...(lostProjects ? { projectUuid: { in: lostProjects } } : {}),
-    },
-    select: { uuid: true, mainAgentUuid: true },
-  });
-  if (runs.length === 0) return NOOP;
-  const mainOwned = new Set(runs.filter((run) => agentUuids.has(run.mainAgentUuid)).map((run) => run.uuid));
-  const candidates = await tx.swarmWorker.findMany({
-    where: {
-      companyUuid,
-      status: { in: LIVE_WORKER_STATUSES },
-      runUuid: { in: runs.map((run) => run.uuid) },
-      // Access loss of the main agent's owner ends every worker of its runs; otherwise only
-      // the matched executors' workers.
-      ...(lostProjects
-        ? { OR: [{ executorAgentUuid: { in: agents } }, { runUuid: { in: [...mainOwned] } }] }
-        : { executorAgentUuid: { in: agents } }),
-    },
-    select: { uuid: true, runUuid: true },
-    orderBy: [{ runUuid: "asc" }, { index: "asc" }],
-  });
-  if (candidates.length === 0) return NOOP;
-
+  const candidates = await tx.swarmRun.findMany({ where: {
+    companyUuid, status: { in: LIVE_RUN_STATUSES }, createdAt: { lte: cutoffAt },
+    ...(lostProjects ? { projectUuid: { in: lostProjects } } : {}),
+    OR: [{ mainAgentUuid: { in: agents } }, { candidateAgentUuids: { hasSome: agents } }, { workers: { some: { executorAgentUuid: { in: agents } } } }],
+  }, select: { uuid: true }, orderBy: { uuid: "asc" } });
   const swarm = await import("@/services/swarm-run.service");
-  const byRun = new Map<string, string[]>();
-  for (const worker of candidates) byRun.set(worker.runUuid, [...(byRun.get(worker.runUuid) ?? []), worker.uuid]);
-
   const workerUuids: string[] = [];
-  const pending: Array<{ run: { companyUuid: string; projectUuid: string; uuid: string }; completed: boolean; interrupt: Awaited<ReturnType<typeof swarm.endActiveAttempts>> }> = [];
-  for (const [runUuid, uuids] of byRun) {
-    const run = await swarm.lockRun(tx, companyUuid, runUuid);
-    if (run.status !== "running") continue;
-    const interrupt: Awaited<ReturnType<typeof swarm.endActiveAttempts>> = [];
-    let changed = false;
-    for (const workerUuid of uuids) {
-      const worker = await tx.swarmWorker.findFirst({ where: { uuid: workerUuid, companyUuid, runUuid } });
-      if (!worker || !LIVE_WORKER_STATUSES.includes(worker.status)) continue;
-      const revokedBranch = await startedWritableBranch(tx, run, worker);
-      await swarm.transitionWorker(tx, run, worker, "failed", {
-        actor: swarm.SYSTEM_ACTOR,
-        reason: EXECUTOR_REVOKED_REASON,
-        payload: { source, executorAgentUuid: worker.executorAgentUuid },
-        data: revokedBranch ? { revokedBranch: true, worktreeState: "retained" } : undefined,
-      });
-      interrupt.push(...await swarm.endActiveAttempts(tx, run, "failed", worker.uuid, EXECUTOR_REVOKED_REASON));
-      await revokeForRun(tx, { companyUuid, runUuid, workerUuid: worker.uuid });
-      await swarm.appendEvent(tx, run, {
-        type: "executor_revoked",
-        dedupeKey: `executor-revoked:${worker.uuid}:${worker.currentAttempt}`,
-        actor: swarm.SYSTEM_ACTOR,
-        workerUuid: worker.uuid,
-        attempt: worker.currentAttempt || null,
-        payload: {
-          source,
-          executorAgentUuid: worker.executorAgentUuid,
-          revokedBranch,
-          // The final HEAD is still unknown: the executor daemon reports it (revoked_branch_head).
-          ...(revokedBranch ? { branch: worker.branch, path: worker.worktreePath, pendingVerification: true } : {}),
-        },
-      });
-      workerUuids.push(worker.uuid);
-      changed = true;
-    }
-    if (changed) pending.push({ run, completed: await swarm.maybeComplete(tx, run), interrupt });
-  }
-  if (pending.length === 0) return NOOP;
-
-  return {
-    workerUuids,
-    afterCommit: async () => {
-      for (const item of pending) {
-        try {
-          await swarm.afterCommit(item.run, { completed: item.completed, interrupt: item.interrupt });
-        } catch (error) {
-          revocationLogger.error({ err: error, runUuid: item.run.uuid, source }, "Swarm executor revocation after-commit failed");
+  const effects: Array<() => Promise<void>> = [];
+  for (const { uuid } of candidates) {
+    const run = await swarm.lockRun(tx, companyUuid, uuid);
+    if (!LIVE_RUN_STATUSES.includes(run.status)) continue;
+    const main = agentUuids.has(run.mainAgentUuid);
+    const workers = await tx.swarmWorker.findMany({ where: { companyUuid, runUuid: uuid, ...(main ? {} : { executorAgentUuid: { in: agents } }) }, orderBy: { index: "asc" } });
+    const interrupt: import("./swarm-run.service").SwarmAttemptRef[] = [];
+    if (["requested", "pending_confirmation"].includes(run.status)) {
+      if (main) {
+        interrupt.push(...await swarm.cancelInTx(tx, run, swarm.SYSTEM_ACTOR, "main_agent_revoked"));
+        if (run.status === "requested") effects.push(() => swarm.notifyRequestCancelled(run, "main_agent_revoked", swarm.SYSTEM_ACTOR));
+      } else {
+        await tx.swarmRun.update({ where: { uuid }, data: { candidateAgentUuids: run.candidateAgentUuids.filter(id => !agentUuids.has(id)) } });
+        for (const agentUuid of agents) {
+          const workerIndexes = workers.filter(worker => worker.executorAgentUuid === agentUuid).map(worker => worker.index);
+          if (!run.candidateAgentUuids.includes(agentUuid) && !workerIndexes.length) continue;
+          const agent = await tx.agent.findFirst({ where: { companyUuid, uuid: agentUuid }, select: { name: true } });
+          await swarm.appendEvent(tx, run, { type: run.status === "requested" ? "candidate_revoked" : "executor_revoked", actor: swarm.SYSTEM_ACTOR,
+            dedupeKey: `revoke:${recordUuid}:${uuid}:${agentUuid}`, payload: { executorAgentUuid: agentUuid, executorAgentName: agent?.name ?? deletedName ?? agentUuid, workerIndexes, source } });
         }
       }
-    },
-  };
+    } else {
+      for (const worker of workers) {
+        if (LIVE_WORKER_STATUSES.includes(worker.status)) {
+          const ended = await terminateWorkerForRevocation(tx, { run, worker, attempt: worker.currentAttempt, source, deletedName: scope.agentUuid === worker.executorAgentUuid ? deletedName : null });
+          if (ended) interrupt.push(ended);
+          workerUuids.push(worker.uuid);
+        } else if (!worker.revokedBranch && await startedWritableBranch(tx, run, worker)) {
+          await tx.swarmWorker.update({ where: { uuid: worker.uuid }, data: { revokedBranch: true, worktreeState: "retained" } });
+        }
+      }
+      if (run.status === "aggregating") interrupt.push(...await tx.swarmAttempt.findMany({ where: { companyUuid, runUuid: uuid, exitConfirmedAt: null, ...(main ? {} : { executorAgentUuid: { in: agents } }) } }));
+    }
+    const completed = run.status === "running" && await swarm.maybeComplete(tx, run);
+    effects.push(() => swarm.afterCommit(run, { interrupt, completed }));
+    if (main && (completed || run.status === "aggregating")) effects.push(async () => { await swarm.autoFinalizeStaleRuns({ revokedRun: { companyUuid, runUuid: uuid } }); });
+  }
+  return { workerUuids, afterCommit: async () => { for (const effect of effects) await effect(); } };
+}
+
+export async function terminateWorkerForRevocation(tx: Tx, input: {
+  run: Awaited<ReturnType<Tx["swarmRun"]["findFirstOrThrow"]>>;
+  worker: Awaited<ReturnType<Tx["swarmWorker"]["findFirstOrThrow"]>>;
+  attempt: number; source: ExecutorRevocationSource; deletedName?: string | null;
+}) {
+  const { run, worker, source, attempt } = input;
+  if (worker.currentAttempt !== attempt || !LIVE_WORKER_STATUSES.includes(worker.status)) return null;
+  const swarm = await import("@/services/swarm-run.service");
+  const revokedBranch = await startedWritableBranch(tx, run, worker);
+  const agent = await tx.agent.findFirst({ where: { uuid: worker.executorAgentUuid, companyUuid: run.companyUuid }, select: { name: true } });
+  const payload = { source, executorAgentUuid: worker.executorAgentUuid, executorAgentName: agent?.name ?? input.deletedName ?? worker.executorAgentUuid, workerIndexes: [worker.index], revokedBranch,
+    ...(revokedBranch ? { branch: worker.branch, path: worker.worktreePath, pendingVerification: true } : {}) };
+  await swarm.transitionWorker(tx, run, worker, "failed", { actor: swarm.SYSTEM_ACTOR, reason: EXECUTOR_REVOKED_REASON, payload, data: revokedBranch ? { revokedBranch, worktreeState: "retained" } : undefined });
+  const ended = await swarm.endActiveAttempts(tx, run, "failed", worker.uuid, EXECUTOR_REVOKED_REASON);
+  await revokeForRun(tx, { companyUuid: run.companyUuid, runUuid: run.uuid, workerUuid: worker.uuid });
+  await swarm.appendEvent(tx, run, { type: "executor_revoked", dedupeKey: `executor-revoked:${worker.uuid}:${attempt}`, actor: swarm.SYSTEM_ACTOR,
+    workerUuid: worker.uuid, attempt: attempt || null, payload });
+  return ended.find(row => row.attempt === attempt) ?? null;
 }

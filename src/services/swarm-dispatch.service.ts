@@ -17,6 +17,7 @@
 // Every event writer here holds the run lock (`lockRun`), so `appendEvent`'s dedupe check
 // is race-free; the stale-token audit (swarm-credential.service) does the same.
 
+import { isRevokedForRun, revocationForRun, sweepRevocations, resendPendingStops, terminateWorkerForRevocation } from "./swarm-revocation.service";
 import { prisma } from "@/lib/prisma";
 import { controlEventName, eventBus, type ControlEvent } from "@/lib/event-bus";
 import logger from "@/lib/logger";
@@ -420,10 +421,19 @@ async function recordNoCapableDaemon(run: RunRow): Promise<void> {
  * under the run lock.
  */
 export async function dispatchPending(companyUuid: string, runUuid: string, options: { now?: Date } = {}): Promise<DispatchResult> {
+  try { return await dispatchLiveRun(companyUuid, runUuid, options); }
+  catch (error) {
+    if (error instanceof SwarmError && error.swarmCode === "not_found") return { dispatched: [], waiting: null };
+    throw error;
+  }
+}
+
+async function dispatchLiveRun(companyUuid: string, runUuid: string, options: { now?: Date }): Promise<DispatchResult> {
   const now = options.now ?? new Date();
   const result: DispatchResult = { dispatched: [], waiting: null };
   const run = await prisma.swarmRun.findFirst({ where: { uuid: runUuid, companyUuid } });
   if (!run || run.status !== "running") return result;
+  if (await isRevokedForRun({ companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt })) return result;
   const budget = await budgetExceeded(run);
   if (budget.exceeded) {
     await stopForBudget(run, budget.known);
@@ -495,6 +505,7 @@ interface StartedAttempt {
 async function dispatchOneInTx(tx: Tx, pre: RunRow, places: ReadonlyMap<string, ExecutionConnection>): Promise<StartedAttempt | null> {
   const run = await lockRun(tx, pre.companyUuid, pre.uuid);
   if (run.status !== "running") return null;
+  if (await isRevokedForRun({ companyUuid: run.companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt }, tx)) return null;
   const active = await tx.swarmAttempt.count({
     where: { runUuid: run.uuid, companyUuid: run.companyUuid, status: { in: [...ACTIVE_ATTEMPT_STATUSES] } },
   });
@@ -504,6 +515,12 @@ async function dispatchOneInTx(tx: Tx, pre: RunRow, places: ReadonlyMap<string, 
     orderBy: { index: "asc" },
   });
   for (const worker of workers) {
+    const revoked = await revocationForRun({ companyUuid: run.companyUuid, agentUuid: worker.executorAgentUuid, runCreatedAt: run.createdAt }, tx);
+    if (revoked) {
+      await terminateWorkerForRevocation(tx, { run, worker, attempt: worker.currentAttempt, source: revoked.source });
+      await maybeComplete(tx, run);
+      continue;
+    }
     const connection = places.get(worker.uuid);
     if (!connection) continue;
     if (worker.currentAttempt >= run.maxAttemptsPerWorker) continue;
@@ -588,6 +605,7 @@ async function startAttemptInTx(tx: Tx, run: RunRow, worker: WorkerRow, connecti
     baseSha: run.baseSha,
     branch,
     writeScope: worker.writeScope,
+    reportExecutionCapability: true,
     timeoutSec: run.workerTimeoutSec,
     budget: {
       workerBudgetTokens: run.workerBudgetTokens,
@@ -820,6 +838,7 @@ export async function receivedAttempt(
 export interface AckInput {
   connectionUuid: string;
   readonlyEnforcement?: string | null;
+  executionCapability?: string | null;
   budgetEnforcement?: string | null;
   credentialIsolation?: string | null;
   startHead?: string | null;
@@ -843,6 +862,7 @@ function level<T extends string>(value: string | null | undefined, allowed: read
  */
 export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: AckInput): Promise<AttemptReportResult> {
   const levels = {
+    executionCapability: level(input.executionCapability, ["none", "restricted", "unrestricted"], "executionCapability"),
     readonlyEnforcement: level(input.readonlyEnforcement, READONLY_LEVELS, "readonlyEnforcement"),
     budgetEnforcement: level(input.budgetEnforcement, BUDGET_LEVELS, "budgetEnforcement"),
     credentialIsolation: level(input.credentialIsolation, ISOLATION_LEVELS, "credentialIsolation"),
@@ -1327,6 +1347,7 @@ async function sweepAttempts(now: Date, result: SweepResult): Promise<void> {
       else result.timedOut++;
       await afterAttemptEnded(ended.run, snapshot, ended);
     } catch (error) {
+      if (error instanceof SwarmError && error.swarmCode === "not_found") continue;
       dispatchLogger.error({ err: error, attemptUuid: snapshot.uuid }, "Swarm sweep of an attempt failed");
     }
   }
@@ -1346,6 +1367,7 @@ async function sweepDispatchWaits(now: Date, result: SweepResult): Promise<void>
     try {
       if ((await failWorker(worker.companyUuid, worker.uuid, "no_capable_daemon_timeout", SYSTEM_ACTOR, { dispatchWaitExpiredAt: now })).changed) result.waitTimeouts++;
     } catch (error) {
+      if (error instanceof SwarmError && error.swarmCode === "not_found") continue;
       dispatchLogger.error({ err: error, workerUuid: worker.uuid }, "Swarm dispatch-wait timeout failed");
     }
   }
@@ -1389,6 +1411,8 @@ export async function sweepSwarm(options: { now?: Date } = {}): Promise<SweepRes
     lost: 0, timedOut: 0, waitTimeouts: 0, dispatched: 0, completions: 0, expiredRequests: 0, requestWakes: 0,
     expiredPlans: 0, autoFinalized: 0,
   };
+  await sweepRevocations(now);
+  await resendPendingStops(undefined, now);
   await sweepAttempts(now, result);
   await sweepDispatchWaits(now, result);
   await sweepDispatch(now, result);
@@ -1465,6 +1489,7 @@ export async function runSwarmSweepTick(
  */
 export function startSwarmSweeper(): void {
   if (schedulerState.__chorusSwarmSweeperTimer) return;
+  eventBus.on("newListener", replayStopsOnSubscribe);
   const tick = () => {
     runSwarmSweepTick().catch((err) => dispatchLogger.error({ err }, "Swarm sweeper tick failed"));
   };
@@ -1474,7 +1499,14 @@ export function startSwarmSweeper(): void {
 }
 
 /** Test helper: clear the scheduler registration. */
+function replayStopsOnSubscribe(channel: string | symbol) {
+  if (typeof channel === "string" && channel.startsWith("control:")) {
+    void resendPendingStops(channel.slice("control:".length)).catch(err => dispatchLogger.warn({ err }, "Stop request replay failed"));
+  }
+}
+
 export function stopSwarmSweeper(): void {
+  eventBus.off("newListener", replayStopsOnSubscribe);
   if (schedulerState.__chorusSwarmSweeperTimer) {
     clearInterval(schedulerState.__chorusSwarmSweeperTimer);
     schedulerState.__chorusSwarmSweeperTimer = undefined;

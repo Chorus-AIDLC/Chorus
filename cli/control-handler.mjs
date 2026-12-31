@@ -249,7 +249,12 @@ export function createControlHandler(deps) {
       // server. Flag it (a queued or still-admitting attempt then never spawns, and the
       // waker reports its exit) and kill the live process tree. Never a turn report here —
       // the waker's exit path owns the turn and the attempt exit.
-      if (entityType === "swarm_worker") {
+      if (command === "interrupt" && entityType === "swarm_worker") {
+        const ack = (outcome) => {
+          if (typeof event.stopRequestUuid === "string" && event.stopRequestUuid && /^swarm:[^:\s]+:[1-9]\d*$/.test(sessionId) && sessionId.split(":")[1] === entityUuid) {
+            Promise.resolve(waker?.swarm?.rest?.ackStop?.(event.stopRequestUuid, outcome)).catch(() => {});
+          }
+        };
         const swarmKey = execKey(entityType, entityUuid, sessionId);
         const swarmEntry = waker?.executions?.get(swarmKey);
         if (!swarmEntry) {
@@ -257,16 +262,22 @@ export function createControlHandler(deps) {
           // it, so if the attempt's wake still arrives it is reported interrupted, never spawned.
           logger.info(`[Chorus] control: swarm attempt ${swarmKey} not started on this daemon; recording the interrupt`);
           // Attempt-exact only (`swarm:<workerUuid>:<attempt>`), never a worker-wide flag.
-          if (sessionId.startsWith("swarm:")) waker?.markSwarmCancelPending?.(entityType, entityUuid, sessionId);
+          if (sessionId.startsWith("swarm:")) {
+            waker?.markSwarmCancelPending?.(entityType, entityUuid, sessionId);
+            ack("not_running");
+          }
           return;
         }
         logger.info(`[Chorus] control: interrupting swarm attempt ${swarmKey}`);
         waker.markInterrupting?.(entityType, entityUuid, sessionId);
         if (swarmEntry.child) {
-          Promise.resolve(killer(swarmEntry.child, { sigintTimeoutMs, logger })).catch((err) => {
+          const child = swarmEntry.child;
+          Promise.resolve(killer(child, { sigintTimeoutMs, logger })).then(result => {
+            if (result?.killed && !result.cleanupFailed && (child.exitCode != null || child.signalCode)) ack("interrupted");
+          }).catch((err) => {
             logger.warn(`[Chorus] control: killProcessTree rejected for ${swarmKey}: ${err}`);
           });
-        }
+        } else ack("not_running");
         return;
       }
 

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ===== Prisma mock =====
 const mockPrisma = vi.hoisted(() => ({
+  swarmRun: { findMany: vi.fn(async () => []) },
   user: { findFirst: vi.fn(async () => null) },
   project: {
     findMany: vi.fn(),

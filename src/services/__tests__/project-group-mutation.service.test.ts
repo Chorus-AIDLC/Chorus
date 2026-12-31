@@ -6,6 +6,7 @@ vi.mock("@/lib/event-bus", async () => ({ eventBus: (await import("./project-gro
 // Swarm executor revocation (re-checked on every move / delete): recorded, never touches the fixture.
 const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn() }));
 vi.mock("@/services/swarm-revocation.service", () => ({
+  enqueueStopRequests: vi.fn(async () => []),
   revokeForExecutor: async (...args: unknown[]) => {
     swarmRevocation.revokeForExecutor(...args);
     return { workerUuids: [], afterCommit: async () => {} };

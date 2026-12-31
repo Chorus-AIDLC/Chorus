@@ -336,8 +336,8 @@ export async function acceptLocalCredential(input: unknown): Promise<{ accepted:
   return { accepted: true };
 }
 
-export async function getUserAccountState(companyUuid: string, userUuid: string) {
-  const user = await prisma.user.findFirst({ where: { uuid: userUuid, companyUuid }, select: {
+export async function getUserAccountState(companyUuid: string, userUuid: string, client: Pick<typeof prisma, "user"> = prisma) {
+  const user = await client.user.findFirst({ where: { uuid: userUuid, companyUuid }, select: {
     uuid: true, companyUuid: true, email: true, name: true, username: true,
     authType: true, status: true, sessionVersion: true, deletedAt: true, workspaceAdmin: true,
     company: { select: { localAuthEnabled: true, oidcEnabled: true } },
