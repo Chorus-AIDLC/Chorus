@@ -7,6 +7,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { customItems, initSnapshot } from "@/__test-utils__/inventory-fixture";
 import { visibleCapabilities } from "@/services/agent-capabilities.service";
 import en from "../../../../../messages/en.json";
+import ja from "../../../../../messages/ja.json";
+import ko from "../../../../../messages/ko.json";
+import zh from "../../../../../messages/zh.json";
 import { CapabilityDetail } from "../capabilities";
 
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
@@ -26,11 +29,11 @@ const snapshot: Snapshot = {
   ],
 };
 
-function mount(data: Snapshot = snapshot) {
+function mount(data: Snapshot = snapshot, locale = "en", messages: typeof en = en) {
   return {
     user: userEvent.setup(),
     ...render(
-      <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+      <NextIntlClientProvider locale={locale} messages={messages} timeZone="UTC">
         <CapabilityDetail snapshot={data} />
       </NextIntlClientProvider>,
     ),
@@ -101,6 +104,29 @@ it("searches names and sources, opens matches, and restores expanded types and s
   await user.type(search, "absent");
   expect(screen.getByRole("status")).toHaveTextContent("No matching capabilities");
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["en", en, "source unknown"], ["ja", ja, "提供元不明"], ["ko", ko, "출처 알 수 없음"], ["zh", zh, "来源未知"],
+] as const)("shows and finds an unknown source by its text in %s", async (locale, messages, text) => {
+  const { user } = mount({ status: "reported", reportedAt, items: [
+    { type: "skill", name: "review", source: "unknown" }, { type: "skill", name: "ship", source: "release" },
+  ] }, locale, messages as typeof en);
+  await user.type(screen.getByRole("searchbox"), text);
+  expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([`review ${text}`]);
+});
+
+it("keeps the name of a plugin and an MCP server that are really called unknown", async () => {
+  const { user } = mount({ status: "reported", reportedAt, items: [
+    { type: "plugin", name: "unknown", source: "plugin:unknown" },
+    { type: "tool", name: "mcp__unknown__lookup", source: "mcp:unknown" },
+  ] });
+  await user.click(screen.getByRole("button", { name: "Plugins 1" }));
+  expect(screen.getByRole("listitem")).toHaveTextContent(/^unknown plugin:unknown$/);
+  await user.click(screen.getByRole("button", { name: "Tools 1" }));
+  await user.click(screen.getByRole("button", { name: "unknown 1" }));
+  expect(screen.getByTitle("mcp__unknown__lookup")).toHaveTextContent(/^lookup$/);
+  expect(screen.queryByText("source unknown")).toBeNull();
 });
 
 it("renders custom capabilities without built-in tools", async () => {

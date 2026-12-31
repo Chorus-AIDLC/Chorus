@@ -3294,6 +3294,7 @@
   },
   "agentCapabilities": {
     "searchDetail": "이름 또는 출처로 기능 검색",
+    "sourceUnknown": "출처 알 수 없음",
     "matchCount": "전체 {total, number}개 중 {matches, number}개",
     "noMatchingCapabilities": "일치하는 기능 없음",
     "unavailable": "기능 목록을 사용할 수 없음",

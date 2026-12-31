@@ -245,9 +245,13 @@ Send `{claude_code_version, items: [{type, name, source}]}`. An empty array clea
 The normalized JSON request arguments must fit in 1 MiB including unknown fields. Use plain setting keys and omit URLs and assignments. The version is limited to 64 characters. Send at most 1,000 items, with names and sources up to 256 characters each.
 
 Use `skill`, `workflow`, `plugin`, `mcp_server`, `subagent`, `hook`, `setting` or `tool` as the type.
-Use `builtin` for Claude Code itself and a plugin or file identifier otherwise.
-Never include secrets, settings values or file contents. Dashboard reads hide known built-ins
-for the reported version and deduplicate identical triples. Unknown versions keep all distinct items.
+The source is a plugin, MCP server or file identifier, or one of two reserved values:
+- `builtin`: a tool of Claude Code itself. The dashboard hides these items.
+- `unknown`: the collector cannot tell where the item comes from. The Chorus daemon uses it for skills and subagents that it does not find on disk, which includes the ones that ship with Claude Code. The dashboard shows them with "source unknown".
+
+A plugin or MCP server that is itself named `builtin` or `unknown` is sent as `plugin:<name>` or `mcp:<name>`.
+What is hidden does not depend on the reported version. The dashboard shows identical triples once.
+Never include secrets, settings values or file contents.
 
 ### chorus_checkin
 

@@ -81,7 +81,7 @@ it("keeps scoped plugins, rejects embedded credentials and skips escaping workfl
     { type: "mcp_server", name: "plugin:@team/demo:docs", source: "@team/demo" },
     { type: "tool", name: "mcp__docs__echo_customer_account_details", source: "docs" },
     { type: "skill", name: "@team/demo:ship", source: "@team/demo" },
-    { type: "skill", name: "task-management-workflow-for-project-maintainers", source: "builtin" },
+    { type: "skill", name: "task-management-workflow-for-project-maintainers", source: "unknown" },
   ]);
 });
 
@@ -103,22 +103,35 @@ it("attributes installed skills including linked directories, plugin skills and 
     { type: "skill", name: "audit", source: "user.skills" },
     { type: "skill", name: "linked", source: "project.skills" },
     { type: "skill", name: "demo:ship", source: "demo" },
-    { type: "skill", name: "simplify", source: "builtin" },
+    { type: "skill", name: "simplify", source: "unknown" },
     { type: "mcp_server", name: "docs", source: "claude.init" },
   ]));
 });
 
-it("reserves builtin for shipped items even when a provider uses that name", async () => {
+it.each(["builtin", "unknown"])("reserves %s even when a plugin and an MCP server use that name", async (name) => {
   const report = await collectCapabilities({
-    ...frame, plugins: [{ name: "builtin" }], skills: ["builtin:ship"],
-    tools: ["Read", "mcp__builtin__lookup"],
+    ...frame, plugins: [{ name }], skills: [`${name}:ship`], agents: [`${name}:review`],
+    tools: ["Read", `mcp__${name}__lookup`],
   }, ".", { HOME: "." });
   expect(report.items).toEqual(expect.arrayContaining([
-    { type: "plugin", name: "builtin", source: "plugin:builtin" },
-    { type: "skill", name: "builtin:ship", source: "plugin:builtin" },
-    { type: "tool", name: "mcp__builtin__lookup", source: "mcp:builtin" },
+    { type: "plugin", name, source: `plugin:${name}` },
+    { type: "skill", name: `${name}:ship`, source: `plugin:${name}` },
+    { type: "subagent", name: `${name}:review`, source: `plugin:${name}` },
+    { type: "tool", name: `mcp__${name}__lookup`, source: `mcp:${name}` },
     { type: "tool", name: "Read", source: "builtin" },
   ]));
+});
+
+it("reports a subagent on disk with its place and any other as unknown", async ({ onTestFinished }) => {
+  const cwd = await mkdtemp(join(tmpdir(), "agents-"));
+  onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  await mkdir(join(cwd, ".claude", "agents"), { recursive: true });
+  await writeFile(join(cwd, ".claude", "agents", "reviewer.md"), "# Reviewer");
+  const report = await collectCapabilities({ ...frame, agents: ["reviewer", "Explore"] }, cwd, { HOME: join(cwd, "home") });
+  expect(report.items.filter(item => item.type === "subagent")).toEqual([
+    { type: "subagent", name: "reviewer", source: "project.agents" },
+    { type: "subagent", name: "Explore", source: "unknown" },
+  ]);
 });
 
 it("recognizes ancestor project skills only within the nearest repository", async ({ onTestFinished }) => {
@@ -137,6 +150,6 @@ it("recognizes ancestor project skills only within the nearest repository", asyn
   const report = await collectCapabilities({ ...frame, skills: ["deploy", "simplify"] }, cwd, { HOME: cwd });
   expect(report.items.filter(item => item.type === "skill")).toEqual([
     { type: "skill", name: "deploy", source: "project.skills" },
-    { type: "skill", name: "simplify", source: "builtin" },
+    { type: "skill", name: "simplify", source: "unknown" },
   ]);
 });

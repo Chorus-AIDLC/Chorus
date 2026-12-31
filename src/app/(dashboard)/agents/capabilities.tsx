@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { useFormatter, useLocale, useTranslations } from "next-intl";
 import { Badge } from "@/components/ui/badge";
@@ -35,8 +35,8 @@ type CapabilityGroup = {
 };
 
 function mcpServerName(source: string) {
-  // The reporter reserves "builtin" for built-in tools and escapes that MCP server name.
-  return source === "mcp:builtin" ? "builtin" : source;
+  // The reporter reserves "builtin" and "unknown", and escapes MCP servers with these names.
+  return source === "mcp:builtin" || source === "mcp:unknown" ? source.slice("mcp:".length) : source;
 }
 
 function toolName({ name, source }: Item) {
@@ -48,6 +48,7 @@ function groupCapabilities(
   items: Item[] | null,
   locale: string,
   labelForType: (type: Item["type"]) => string,
+  labelForSource: (source: string) => string,
 ): CapabilityGroup[] {
   if (!items?.length) return [];
   const { compare } = new Intl.Collator(locale);
@@ -67,7 +68,7 @@ function groupCapabilities(
     }
     group.servers = Array.from(bySource, ([source, tools]) => ({
       id: `server:${source}`,
-      label: mcpServerName(source),
+      label: labelForSource(source),
       items: tools.sort((a, b) => compare(toolName(a), toolName(b))),
     })).sort((a, b) => compare(a.label, b.label));
     return [group];
@@ -81,11 +82,14 @@ export function CapabilityDetail({ snapshot }: { snapshot: Snapshot }) {
   const { items, reportedAt } = snapshot;
   const [query, setQuery] = useState("");
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => new Set());
-  const groups = useMemo(() => groupCapabilities(items, locale, t), [items, locale, t]);
+  const sourceLabel = useCallback((source: string) => (
+    source === "unknown" ? t("sourceUnknown") : mcpServerName(source)
+  ), [t]);
+  const groups = useMemo(() => groupCapabilities(items, locale, t, sourceLabel), [items, locale, t, sourceLabel]);
   const needle = query.trim().toLowerCase();
   const matches = needle
     ? new Set(items?.filter(({ name, source }) => (
-      name.toLowerCase().includes(needle) || source.toLowerCase().includes(needle)
+      [name, source, sourceLabel(source)].some(text => text.toLowerCase().includes(needle))
     )))
     : null;
 
@@ -133,7 +137,7 @@ export function CapabilityDetail({ snapshot }: { snapshot: Snapshot }) {
                   ) : (
                     <>
                       <span>{item.name}</span>{" "}
-                      <span className="text-muted-foreground">{item.source}</span>
+                      <span className="text-muted-foreground">{sourceLabel(item.source)}</span>
                     </>
                   )}
                 </li>

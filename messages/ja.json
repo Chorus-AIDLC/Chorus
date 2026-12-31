@@ -3294,6 +3294,7 @@
   },
   "agentCapabilities": {
     "searchDetail": "名前または提供元で機能を検索",
+    "sourceUnknown": "提供元不明",
     "matchCount": "{total, number} 件中 {matches, number} 件",
     "noMatchingCapabilities": "該当する機能はありません",
     "unavailable": "機能一覧を取得できません",

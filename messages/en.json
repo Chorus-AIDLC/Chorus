@@ -3294,6 +3294,7 @@
   },
   "agentCapabilities": {
     "searchDetail": "Search capabilities by name or source",
+    "sourceUnknown": "source unknown",
     "matchCount": "{matches, number} of {total, number}",
     "noMatchingCapabilities": "No matching capabilities",
     "unavailable": "Inventory unavailable",

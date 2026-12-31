@@ -3294,6 +3294,7 @@
   },
   "agentCapabilities": {
     "searchDetail": "按名称或来源搜索能力",
+    "sourceUnknown": "来源未知",
     "matchCount": "共 {total, number} 项，匹配 {matches, number} 项",
     "noMatchingCapabilities": "没有匹配的能力",
     "unavailable": "能力清单不可用",

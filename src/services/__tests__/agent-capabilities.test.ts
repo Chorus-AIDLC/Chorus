@@ -62,12 +62,15 @@ describe("agent inventory", () => {
     expect((await readCapabilities(viewer, "a"))?.items).toEqual(customItems);
   });
 
-  it.each([["2.1.332", [custom]], ["unknown", [custom]]] as const)(
-    "filters built-ins for version %s and deduplicates triples", async (claudeCodeVersion, items) => {
-      const reportedAt = new Date();
+  it("hides only the source builtin, whatever the version, and deduplicates triples", async () => {
+    const reportedAt = new Date();
+    // A name that ships with Claude Code stays visible when its source is not builtin.
+    const unlocated = { type: "skill", name: "review", source: "unknown" } as const;
+    for (const claudeCodeVersion of ["2.1.332", "unknown"]) {
       vi.mocked(prisma.agent.findFirst).mockResolvedValueOnce({
-        capabilitySnapshot: { claudeCodeVersion, items: report.items, reportedAt },
+        capabilitySnapshot: { claudeCodeVersion, items: [...report.items, unlocated, unlocated], reportedAt },
       } as never);
-      expect(await readCapabilities(viewer, "a")).toEqual({ status: "reported", reportedAt, items });
-    });
+      expect(await readCapabilities(viewer, "a")).toEqual({ status: "reported", reportedAt, items: [custom, unlocated] });
+    }
+  });
 });
