@@ -9,7 +9,7 @@ import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
 import { NextRequest } from "next/server";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "../../generated/prisma/client";
 
 const state = vi.hoisted(() => ({ db: null as unknown }));
@@ -1737,6 +1737,64 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
         expect(await dsp.reportWorktreeState(asB(), w2.uuid, { state: "retained", reason: "unmerged" })).toMatchObject({ worktreeState: "retained", changed: true });
         const w1 = await workerOf(run.uuid, 1);
         await expect(dsp.reportWorktreeState(asB(), w1.uuid, { state: "retained" })).rejects.toMatchObject({ swarmCode: "not_found" });
+      });
+
+      describe("swarm_cleanup after finalize (harden-swarm-dispatch-resilience D9)", () => {
+        const toAggregating = async (runUuid: string, createdAt = new Date()) => {
+          await db.swarmWorker.updateMany({ where: { runUuid }, data: { status: "succeeded" } });
+          await db.swarmAttempt.updateMany({ where: { runUuid }, data: { status: "succeeded", endedAt: new Date() } });
+          await db.swarmRun.update({ where: { uuid: runUuid }, data: { status: "aggregating" } });
+          const run = await db.swarmRun.findUniqueOrThrow({ where: { uuid: runUuid } });
+          await db.swarmRunEvent.create({ data: {
+            companyUuid, runUuid, seq: run.nextEventSeq, type: "completed", dedupeKey: `swarm-complete:${runUuid}`,
+            actorType: "system", actorUuid: "system", actorLabel: "Chorus", payload: {}, createdAt,
+          } });
+          await db.swarmRun.update({ where: { uuid: runUuid }, data: { nextEventSeq: run.nextEventSeq + 1 } });
+        };
+        const cleanups = () => controls.filter((c) => c.command === "swarm_cleanup");
+
+        // Listen on B's control channel too (the suite only listens on A's).
+        const onB = (event: Record<string, unknown>) => { controls.push(event); };
+        beforeEach(() => { eventBus.on(`control:${bConnection}`, onB); });
+        afterEach(() => {
+          eventBus.off(`control:${bConnection}`, onB);
+          dsp.setRevokedExecutorsForRun(null);
+        });
+
+        it("finalize sends swarm_cleanup to A's and B's online connections on the run's host only, never as an interrupt", async () => {
+          const run = await startRun(delegated(WRITABLE));
+          // Noise: B offline elsewhere, B online on another host, and an unrelated agent online on the host.
+          await db.daemonConnection.create({ data: { companyUuid, agentUuid: bUuid, clientType: "codex", status: "offline", host: "box", cwd: "/old", lastSeenAt: new Date(Date.now() - 10 * MIN), capabilities: ["swarmWorker"] } });
+          await db.daemonConnection.create({ data: { companyUuid, agentUuid: bUuid, clientType: "codex", status: "online", host: "far", cwd: "/x", lastSeenAt: new Date(), capabilities: ["swarmWorker"] } });
+          const stranger = (await db.agent.create({ data: { companyUuid, name: "Stranger", ownerUuid: userUuid, roles: [], permissions: [] } })).uuid;
+          await db.daemonConnection.create({ data: { companyUuid, agentUuid: stranger, clientType: "codex", status: "online", host: "box", cwd: "/repo", lastSeenAt: new Date(), capabilities: ["swarmWorker"] } });
+          await toAggregating(run.uuid);
+          controls = [];
+          await svc.finalizeRun(agent(), run.uuid, { status: "partially_failed", summary: [] });
+          expect(cleanups().map((c) => c.targetConnectionUuid).sort()).toEqual([bConnection, connectionUuid].sort());
+          expect(cleanups()[0]).toEqual({ type: "control", command: "swarm_cleanup", targetConnectionUuid: expect.any(String), entityType: "swarm_run", entityUuid: run.uuid });
+          expect(controls.some((c) => c.command === "interrupt")).toBe(false);
+          // B's daemon removes the merged tree and its `removed` report is accepted.
+          const w2 = await workerOf(run.uuid, 2);
+          await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { worktreePath: "/repo-wt/.chorus/swarm-worktrees/x/2", worktreeState: "merged" } });
+          expect(await dsp.reportWorktreeState(asB(), w2.uuid, { state: "removed" })).toMatchObject({ worktreeState: "removed", changed: true });
+        });
+
+        it("a revoked executor gets no swarm_cleanup (hook stub); the auto-finalize path sends it too; offline is skipped", async () => {
+          const run = await startRun(delegated(WRITABLE));
+          await toAggregating(run.uuid, new Date(Date.now() - 25 * 60 * MIN));
+          dsp.setRevokedExecutorsForRun(({ runUuid }) => new Set(runUuid === run.uuid ? [bUuid] : []));
+          controls = [];
+          expect(await svc.autoFinalizeStaleRuns()).toBe(1);
+          expect(cleanups().map((c) => c.targetConnectionUuid)).toEqual([connectionUuid]);
+          // Offline connections are skipped and nothing throws.
+          dsp.setRevokedExecutorsForRun(null);
+          await db.daemonConnection.updateMany({ where: { companyUuid }, data: { status: "offline" } });
+          expect(await dsp.notifyExecutorCleanup({ companyUuid, runUuid: run.uuid })).toEqual([]);
+          // A read-only run is never cleaned up.
+          const readonly = await startRun(delegated());
+          expect(await dsp.notifyExecutorCleanup({ companyUuid, runUuid: readonly.uuid })).toEqual([]);
+        });
       });
 
       const mismatch = async (setup: () => Promise<unknown>, expected: string) => {

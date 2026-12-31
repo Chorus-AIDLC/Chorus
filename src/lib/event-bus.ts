@@ -74,7 +74,23 @@ export interface PresenceEvent {
  * present ONLY for `deliver_turn`; the connection-wide reconnect-backfill sweep (the
  * lost-ping safety net) needs no turnUuid and is unaffected.
  */
-export interface ControlEvent {
+export type ControlEvent = SwarmCleanupControlEvent | EntityControlEvent;
+
+/**
+ * harden-swarm-dispatch-resilience I-1: ask a daemon connection to run its worktree cleanup
+ * pass for ONE swarm run (`entityUuid` = runUuid) after the run was finalised. One-way: no ACK,
+ * no `stopRequestUuid`, no `sessionId`. Never an interrupt; an older daemon ignores it.
+ */
+export interface SwarmCleanupControlEvent {
+  type: "control";
+  command: "swarm_cleanup";
+  targetConnectionUuid: string;
+  entityType: "swarm_run";
+  entityUuid: string;
+}
+
+/** `interrupt` / `resume` / `deliver_turn` (unchanged wire shape). */
+export interface EntityControlEvent {
   type: "control";
   command: "interrupt" | "resume" | "deliver_turn";
   targetConnectionUuid: string;

@@ -672,3 +672,51 @@ describe("control-handler no-child interrupt reports interrupted(user)", () => {
     expect(warns.join("")).toMatch(/boom-async/);
   });
 });
+
+// harden-swarm-dispatch-resilience D9 / I-1 — swarm_cleanup is its own branch, never an interrupt.
+describe("swarm_cleanup control command", () => {
+  const RUN = "run-9";
+  const cleanupEvent = (overrides = {}) => ({
+    type: "control", command: "swarm_cleanup", targetConnectionUuid: CONN, entityType: "swarm_run", entityUuid: RUN, ...overrides,
+  });
+
+  it("runs the receiving agent's cleanup for that run and never interrupts a running attempt of the same run", () => {
+    const child = { pid: 777 };
+    const sessionId = "swarm:w1:1";
+    const waker = makeWaker([[`swarm_worker:w1:${sessionId}`, { entityType: "swarm_worker", entityUuid: "w1", sessionId, status: "running", child }]]);
+    waker.markSwarmCancelPending = vi.fn();
+    const killer = vi.fn(async () => ({ killed: true }));
+    const swarmCleanup = vi.fn(async () => []);
+    const onControl = createControlHandler({ waker, getConnectionUuid: () => CONN, killer, swarmCleanup, logger: silent });
+    onControl(cleanupEvent());
+    expect(swarmCleanup).toHaveBeenCalledWith(RUN);
+    expect(killer).not.toHaveBeenCalled();
+    expect(waker.markInterrupting).not.toHaveBeenCalled();
+    expect(waker.markSwarmCancelPending).not.toHaveBeenCalled();
+  });
+
+  it("is ignored for another connection, without its swarm_run entity, and a failing callback never throws", () => {
+    const swarmCleanup = vi.fn(() => { throw new Error("boom"); });
+    const onControl = createControlHandler({ waker: makeWaker(), getConnectionUuid: () => CONN, swarmCleanup, logger: silent });
+    onControl(cleanupEvent({ targetConnectionUuid: "other" }));
+    onControl(cleanupEvent({ entityType: "swarm_worker" }));
+    onControl(cleanupEvent({ entityUuid: undefined }));
+    expect(swarmCleanup).not.toHaveBeenCalled();
+    expect(() => onControl(cleanupEvent())).not.toThrow();
+    expect(swarmCleanup).toHaveBeenCalledTimes(1);
+    const rejecting = createControlHandler({ waker: makeWaker(), getConnectionUuid: () => CONN, swarmCleanup: async () => { throw new Error("x"); }, logger: silent });
+    expect(() => rejecting(cleanupEvent())).not.toThrow();
+  });
+
+  it("an interrupt for a swarm attempt never triggers cleanup; an unknown command is ignored", () => {
+    const swarmCleanup = vi.fn();
+    const killer = vi.fn(async () => ({ killed: true }));
+    const waker = makeWaker();
+    waker.markSwarmCancelPending = vi.fn();
+    const onControl = createControlHandler({ waker, getConnectionUuid: () => CONN, killer, swarmCleanup, logger: silent });
+    onControl({ type: "control", command: "interrupt", targetConnectionUuid: CONN, entityType: "swarm_worker", entityUuid: "w1", sessionId: "swarm:w1:1" });
+    onControl({ type: "control", command: "future_command", targetConnectionUuid: CONN, entityType: "swarm_run", entityUuid: RUN });
+    expect(swarmCleanup).not.toHaveBeenCalled();
+    expect(waker.markSwarmCancelPending).toHaveBeenCalledTimes(1);
+  });
+});

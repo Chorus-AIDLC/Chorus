@@ -212,14 +212,29 @@ export function buildDaemon(creds, deps = {}) {
   // Repository identity per served path (injectable for tests).
   const resolveGitCommonDir = deps.resolveGitCommonDir ?? ((dir) => resolveGitCommonDirSync(dir, { env: spawner.env }));
   let swarmCleanupRest = null;
-  let swarmCleanupRunning = null;
-  const cleanupSwarmWorktrees = () => {
+  // harden-swarm-dispatch-resilience D9: cleanup passes are coalesced PER RUN (`null` = the full
+  // pass of the startup / a completion wake), so a `swarm_cleanup` for run Y is never swallowed
+  // by an in-flight pass for run X. A request that arrives while a pass for the same key runs
+  // queues ONE follow-up pass (the running one may have read the server state before the merge).
+  const swarmCleanupPasses = new Map();
+  const cleanupSwarmWorktrees = (runUuid = null) => {
     if (!swarmWorktrees || !swarmCleanupRest) return Promise.resolve([]);
-    // Coalesce overlapping triggers (startup + a completion wake) into one pass.
-    swarmCleanupRunning ??= Promise.resolve(swarmWorktrees.cleanup({ rest: swarmCleanupRest }))
-      .catch((err) => { logger.warn(`[Chorus] swarm worktree cleanup failed: ${err}`); return []; })
-      .finally(() => { swarmCleanupRunning = null; });
-    return swarmCleanupRunning;
+    const key = typeof runUuid === "string" && runUuid ? runUuid : null;
+    const start = () => {
+      const entry = { queued: null };
+      entry.running = Promise.resolve()
+        .then(() => swarmWorktrees.cleanup({ rest: swarmCleanupRest, ...(key ? { runUuid: key } : {}) }))
+        .catch((err) => { logger.warn(`[Chorus] swarm worktree cleanup failed: ${err}`); return []; })
+        .finally(() => {
+          if (swarmCleanupPasses.get(key) === entry) swarmCleanupPasses.delete(key);
+        });
+      swarmCleanupPasses.set(key, entry);
+      return entry;
+    };
+    const current = swarmCleanupPasses.get(key);
+    if (!current) return start().running;
+    current.queued ??= current.running.then(() => start().running);
+    return current.queued;
   };
 
   // ===== Multi-path: the SET of cwds this daemon serves (T3 — FR-5) =====
@@ -394,7 +409,7 @@ export function buildDaemon(creds, deps = {}) {
           rest: swarmRest, store: swarmStore, backend: agentType, permissionMode,
           resolveReadonlyLevel, getCliVersion: getSwarmCliVersion, command: swarmCliPath(),
           prepareWorktree: deps.prepareSwarmWorktree ?? swarmWorktrees?.prepareWorktree,
-          onRunCompletionWake: cleanupSwarmWorktrees,
+          onRunCompletionWake: () => cleanupSwarmWorktrees(),
           ...(deps.swarmHeartbeatIntervalMs ? { heartbeatIntervalMs: deps.swarmHeartbeatIntervalMs } : {}),
         } : null,
       });
@@ -516,6 +531,8 @@ export function buildDaemon(creds, deps = {}) {
     const onControl = createControlHandler({
       waker,
       getConnectionUuid: () => connectionState.connectionUuid,
+      // D9: this agent's worktree manager (one runtime per agent), for ONE run's records.
+      swarmCleanup: swarmWorktrees ? (runUuid) => cleanupSwarmWorktrees(runUuid) : undefined,
       sigintTimeoutMs,
       redispatchResume,
       deliverTurn,

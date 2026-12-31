@@ -92,6 +92,8 @@ export const SWARM_WORKER_CAPABILITY = "swarmWorker";
 export { SWARM_READONLY_ONLY_CAPABILITY };
 /** Control entity type of a swarm attempt (interrupt addressing). */
 export const SWARM_CONTROL_ENTITY = "swarm_worker";
+/** Control entity type of a whole swarm run (`swarm_cleanup` addressing, D9). */
+export const SWARM_RUN_CONTROL_ENTITY = "swarm_run";
 
 const READONLY_LEVELS = ["harness_sandbox", "tool_denylist", "credential_only"] as const;
 const BUDGET_LEVELS = ["harness_native", "probe", "advisory"] as const;
@@ -164,6 +166,69 @@ export function interruptAttempts(_scope: { companyUuid: string; runUuid: string
       dispatchLogger.warn({ err: error, attempt: attempt.uuid }, "Swarm interrupt control failed");
     }
   }
+}
+
+// ===== Executor worktree cleanup (harden-swarm-dispatch-resilience D9) =====
+
+/**
+ * The executors REVOKED for a run: never sent `swarm_cleanup` (their unmerged branches are
+ * retained revoked branches awaiting the owner, and their daemon usually cannot authenticate;
+ * they clean merged trees on their next startup pass). A pluggable hook: empty until the
+ * revocation predicate of harden-swarm-revocation-identity (its D1, "revoked for the run")
+ * registers itself through {@link setRevokedExecutorsForRun}.
+ */
+export type RevokedExecutorsForRun = (scope: { companyUuid: string; runUuid: string }) => Promise<ReadonlySet<string>> | ReadonlySet<string>;
+
+const NO_REVOKED_EXECUTORS: RevokedExecutorsForRun = () => new Set<string>();
+let revokedExecutorsForRun: RevokedExecutorsForRun = NO_REVOKED_EXECUTORS;
+
+export function setRevokedExecutorsForRun(predicate: RevokedExecutorsForRun | null): void {
+  revokedExecutorsForRun = predicate ?? NO_REVOKED_EXECUTORS;
+}
+
+/**
+ * After a writable run's finalize (main agent or automatic) committed: send `swarm_cleanup`
+ * for the run to the ONLINE `swarmWorker` connections, on the worker's execution host, of every
+ * executor that ran a worker with a branch — the main agent included — except executors revoked
+ * for the run. Best-effort and idempotent: offline connections are skipped (restart cleanup is
+ * the fallback) and nothing is thrown. Returns the connections signalled.
+ */
+export async function notifyExecutorCleanup(scope: { companyUuid: string; runUuid: string }, now: Date = new Date()): Promise<string[]> {
+  const sent: string[] = [];
+  try {
+    const run = await prisma.swarmRun.findFirst({ where: { uuid: scope.runUuid, companyUuid: scope.companyUuid } });
+    if (!run || run.mode !== "writable") return sent;
+    const workers = await prisma.swarmWorker.findMany({
+      where: { runUuid: run.uuid, companyUuid: run.companyUuid, branch: { not: null } },
+      select: { executorAgentUuid: true, executionHost: true },
+    });
+    const revoked = await revokedExecutorsForRun({ companyUuid: run.companyUuid, runUuid: run.uuid });
+    const hostsOf = new Map<string, Set<string | null>>();
+    for (const worker of workers) {
+      if (revoked.has(worker.executorAgentUuid)) continue;
+      const hosts = hostsOf.get(worker.executorAgentUuid) ?? new Set<string | null>();
+      hosts.add(worker.executionHost ?? run.executionHost);
+      hostsOf.set(worker.executorAgentUuid, hosts);
+    }
+    for (const [agentUuid, hosts] of hostsOf) {
+      const rows = (await capableConnections(run, agentUuid)).filter(isOnline(now));
+      for (const row of rows) {
+        if (!hosts.has(row.host)) continue;
+        const event: ControlEvent = {
+          type: "control", command: "swarm_cleanup", targetConnectionUuid: row.uuid, entityType: SWARM_RUN_CONTROL_ENTITY, entityUuid: run.uuid,
+        };
+        try {
+          eventBus.emit(controlEventName(row.uuid), event);
+          sent.push(row.uuid);
+        } catch (error) {
+          dispatchLogger.warn({ err: error, runUuid: run.uuid, connectionUuid: row.uuid }, "Swarm cleanup control failed");
+        }
+      }
+    }
+  } catch (error) {
+    dispatchLogger.warn({ err: error, runUuid: scope.runUuid }, "Swarm executor cleanup notification failed");
+  }
+  return sent;
 }
 
 function attemptRef(attempt: AttemptRow): SwarmAttemptRef {

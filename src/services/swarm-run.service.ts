@@ -127,6 +127,12 @@ export interface SwarmRunHooks {
   interruptAttempts(scope: { companyUuid: string; runUuid: string }, attempts: SwarmAttemptRef[]): Promise<void>;
   /** After commit: dispatch pending workers of a run that just started (Task 3). */
   dispatchPending(companyUuid: string, runUuid: string): Promise<void>;
+  /**
+   * harden-swarm-dispatch-resilience D9 — after a writable run's finalize commits: send
+   * `swarm_cleanup` to its executors' online connections. Optional so older hook overrides
+   * (tests) keep compiling; best-effort.
+   */
+  notifyExecutorCleanup?(scope: { companyUuid: string; runUuid: string }): Promise<void>;
 }
 
 // Credential revocation is wired to swarm-credential.service by default (Task 2), and
@@ -145,7 +151,21 @@ const DEFAULT_HOOKS: SwarmRunHooks = {
     const { dispatchPending } = await import("@/services/swarm-dispatch.service");
     await dispatchPending(companyUuid, runUuid);
   },
+  notifyExecutorCleanup: async (scope) => {
+    const { notifyExecutorCleanup } = await import("@/services/swarm-dispatch.service");
+    await notifyExecutorCleanup(scope);
+  },
 };
+
+/** D9: after a finalize commit, best-effort (never undoes or fails the finalize). */
+async function afterFinalizeCleanup(run: { companyUuid: string; uuid: string; mode: string }): Promise<void> {
+  if (run.mode !== "writable") return;
+  try {
+    await hooks.notifyExecutorCleanup?.({ companyUuid: run.companyUuid, runUuid: run.uuid });
+  } catch (error) {
+    swarmLogger.warn({ err: error, runUuid: run.uuid }, "Swarm executor cleanup hook failed");
+  }
+}
 
 let hooks: SwarmRunHooks = { ...DEFAULT_HOOKS };
 
@@ -2555,7 +2575,10 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     });
     return { run, changed: true };
   });
-  if (result.changed) await afterCommit(result.run, { actorUuid: auth.actorUuid });
+  if (result.changed) {
+    await afterCommit(result.run, { actorUuid: auth.actorUuid });
+    await afterFinalizeCleanup(result.run);
+  }
   return getRunDetail(auth.companyUuid, runUuid, auth);
 }
 
@@ -2674,6 +2697,7 @@ export async function autoFinalizeStaleRuns(options: { now?: Date; limit?: numbe
       if (!result) continue;
       finalized++;
       await afterCommit(result.run);
+      await afterFinalizeCleanup(result.run);
       await notifyAutoFinalized(result.run, result.cited);
     } catch (error) {
       swarmLogger.error({ err: error, runUuid: snapshot.runUuid }, "Swarm auto-finalize failed");
