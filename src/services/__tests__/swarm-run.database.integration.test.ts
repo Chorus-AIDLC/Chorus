@@ -361,16 +361,16 @@ describe("swarm-run.service on a real database", () => {
       await expect(svc.confirmPlan(freshUser(), gone.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ message: expect.stringContaining("deleted") });
     });
 
-    it("starts the dispatch-wait clock at confirmation and records no_capable_daemon when none is online", async () => {
+    it("starts the dispatch-wait clock at confirmation and records no start-time no_capable_daemon (harden D4: the dispatch pass records it)", async () => {
       await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
       const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
       svc.setSwarmRunHooks({ dispatchPending: async () => { throw new Error("dispatch down"); } });
       const confirmed = await svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() });
       expect(confirmed).toMatchObject({ status: "running", executionHost: null });
       expect(confirmed.workers.every((w) => w.status === "pending" && w.dispatchWaitStartedAt !== null)).toBe(true);
-      expect((await events(run.uuid)).map((e) => e.type)).toEqual(["plan_created", "confirmed", "no_capable_daemon"]);
+      expect((await events(run.uuid)).map((e) => e.type)).toEqual(["plan_created", "confirmed"]);
       const started = await startTaskRun();
-      expect((await events(started.uuid)).map((e) => e.type)).toEqual(["plan_created", "confirmed", "no_capable_daemon"]);
+      expect((await events(started.uuid)).map((e) => e.type)).toEqual(["plan_created", "confirmed"]);
     });
 
     it("rejects a writable run whose stored base SHA became invalid", async () => {
@@ -921,7 +921,8 @@ describe("swarm-run.service on a real database", () => {
       const run = await requestOn("idea", ideaUuid, { goal: "explore", budgetTier: "unlimited" });
       const launched = await svc.launchRequestedRun(freshAgent(), run.uuid, { ...PLAN, ...BIG_BUDGET });
       expect(launched).toMatchObject({ status: "running", budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null, executionHost: null });
-      expect((await events(run.uuid)).map((e) => e.type).slice(0, 3)).toEqual(["request_created", "launched", "no_capable_daemon"]);
+      expect((await events(run.uuid)).map((e) => e.type).slice(0, 2)).toEqual(["request_created", "launched"]);
+      expect((await events(run.uuid)).some((e) => e.type === "no_capable_daemon")).toBe(false);
       const card = await startTaskRun();
       await expect(svc.launchRequestedRun(freshAgent(), card.uuid, PLAN)).rejects.toMatchObject({ swarmCode: "invalid_transition" });
       await expect(svc.launchRequestedRun(freshAgent(), "no-such-run", PLAN)).rejects.toMatchObject({ swarmCode: "not_found" });

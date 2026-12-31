@@ -1234,6 +1234,16 @@ model SwarmWorker {
   executionHost         String?
   executionCwd          String?
   revokedBranch         Boolean   @default(false) // committed branch retained after executor_revoked
+  // harden-swarm-dispatch-resilience D1: why an undispatched worker waits on the latest
+  // dispatch pass (queued | executor_offline | main_place_pending | exit_confirm); null once
+  // dispatched or ended, and on rows from before the migration (never timed out until classified).
+  waitReason            String?
+  // Start of the current executor_offline wait (the delegated retry grace window).
+  offlineSince          DateTime?
+  // Per-(worker, attempt) wait-reason transition counter (worker_waiting dedupe key).
+  waitSeq               Int       @default(0)
+  // D7: stable plan identity of the worker across plan edits (rows are recreated per edit).
+  planKey               String?
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 

@@ -25,8 +25,49 @@ export type SwarmHealthState = (typeof SWARM_HEALTH_STATES)[number];
 export const WORKER_STATES = ["queued", "running", "attention", "done", "failed", "cancelled"] as const;
 export type WorkerState = (typeof WORKER_STATES)[number];
 
-/** Why a worker needs attention. Plain-language labels live under `swarm.attention.*`. */
-export type AttentionReason = "stalled" | "offline" | "waiting_daemon" | "retrying";
+/**
+ * Why a worker needs attention. Plain-language labels live under `swarm.attention.*` (and
+ * `swarm.callout.attention.*`). `executor_offline` / `main_place_pending` / `exit_confirm` are
+ * the counting wait reasons (harden-swarm-dispatch-resilience D1) once they outlast the grace.
+ */
+export type AttentionReason =
+  | "stalled" | "offline" | "waiting_daemon" | "retrying"
+  | "executor_offline" | "main_place_pending" | "exit_confirm";
+
+/** Mirrors `SWARM_WAIT_REASONS` in swarm-run.types (a value import would pull zod into the client). */
+export const WAIT_REASONS = ["queued", "executor_offline", "main_place_pending", "exit_confirm"] as const;
+export type WaitReason = (typeof WAIT_REASONS)[number];
+const COUNTING_WAITS = new Set<string>(["executor_offline", "main_place_pending", "exit_confirm"]);
+export const isKnownWaitReason = (reason: string | null | undefined): reason is WaitReason =>
+  !!reason && (WAIT_REASONS as readonly string[]).includes(reason);
+
+/** The worker fields the wait derivation reads (a DTO, or the server's row with ISO times). */
+export interface WaitLike {
+  status: string;
+  waitReason?: string | null;
+  dispatchWaitStartedAt: string | null;
+}
+
+/**
+ * The attention reason of an undispatched worker from its wait state alone, or null. Shared by
+ * `deriveWorkerState` and the server's list aggregation (`attentionCount`), so the list and the
+ * detail agree:
+ * - `queued` and any unknown non-null reason never need attention;
+ * - a counting reason needs attention once its wait outlasts {@link DISPATCH_WAIT_GRACE_MS};
+ * - a null reason (a row from before the migration) keeps the old derivation: `retrying` is
+ *   attention, a long `pending` wait reads as waiting for a daemon.
+ */
+export function waitAttention(worker: WaitLike, now: number): AttentionReason | null {
+  if (worker.status !== "pending" && worker.status !== "retrying") return null;
+  const reason = worker.waitReason ?? null;
+  const waitedLong = !!worker.dispatchWaitStartedAt && now - Date.parse(worker.dispatchWaitStartedAt) > DISPATCH_WAIT_GRACE_MS;
+  if (reason === null) {
+    if (worker.status === "retrying") return "retrying";
+    return waitedLong ? "waiting_daemon" : null;
+  }
+  if (!COUNTING_WAITS.has(reason)) return null;
+  return waitedLong ? (reason as AttentionReason) : null;
+}
 
 export type Liveness = "awaiting_receipt" | "awaiting_ack" | "alive" | "stalled" | "ended";
 
@@ -65,6 +106,11 @@ export interface WorkerHealth {
   reason: AttentionReason | null;
   /** How many times the worker was retried (attempt number − 1). */
   retries: number;
+  /**
+   * The undispatched worker's recorded wait reason (harden-swarm-dispatch-resilience D1), or
+   * null. An unknown non-null value is kept as-is and read as a neutral wait.
+   */
+  wait?: string | null;
 }
 
 /**
@@ -73,17 +119,27 @@ export interface WorkerHealth {
  * then queued / running.
  */
 export function deriveWorkerState(
-  worker: Pick<SwarmWorkerDTO, "status" | "attempts" | "currentAttempt" | "dispatchWaitStartedAt">,
+  worker: Pick<SwarmWorkerDTO, "status" | "attempts" | "currentAttempt" | "dispatchWaitStartedAt"> & { waitReason?: string | null },
   connections: readonly ConnectionLike[] | null | undefined,
   now: number = Date.now(),
 ): WorkerHealth {
   const retries = Math.max(0, (worker.currentAttempt || 0) - 1);
-  const done = (state: WorkerState): WorkerHealth => ({ state, reason: null, retries });
-  const attention = (reason: AttentionReason): WorkerHealth => ({ state: "attention", reason, retries });
+  const waiting = worker.status === "pending" || worker.status === "retrying";
+  const wait = waiting ? worker.waitReason ?? null : null;
+  const withWait = wait !== null ? { wait } : {};
+  const done = (state: WorkerState): WorkerHealth => ({ state, reason: null, retries, ...withWait });
+  const attention = (reason: AttentionReason): WorkerHealth => ({ state: "attention", reason, retries, ...withWait });
 
   if (worker.status === "succeeded") return done("done");
   if (worker.status === "failed") return done("failed");
   if (worker.status === "cancelled") return done("cancelled");
+  // A classified wait (D1): queued (and an unknown value) stays a neutral queued state; a
+  // counting reason becomes attention only after the waiting threshold.
+  if (waiting && wait !== null) {
+    const reason = waitAttention(worker, now);
+    return reason ? attention(reason) : done("queued");
+  }
+  // A row from before the migration (no wait reason): the old derivation.
   if (worker.status === "retrying") return attention("retrying");
 
   const attempt = currentAttemptOf(worker);
@@ -119,7 +175,12 @@ export interface RunHealth {
 export interface RunLike {
   status: string;
   workerCounts?: Record<string, number> | null;
-  workers?: ReadonlyArray<Pick<SwarmWorkerDTO, "uuid" | "status" | "attempts" | "currentAttempt" | "dispatchWaitStartedAt">> | null;
+  /** I-3 (list rows): attention workers counted by the server; queued workers never count. */
+  attentionCount?: number | null;
+  waitingCounts?: Partial<Record<WaitReason, number>> | null;
+  workers?: ReadonlyArray<
+    Pick<SwarmWorkerDTO, "uuid" | "status" | "attempts" | "currentAttempt" | "dispatchWaitStartedAt"> & { waitReason?: string | null }
+  > | null;
 }
 
 const RUN_STATUS_HEALTH: Record<string, SwarmHealthState> = {
@@ -134,8 +195,9 @@ const RUN_STATUS_HEALTH: Record<string, SwarmHealthState> = {
 
 /**
  * One health state for a run. `running` is split into `running` / `attention` from the
- * workers when the detail is loaded; a list row without workers falls back to its
- * `workerCounts` (a `retrying` worker still raises attention).
+ * workers when the detail is loaded; a list row without workers uses the server's
+ * `attentionCount` (I-3: queued workers never count), and a row from an older server without
+ * it falls back to its `workerCounts` (a `retrying` worker still raises attention).
  */
 export function deriveSwarmHealth(
   run: RunLike,
@@ -154,6 +216,15 @@ export function deriveSwarmHealth(
       }
     }
     return { state: "running", attention: null };
+  }
+  if (typeof run.attentionCount === "number") {
+    if (run.attentionCount <= 0) return { state: "running", attention: null };
+    const counts = run.waitingCounts ?? {};
+    const reason: AttentionReason = (counts.executor_offline ?? 0) > 0 ? "executor_offline"
+      : (counts.main_place_pending ?? 0) > 0 ? "main_place_pending"
+      : (counts.exit_confirm ?? 0) > 0 ? "exit_confirm"
+      : "retrying";
+    return { state: "attention", attention: { workerUuid: null, reason } };
   }
   if ((run.workerCounts?.retrying ?? 0) > 0) {
     return { state: "attention", attention: { workerUuid: null, reason: "retrying" } };
@@ -193,17 +264,30 @@ export const WORKER_SEGMENT: Record<WorkerState, string> = {
   cancelled: "bg-[#B0BEC5] dark:bg-[#4A555A]",
 };
 
-/** Worker-status counts (a list row's `workerCounts`) folded into the worker states. */
-export function workerStateCounts(workerCounts: Record<string, number> | null | undefined): Record<WorkerState, number> {
+/**
+ * Worker-status counts (a list row's `workerCounts`) folded into the worker states. With the
+ * server's `attentionCount` (I-3) undispatched workers are queued except that many attention
+ * ones; without it (older server) a `retrying` worker counts as attention.
+ */
+export function workerStateCounts(
+  workerCounts: Record<string, number> | null | undefined,
+  attentionCount?: number | null,
+): Record<WorkerState, number> {
   const out: Record<WorkerState, number> = { queued: 0, running: 0, attention: 0, done: 0, failed: 0, cancelled: 0 };
+  const aggregated = typeof attentionCount === "number";
   for (const [status, n] of Object.entries(workerCounts ?? {})) {
     if (!n) continue;
     if (status === "succeeded") out.done += n;
     else if (status === "failed") out.failed += n;
     else if (status === "cancelled") out.cancelled += n;
-    else if (status === "retrying") out.attention += n;
+    else if (status === "retrying" && !aggregated) out.attention += n;
     else if (status === "running") out.running += n;
     else out.queued += n;
+  }
+  if (aggregated) {
+    const moved = Math.min(out.queued, Math.max(0, attentionCount));
+    out.queued -= moved;
+    out.attention += moved;
   }
   return out;
 }

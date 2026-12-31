@@ -86,6 +86,17 @@ import {
   type SwarmWorkerDTO,
   type SwarmWorkerStatus,
 } from "@/services/swarm-run.types";
+// harden-swarm-dispatch-resilience (kept apart from the import block above for mergeability).
+import {
+  SWARM_WAIT_REASONS,
+  assertPoolSize,
+  dispatchWaitExpiry,
+  type PlanEscalationKey,
+  type PlanExecutorChange,
+  type SwarmWaitReason,
+  type SwarmWaitingCounts,
+} from "@/services/swarm-run.types";
+import { waitAttention } from "@/components/swarm/swarm-health";
 
 export * from "@/services/swarm-run.types";
 export { resolveSwarmOwner } from "@/services/swarm-owner.service";
@@ -343,6 +354,14 @@ export async function transitionWorker(
   const data: Prisma.SwarmWorkerUpdateManyMutationInput = { ...options.data, status: to };
   if (to === "retrying") data.dispatchWaitStartedAt = new Date();
   if (to === "dispatched") data.dispatchWaitStartedAt = null;
+  // harden-swarm-dispatch-resilience D1: the wait reason belongs to one undispatched spell.
+  // Dispatch, a retry (a new attempt's wait) and every end clear it with the grace clock; the
+  // next dispatch pass classifies a retrying worker afresh.
+  if (to !== "pending") {
+    data.waitReason = null;
+    data.offlineSince = null;
+    if (to === "dispatched" || to === "retrying") data.waitSeq = 0;
+  }
   if ((to === "failed" || to === "cancelled") && options.reason) data.failureReason = options.reason;
   const { count } = await tx.swarmWorker.updateMany({
     where: { uuid: worker.uuid, companyUuid: run.companyUuid, runUuid: run.uuid, status: worker.status },
@@ -459,7 +478,7 @@ export async function maybeComplete(tx: Tx, run: { uuid: string; companyUuid: st
   return true;
 }
 
-function countStatuses(rows: Array<{ status: string }>): Record<string, number> {
+function countStatuses(rows: ReadonlyArray<{ status: string }>): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const row of rows) counts[row.status] = (counts[row.status] ?? 0) + 1;
   return counts;
@@ -1007,9 +1026,8 @@ export async function startPlan(
       await createWorkers(tx, created, plan, now, delegation);
       await appendEvent(tx, created, { type: "plan_created", dedupeKey: `plan:${created.uuid}:1`, actor, payload: planPayload(plan, 1, delegation) });
       await appendEvent(tx, created, { type: "confirmed", dedupeKey: `confirm:${created.uuid}:1`, actor, payload: { planVersion: 1 } });
-      if (!owner.connection) {
-        await appendEvent(tx, created, { type: "no_capable_daemon", dedupeKey: `no-daemon:${created.uuid}:start`, actor: SYSTEM_ACTOR });
-      }
+      // harden-swarm-dispatch-resilience D4: no start-time `no_capable_daemon` — the dispatch
+      // pass records it only when a main-agent worker actually waits `executor_offline`.
       return created;
     });
   } catch (error) {
@@ -1267,9 +1285,6 @@ export async function confirmPlan(
       actor,
       payload: { planVersion: input.planVersion },
     });
-    if (!owner.connection) {
-      await appendEvent(tx, run, { type: "no_capable_daemon", dedupeKey: `no-daemon:${runUuid}:start`, actor: SYSTEM_ACTOR });
-    }
     return { run, kind: "started" as const };
   });
   if (outcome.kind === "cancelled") {
@@ -1638,9 +1653,6 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
       actor,
       payload: { ...planPayload(effective, 2, delegation), budgetTier: run.budgetTier, derivedBudgets: budgets },
     });
-    if (!owner.connection) {
-      await appendEvent(tx, run, { type: "no_capable_daemon", dedupeKey: `no-daemon:${runUuid}:start`, actor: SYSTEM_ACTOR });
-    }
     return { run, kind: "started" as const };
   });
   if (outcome.kind === "owner_changed") {
@@ -1824,10 +1836,13 @@ export async function failWorker(
   actor: EventActor = SYSTEM_ACTOR,
   options: {
     /**
-     * Dispatch-wait timeout guard: fail only if, re-read UNDER the run lock, the worker is still
-     * waiting (`pending` / `retrying`) and its CURRENT wait (dispatchWaitStartedAt +
-     * dispatchWaitSec) has elapsed at `now`. The sweep selects candidates outside the lock, so a
-     * worker dispatched — or whose retry clock was reset — in between must be left untouched.
+     * Dispatch-wait timeout guard: fail only if, re-read UNDER the run lock, the worker still
+     * passes `dispatchWaitExpiry` at `now` — the same predicate as the sweeper's SQL: a classified
+     * counting wait reason whose total (dispatchWaitStartedAt + dispatchWaitSec) or delegated
+     * retry grace (offlineSince + 240 s) deadline has passed. The sweep selects candidates outside
+     * the lock, so a worker dispatched, re-classified `queued`, or whose retry clock was reset in
+     * between must be left untouched. The `worker_failed` payload names the executor, the wait
+     * reason and the deadline that fired.
      */
     dispatchWaitExpiredAt?: Date;
     /**
@@ -1849,17 +1864,20 @@ export async function failWorker(
     const run = await lockRun(tx, companyUuid, worker.runUuid);
     const current = await tx.swarmWorker.findFirstOrThrow({ where: { uuid: workerUuid, companyUuid } });
     if (isTerminalWorker(current.status) || run.status !== "running") return { run, changed: false, completed: false, attempts: [] };
+    let waitPayload: Record<string, unknown> | null = null;
     if (options.dispatchWaitExpiredAt) {
-      const waiting = current.status === "pending" || current.status === "retrying";
-      const startedAt = current.dispatchWaitStartedAt;
-      const expired = !!startedAt && startedAt.getTime() + run.dispatchWaitSec * 1000 < options.dispatchWaitExpiredAt.getTime();
-      if (!waiting || !expired) return { run, changed: false, completed: false, attempts: [] };
+      // The sweeper's SQL predicate, re-evaluated on the LOCKED row with the same `now`: only a
+      // classified counting wait (never queued / null) whose total or grace deadline passed.
+      const expiry = dispatchWaitExpiry(current, run, options.dispatchWaitExpiredAt);
+      if (!expiry) return { run, changed: false, completed: false, attempts: [] };
+      waitPayload = { executorAgentUuid: current.executorAgentUuid, waitReason: current.waitReason, deadline: expiry.deadline };
     }
     if (options.undispatchedAttempt !== undefined) {
       const waiting = current.status === "pending" || current.status === "retrying";
       if (!waiting || current.currentAttempt !== options.undispatchedAttempt) return { run, changed: false, completed: false, attempts: [] };
     }
-    await transitionWorker(tx, run, current, "failed", { actor, reason, ...(options.payload ? { payload: options.payload } : {}) });
+    const payload = waitPayload ? { ...options.payload, ...waitPayload } : options.payload;
+    await transitionWorker(tx, run, current, "failed", { actor, reason, ...(payload ? { payload } : {}) });
     const attempts = await endActiveAttempts(tx, run, "failed", workerUuid, reason);
     await hooks.revokeCredentials(tx, { companyUuid, runUuid: run.uuid, workerUuid });
     return { run, changed: true, completed: await maybeComplete(tx, run), attempts };
@@ -2686,7 +2704,28 @@ export async function emitSwarmSessionUsageChanged(companyUuid: string, sessionI
   }
 }
 
-function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO {
+/** The worker fields the I-3 list aggregation reads (`waitingCounts` / `attentionCount`). */
+type WaitAggregateRow = { status: string } & Partial<Pick<WorkerRow, "waitReason" | "dispatchWaitStartedAt">>;
+
+/**
+ * harden-swarm-dispatch-resilience I-3: undispatched workers per wait reason, and the workers
+ * whose derived state is attention without attempt data (the same `waitAttention` rule as the
+ * client's `deriveWorkerState`): queued workers never count.
+ */
+function waitAggregates(workers: ReadonlyArray<WaitAggregateRow>, now: number = Date.now()): { waitingCounts: SwarmWaitingCounts; attentionCount: number } {
+  const waitingCounts: SwarmWaitingCounts = { queued: 0, executor_offline: 0, main_place_pending: 0, exit_confirm: 0 };
+  let attentionCount = 0;
+  for (const worker of workers) {
+    if (worker.status !== "pending" && worker.status !== "retrying") continue;
+    const reason = worker.waitReason ?? null;
+    if (reason && (SWARM_WAIT_REASONS as readonly string[]).includes(reason)) waitingCounts[reason as SwarmWaitReason]++;
+    const dispatchWaitStartedAt = worker.dispatchWaitStartedAt ? worker.dispatchWaitStartedAt.toISOString() : null;
+    if (waitAttention({ status: worker.status, waitReason: reason, dispatchWaitStartedAt }, now)) attentionCount++;
+  }
+  return { waitingCounts, attentionCount };
+}
+
+function toRunDTO(run: RunRow, workers: ReadonlyArray<WaitAggregateRow>): SwarmRunDTO {
   return {
     uuid: run.uuid,
     projectUuid: run.projectUuid,
@@ -2726,6 +2765,7 @@ function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO 
     createdAt: run.createdAt.toISOString(),
     updatedAt: run.updatedAt.toISOString(),
     workerCounts: countStatuses(workers),
+    ...waitAggregates(workers),
   };
 }
 
@@ -2772,6 +2812,9 @@ function toWorkerDTO(
     status: worker.status,
     currentAttempt: worker.currentAttempt,
     dispatchWaitStartedAt: iso(worker.dispatchWaitStartedAt),
+    waitReason: worker.waitReason,
+    offlineSince: iso(worker.offlineSince),
+    planKey: worker.planKey ?? `legacy:${worker.uuid}`,
     failureReason: worker.failureReason,
     branch: worker.branch,
     worktreePath: worker.worktreePath,
@@ -2893,7 +2936,7 @@ export async function listRunsForIdea(auth: AuthContext, ideaUuid: string): Prom
   const runs = await prisma.swarmRun.findMany({
     where: { companyUuid: auth.companyUuid, rootIdeaUuid: ideaUuid },
     orderBy: [{ createdAt: "desc" }, { uuid: "desc" }],
-    include: { workers: { select: { status: true } } },
+    include: { workers: { select: { status: true, waitReason: true, dispatchWaitStartedAt: true } } },
     take: MAX_RUNS_PER_IDEA,
   });
   if (runs.length === 0) return [];

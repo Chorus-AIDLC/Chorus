@@ -793,7 +793,12 @@ export type SwarmCapableConnection = ConnectionView & { readonlyOnly: boolean };
  * Returns null when no capable connection qualifies; the caller decides whether that is
  * fatal (`no_capable_daemon`) or merely leaves workers pending.
  */
-export async function resolveSwarmCapableConnection(input: {
+export async function resolveSwarmCapableConnection(input: SwarmConnectionLookup): Promise<SwarmCapableConnection | null> {
+  return resolveSwarmCapableConnectionWith(input);
+}
+
+/** The lookup of {@link resolveSwarmCapableConnection}. */
+export interface SwarmConnectionLookup {
   companyUuid: string;
   agentUuid: string;
   projectUuid: string;
@@ -802,7 +807,43 @@ export async function resolveSwarmCapableConnection(input: {
   directIdeaUuid: string | null;
   /** `writable`: only connections WITHOUT `swarmReadonlyOnly` qualify (default readonly: all). */
   mode?: "readonly" | "writable";
-}): Promise<SwarmCapableConnection | null> {
+}
+
+function swarmPinContext(input: Pick<SwarmConnectionLookup, "companyUuid" | "agentUuid" | "projectUuid" | "entityType" | "entityUuid">): WakeNotificationContext {
+  return {
+    companyUuid: input.companyUuid,
+    recipientType: "agent",
+    recipientUuid: input.agentUuid,
+    entityType: input.entityType,
+    entityUuid: input.entityUuid,
+    action: "task_assigned",
+    projectUuid: input.projectUuid,
+  };
+}
+
+/**
+ * harden-swarm-dispatch-resilience D3: the EXPLICIT instance pin (task override → own idea →
+ * root idea, same-agent guard) that {@link resolveSwarmCapableConnection} applies first for this
+ * executor, or null when none applies. Used by the read-only retry selector, which must never
+ * override a pin.
+ */
+export async function resolveSwarmInstancePin(
+  input: Pick<SwarmConnectionLookup, "companyUuid" | "agentUuid" | "projectUuid" | "entityType" | "entityUuid">,
+): Promise<{ host: string; cwd: string | null } | null> {
+  const pin = await resolvePinnedTarget(swarmPinContext(input), "task_assigned");
+  return pin ? { host: pin.host, cwd: pin.cwd } : null;
+}
+
+/**
+ * The shared precedence of {@link resolveSwarmCapableConnection}. `skipPin` (D3, the read-only
+ * retry selector only, after it established that no explicit pin applies) skips the instance
+ * pin step and keeps the remaining precedence: idea-session origin → owner project cwd →
+ * online-first. The exported function never sets it, so wakes and first dispatch are unchanged.
+ */
+export async function resolveSwarmCapableConnectionWith(
+  input: SwarmConnectionLookup,
+  options: { skipPin?: boolean } = {},
+): Promise<SwarmCapableConnection | null> {
   const capable = await prisma.daemonConnection.findMany({
     where: {
       companyUuid: input.companyUuid,
@@ -820,16 +861,7 @@ export async function resolveSwarmCapableConnection(input: {
   const connections = (await listConnectionsForAgent(input.companyUuid, input.agentUuid))
     .filter((c) => capableUuids.has(c.uuid) && c.effectiveStatus === "online");
   if (connections.length === 0) return null;
-  const ctx: WakeNotificationContext = {
-    companyUuid: input.companyUuid,
-    recipientType: "agent",
-    recipientUuid: input.agentUuid,
-    entityType: input.entityType,
-    entityUuid: input.entityUuid,
-    action: "task_assigned",
-    projectUuid: input.projectUuid,
-  };
-  const pin = await resolvePinnedTarget(ctx, "task_assigned");
+  const pin = options.skipPin ? null : await resolvePinnedTarget(swarmPinContext(input), "task_assigned");
   let selection = selectOriginConnection(connections, pin);
   if (selection.kind === "online_first") {
     const origin = await resolveIdeaSessionOriginTarget(
