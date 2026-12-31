@@ -1047,6 +1047,53 @@ export interface AckInput {
   cliVersion?: string | null;
 }
 
+/** A commit SHA a daemon may report (short or full; SHA-1 or SHA-256). */
+const HEAD_RE = /^[0-9a-f]{7,64}$/;
+
+/** Prefix comparison: `baseSha` may be 7-40 hex characters. */
+const sameCommit = (a: string, b: string) => (a.length <= b.length ? b.startsWith(a) : a.startsWith(b));
+
+/**
+ * harden-swarm-dispatch-resilience D8 — warn, never fail. Under the run lock, in the ack:
+ * - with `baseSha`: one `readonly_head_mismatch` per attempt whose HEAD differs (prefix compare);
+ * - without: no HEAD is the reference. When this attempt's HEAD is new to the run and the run has
+ *   now seen two or more distinct HEADs, one `readonly_head_divergence` lists every distinct HEAD
+ *   with its workers (deduped per run + head), whichever order the acks arrive in.
+ */
+async function recordReadonlyHead(tx: Tx, run: RunRow, attempt: AttemptRow, head: string): Promise<void> {
+  if (run.baseSha) {
+    const expected = run.baseSha.toLowerCase();
+    if (sameCommit(expected, head)) return;
+    await appendEvent(tx, run, {
+      type: "readonly_head_mismatch",
+      dedupeKey: `head-mismatch:${attempt.uuid}`,
+      actor: SYSTEM_ACTOR,
+      workerUuid: attempt.workerUuid,
+      attempt: attempt.attempt,
+      payload: { workerUuid: attempt.workerUuid, attempt: attempt.attempt, executorAgentUuid: attempt.executorAgentUuid, expected, actual: head, source: "baseSha" },
+    });
+    return;
+  }
+  const reported = await tx.swarmAttempt.findMany({
+    where: { runUuid: run.uuid, companyUuid: run.companyUuid, startHead: { not: null } },
+    select: { uuid: true, workerUuid: true, startHead: true },
+  });
+  const groups = new Map<string, Set<string>>();
+  for (const row of reported) {
+    const value = row.uuid === attempt.uuid ? head : row.startHead!;
+    groups.set(value, (groups.get(value) ?? new Set()).add(row.workerUuid));
+  }
+  if (!reported.some((row) => row.uuid === attempt.uuid)) groups.set(head, (groups.get(head) ?? new Set()).add(attempt.workerUuid));
+  const seenBefore = reported.some((row) => row.uuid !== attempt.uuid && row.startHead === head);
+  if (groups.size < 2 || seenBefore) return;
+  await appendEvent(tx, run, {
+    type: "readonly_head_divergence",
+    dedupeKey: `head-divergence:${run.uuid}:${head}`,
+    actor: SYSTEM_ACTOR,
+    payload: { heads: [...groups].map(([value, workers]) => ({ head: value, workerUuids: [...workers] })) },
+  });
+}
+
 function level<T extends string>(value: string | null | undefined, allowed: readonly T[], name: string): T | null {
   if (value === null || value === undefined) return null;
   if (!(allowed as readonly string[]).includes(value)) throw new SwarmError("invalid_plan", `Unknown ${name}: ${value}`);
@@ -1065,6 +1112,11 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
     budgetEnforcement: level(input.budgetEnforcement, BUDGET_LEVELS, "budgetEnforcement"),
     credentialIsolation: level(input.credentialIsolation, ISOLATION_LEVELS, "credentialIsolation"),
   };
+  // Each ack field is parsed independently (I-2): an unknown / malformed HEAD is dropped, never
+  // rejecting the ack.
+  const startHead = typeof input.startHead === "string" && HEAD_RE.test(input.startHead.trim().toLowerCase())
+    ? input.startHead.trim().toLowerCase()
+    : null;
   const owned = await loadOwnedAttempt(auth, attemptUuid, input.connectionUuid);
   const result = await runTx(async (tx) => {
     const { run, attempt, worker } = await reloadInTx(tx, auth, owned);
@@ -1081,7 +1133,7 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
         ackAt: now,
         deadlineAt,
         lastHeartbeatAt: now,
-        startHead: input.startHead ?? null,
+        startHead,
         cliVersion: input.cliVersion ? input.cliVersion.slice(0, 100) : null,
         ...levels,
       },
@@ -1094,7 +1146,7 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
           ...levels, deadlineAt: deadlineAt.toISOString(),
           ...(input.worktree ? { worktree: {
             workerUuid: input.worktree.workerUuid ?? worker.uuid, baseSha: input.worktree.baseSha ?? run.baseSha ?? null,
-            branch: input.worktree.branch ?? null, path: input.worktree.path ?? null, startHead: input.startHead ?? null,
+            branch: input.worktree.branch ?? null, path: input.worktree.path ?? null, startHead,
           } } : {}),
         },
         ...(input.worktree?.path || input.worktree?.branch ? {
@@ -1107,6 +1159,7 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
     }
     await alignExpiryToDeadline(tx, { companyUuid: run.companyUuid, workerUuid: worker.uuid, attempt: attempt.attempt, deadlineAt });
     await scrubAttemptTokens(tx, { uuid: attempt.uuid, companyUuid: run.companyUuid });
+    if (run.mode === "readonly" && startHead) await recordReadonlyHead(tx, run, attempt, startHead);
     return { run, attempt: updated, worker, changed: true };
   });
   if (result.changed) emitRunChanged(result.run, "updated");

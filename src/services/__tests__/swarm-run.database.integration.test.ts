@@ -373,6 +373,19 @@ describe("swarm-run.service on a real database", () => {
       expect((await events(started.uuid)).map((e) => e.type)).toEqual(["plan_created", "confirmed"]);
     });
 
+    it("Read-only plan keeps baseSha through propose, update and confirm; a malformed one is rejected; none stays valid (harden D8)", async () => {
+      const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, baseSha: "abc1234" } });
+      expect(run.baseSha).toBe("abc1234");
+      const updated = await svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, baseSha: "abc1234", goal: "edited" });
+      expect(updated.baseSha).toBe("abc1234");
+      expect((await events(run.uuid)).find((e) => e.type === "plan_updated")?.payload).toMatchObject({ baseSha: "abc1234" });
+      const confirmed = await svc.confirmPlan(freshUser(), run.uuid, { planVersion: updated.planVersion, idempotencyKey: key() });
+      expect(confirmed.baseSha).toBe("abc1234");
+      await expect(svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, baseSha: "XYZ" } }))
+        .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      expect((await startTaskRun(PLAN)).baseSha).toBeNull();
+    });
+
     it("rejects a writable run whose stored base SHA became invalid", async () => {
       const writablePlan = { ...PLAN, mode: "writable", baseSha: "abcdef1", workers: PLAN.workers.map((w) => ({ ...w, writeScope: ["a"] })) };
       const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: writablePlan });

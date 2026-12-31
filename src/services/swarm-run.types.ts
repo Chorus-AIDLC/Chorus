@@ -567,6 +567,11 @@ export interface SwarmWorkerDTO {
   executionCwd: string | null;
   revokedBranch: boolean;
   attempts: SwarmAttemptDTO[];
+  /**
+   * harden-swarm-dispatch-resilience D8 (run detail, read-only): the worker's latest attempt
+   * read a different commit than the run's `baseSha`. Absent when it matched or reported none.
+   */
+  headMismatch?: { expected: string; actual: string };
 }
 
 export interface SwarmDeliveryDTO {
@@ -663,6 +668,11 @@ export interface SwarmRunListItemDTO extends SwarmRunDTO {
 
 export interface SwarmRunDetailDTO extends SwarmRunDTO {
   workers: SwarmWorkerDTO[];
+  /**
+   * D8: a read-only run without `baseSha` whose attempts reported two or more distinct HEADs —
+   * each HEAD with its workers (null otherwise). Optional for an older server.
+   */
+  headDivergence?: Array<{ head: string; workerUuids: string[] }> | null;
   deliveries: SwarmDeliveryDTO[];
   usage: SwarmUsageDTO;
   /** Known usage per worker uuid (workers with no finished turn are absent). */

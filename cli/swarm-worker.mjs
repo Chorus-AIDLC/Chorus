@@ -231,8 +231,22 @@ export class SwarmPrepareError extends Error {
  *   command?: string|null,            the worker CLI path (the lock's identity check)
  *   writeMcpConfigFn?: typeof writeMcpConfig,
  *   readClaudeSettingsEnvFn?: () => Record<string, string>,  settings.json env for --restricted workers
+ *   readHead?: (cwd: string) => string|null,  read-only HEAD probe (default `git rev-parse HEAD`)
  * }} opts
  */
+/**
+ * harden-swarm-dispatch-resilience D8: `git rev-parse HEAD` of a read-only worker's runtime cwd,
+ * or null when the cwd is not a git repository (or git fails). Never throws.
+ */
+export function readGitHead(cwd, { exec = execFileSync } = {}) {
+  try {
+    const out = String(exec("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 })).trim().toLowerCase();
+    return /^[0-9a-f]{40,64}$/.test(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function prepareSwarmAttempt(opts) {
   const { payload, creds, backend } = opts;
   if (!payload || typeof payload.token !== "string" || !payload.token.startsWith("chw_")) {
@@ -345,7 +359,9 @@ export async function prepareSwarmAttempt(opts) {
         workerUuid: payload.workerUuid, baseSha: worktree.baseSha ?? payload.baseSha ?? null,
         branch: worktree.branch ?? null, path: worktree.path ?? null,
       } : null,
-      startHead: worktree?.startHead ?? null,
+      // harden-swarm-dispatch-resilience D8: a read-only attempt reports the HEAD of its runtime
+      // cwd (null outside a git repository) so the server can warn about cross-machine drift.
+      startHead: readonly ? (opts.readHead ?? readGitHead)(cwd) : worktree?.startHead ?? null,
       /** Writable only: `setPid(pid, child)` (lock identity), `verifyDelivery(rest, attemptUuid, verify)` (delivered-SHA
        *  check) and `reportRetainedHead(rest)` (a revoked worker's final branch HEAD, after a late exit). */
       worktreeHandle: worktree ? {

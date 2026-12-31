@@ -418,6 +418,54 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
     });
   });
 
+  describe("read-only HEAD drift (harden-swarm-dispatch-resilience D8)", () => {
+    const FULL_A = "abc1234".padEnd(40, "0");
+    const FULL_B = "def5678".padEnd(40, "0");
+    const drift = async (runUuid: string) => (await events(runUuid)).filter((e) => e.type.startsWith("readonly_head_"));
+
+    it("with baseSha: one readonly_head_mismatch per attempt that read another commit; a prefix match or no HEAD records nothing", async () => {
+      const run = await startRun({ ...PLAN, baseSha: "abc1234" });
+      expect(run.baseSha).toBe("abc1234");
+      const [a1, b1] = [await attemptOf(run.uuid, 1), await attemptOf(run.uuid, 2)];
+      await ack(a1.uuid, { startHead: FULL_A });
+      await ack(b1.uuid, { startHead: FULL_B });
+      const events1 = await drift(run.uuid);
+      expect(events1).toHaveLength(1);
+      expect(events1[0]).toMatchObject({ type: "readonly_head_mismatch", workerUuid: b1.workerUuid, attempt: 1 });
+      expect(events1[0].payload).toMatchObject({ expected: "abc1234", actual: FULL_B, executorAgentUuid: agentUuid, attempt: 1 });
+      // The worker is never failed; the detail carries the per-worker hint.
+      const detail = await svc.getRun({ ...user }, run.uuid);
+      expect(detail.workers.map((w) => w.status)).toEqual(["running", "running"]);
+      expect(detail.workers[1].headMismatch).toEqual({ expected: "abc1234", actual: FULL_B });
+      expect(detail.workers[0].headMismatch).toBeUndefined();
+    });
+
+    it("without baseSha: one readonly_head_divergence listing each HEAD with its workers, in either ack order; no mismatch", async () => {
+      for (const order of [[1, 2], [2, 1]]) {
+        const run = await startRun();
+        const attempts = { 1: await attemptOf(run.uuid, 1), 2: await attemptOf(run.uuid, 2) } as Record<number, { uuid: string; workerUuid: string }>;
+        const heads: Record<number, string> = { 1: FULL_A, 2: FULL_B };
+        await ack(attempts[order[0]].uuid, { startHead: heads[order[0]] });
+        expect(await drift(run.uuid)).toHaveLength(0);
+        await ack(attempts[order[1]].uuid, { startHead: heads[order[1]] });
+        const found = await drift(run.uuid);
+        expect(found.map((e) => e.type)).toEqual(["readonly_head_divergence"]);
+        const listed = (found[0].payload as { heads: Array<{ head: string; workerUuids: string[] }> }).heads;
+        expect(Object.fromEntries(listed.map((h) => [h.head, h.workerUuids]))).toEqual({
+          [FULL_A]: [attempts[1].workerUuid], [FULL_B]: [attempts[2].workerUuid],
+        });
+        expect((await svc.getRun({ ...user }, run.uuid)).headDivergence).toHaveLength(2);
+      }
+    });
+
+    it("an attempt reporting no HEAD (older daemon / not a git repo) is skipped", async () => {
+      const run = await startRun({ ...PLAN, baseSha: "abc1234" });
+      await ack((await attemptOf(run.uuid, 1)).uuid);
+      await ack((await attemptOf(run.uuid, 2)).uuid, { startHead: "not-a-sha" });
+      expect(await drift(run.uuid)).toHaveLength(0);
+    });
+  });
+
   describe("writable worktrees", () => {
     it("ack records worker, base SHA, branch, path and startHead; worktree_busy is an event and retries", async () => {
       const run = await startRun(WRITABLE);

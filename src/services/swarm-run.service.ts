@@ -520,7 +520,9 @@ function planRunData(plan: SwarmPlan) {
     budgetTokens: plan.budgetTokens ?? null,
     workerBudgetTokens: plan.workerBudgetTokens ?? null,
     workerBudgetUsd: plan.workerBudgetUsd ?? null,
-    baseSha: plan.mode === "writable" ? plan.baseSha ?? null : null,
+    // harden-swarm-dispatch-resilience D8: a read-only plan keeps its optional baseSha too (the
+    // HEAD-drift reference); the schema validates it (7-40 hex) for both modes.
+    baseSha: plan.baseSha ? plan.baseSha : null,
   };
 }
 
@@ -2174,6 +2176,36 @@ export function buildCompletionMessage(counts: Record<string, number>, usage: Sw
   );
 }
 
+/** One read-only HEAD warning of the completion summary (D8). */
+export interface ReadonlyHeadWarning {
+  type: "readonly_head_mismatch" | "readonly_head_divergence";
+  payload: unknown;
+}
+
+/**
+ * harden-swarm-dispatch-resilience D8: the completion wake's HEAD-drift lines, so the main agent
+ * can weigh read-only results that read different code. Empty when nothing drifted.
+ */
+export function readonlyHeadSummary(warnings: readonly ReadonlyHeadWarning[], indexOf: ReadonlyMap<string, number>): string {
+  const worker = (uuid: unknown) => (typeof uuid === "string" && indexOf.has(uuid) ? `worker ${indexOf.get(uuid)}` : "a worker");
+  const lines: string[] = [];
+  for (const warning of warnings) {
+    const p = (warning.payload ?? {}) as Record<string, unknown>;
+    if (warning.type === "readonly_head_mismatch") {
+      lines.push(`${worker(p.workerUuid)} attempt ${String(p.attempt)} read ${String(p.actual)}, expected baseSha ${String(p.expected)}`);
+    }
+  }
+  const divergence = warnings.filter((w) => w.type === "readonly_head_divergence").at(-1);
+  const heads = Array.isArray((divergence?.payload as { heads?: unknown } | undefined)?.heads)
+    ? ((divergence!.payload as { heads: Array<{ head?: unknown; workerUuids?: unknown }> }).heads)
+    : [];
+  if (heads.length > 1) {
+    lines.push(`workers read different commits (no baseSha set): ${heads.map((h) =>
+      `${String(h.head)} (${(Array.isArray(h.workerUuids) ? h.workerUuids : []).map(worker).join(", ")})`).join("; ")}`);
+  }
+  return lines.length ? ` Read-only HEAD warnings: ${lines.join("; ")}.` : "";
+}
+
 function tolerated(error: unknown): boolean {
   return isUniqueViolation(error) || error instanceof ProjectAccessDeniedError;
 }
@@ -2227,13 +2259,21 @@ export async function deliverCompletion(
     });
     return { delivered: false, wakeNotificationUuid };
   }
-  const [workers, project, title, name] = await Promise.all([
-    prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, select: { status: true } }),
+  const [workers, project, title, name, headWarnings] = await Promise.all([
+    prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, select: { status: true, uuid: true, index: true } }),
     prisma.project.findFirst({ where: { uuid: run.projectUuid, companyUuid }, select: { name: true } }),
     targetTitle(companyUuid, run.targetType, run.targetUuid),
     actorName(companyUuid, run.createdByType, run.createdByUuid),
+    run.mode === "readonly"
+      ? prisma.swarmRunEvent.findMany({
+        where: { runUuid, companyUuid, type: { in: ["readonly_head_mismatch", "readonly_head_divergence"] } },
+        orderBy: { seq: "asc" },
+        select: { type: true, payload: true },
+      })
+      : Promise.resolve([]),
   ]);
   const usage = await computeUsage(companyUuid, run);
+  const headLines = readonlyHeadSummary(headWarnings as ReadonlyHeadWarning[], new Map(workers.map((w) => [w.uuid, w.index])));
   const base = {
     companyUuid,
     projectUuid: run.projectUuid,
@@ -2242,7 +2282,7 @@ export async function deliverCompletion(
     entityTitle: title,
     projectName: project?.name ?? "",
     action: "swarm_run_completed",
-    message: buildCompletionMessage(countStatuses(workers), usage, run.uuid),
+    message: buildCompletionMessage(countStatuses(workers), usage, run.uuid) + headLines,
     actorType: run.createdByType,
     actorUuid: run.createdByUuid,
     actorName: name,
@@ -2974,6 +3014,40 @@ async function executorTeamRolesFor(
   }
 }
 
+/** Prefix comparison of two commit SHAs (a `baseSha` may be 7-40 hex characters). */
+export function sameCommit(a: string, b: string): boolean {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  return x.length <= y.length ? y.startsWith(x) : x.startsWith(y);
+}
+
+/**
+ * D8 for the run detail: per worker, its latest reporting attempt's HEAD vs the run's baseSha;
+ * without baseSha, the distinct HEADs (with their workers) once two or more exist. Read-only only.
+ */
+function readonlyHeadDrift(
+  run: RunRow,
+  workers: readonly WorkerRow[],
+  attempts: readonly AttemptRow[],
+): { mismatch: Map<string, { expected: string; actual: string }>; divergence: Array<{ head: string; workerUuids: string[] }> | null } {
+  const mismatch = new Map<string, { expected: string; actual: string }>();
+  if (run.mode !== "readonly") return { mismatch, divergence: null };
+  const latest = new Map<string, string>();
+  for (const attempt of [...attempts].sort((a, b) => a.attempt - b.attempt)) {
+    if (attempt.startHead) latest.set(attempt.workerUuid, attempt.startHead);
+  }
+  if (run.baseSha) {
+    for (const worker of workers) {
+      const head = latest.get(worker.uuid);
+      if (head && !sameCommit(run.baseSha, head)) mismatch.set(worker.uuid, { expected: run.baseSha, actual: head });
+    }
+    return { mismatch, divergence: null };
+  }
+  const groups = new Map<string, string[]>();
+  for (const [workerUuid, head] of latest) groups.set(head, [...(groups.get(head) ?? []), workerUuid]);
+  return { mismatch, divergence: groups.size > 1 ? [...groups].map(([head, workerUuids]) => ({ head, workerUuids })) : null };
+}
+
 async function getRunDetail(companyUuid: string, runUuid: string, viewer?: Pick<AuthContext, "type" | "actorUuid" | "ownerUuid">): Promise<SwarmRunDetailDTO> {
   const run = await loadRun(companyUuid, runUuid);
   const [workers, attempts, deliveries, usage] = await Promise.all([
@@ -2988,9 +3062,14 @@ async function getRunDetail(companyUuid: string, runUuid: string, viewer?: Pick<
     (await prisma.agent.findMany({ where: { companyUuid, uuid: { in: executors } }, select: { uuid: true, name: true } }))
       .map((agent) => [agent.uuid, agent.name]),
   );
+  const drift = readonlyHeadDrift(run, workers, attempts);
   return {
     ...toRunDTO(run, workers),
-    workers: workers.map((worker) => toWorkerDTO(worker, attempts, agentNames, teamRoles)),
+    workers: workers.map((worker) => ({
+      ...toWorkerDTO(worker, attempts, agentNames, teamRoles),
+      ...(drift.mismatch.has(worker.uuid) ? { headMismatch: drift.mismatch.get(worker.uuid)! } : {}),
+    })),
+    headDivergence: drift.divergence,
     deliveries: deliveries.map(toDeliveryDTO),
     usage: usage.total,
     workerUsage: usage.byWorker,
