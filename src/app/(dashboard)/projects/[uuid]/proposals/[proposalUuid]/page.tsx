@@ -112,6 +112,8 @@ export default async function ProposalDetailPage({ params }: PageProps) {
       )
     : [];
 
+  const swarmSource = sourceIdeas.find((idea) => idea.uuid === proposal.inputUuids?.[0] && idea.project?.uuid === projectUuid);
+
   // Fetch materialized entities for revoke dialog (approved only)
   const materializedEntities = proposal.status === "approved"
     ? await getMaterializedEntities(auth.companyUuid, proposalUuid)
@@ -201,6 +203,10 @@ export default async function ProposalDetailPage({ params }: PageProps) {
               proposalUuid={proposalUuid}
               projectUuid={projectUuid}
               status={proposal.status}
+              assignSource={swarmSource ? {
+                currentUserUuid: auth.actorUuid,
+                idea: { uuid: swarmSource.uuid, title: swarmSource.title, content: swarmSource.content, status: swarmSource.status, assignee: swarmSource.assignee },
+              } : undefined}
               materializedEntities={materializedEntities}
               approvalScope={toApprovalScope(documentDrafts, taskDrafts, proposal.updatedAt)}
             />

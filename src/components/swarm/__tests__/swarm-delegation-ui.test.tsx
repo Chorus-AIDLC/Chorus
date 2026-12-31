@@ -184,7 +184,7 @@ describe("Agents multi-select (request form)", () => {
 
     const groups = screen.getAllByTestId(/^swarm-agents-group-/).map((g) => g.getAttribute("data-testid"));
     expect(groups).toEqual([
-      "swarm-agents-group-assignee", "swarm-agents-group-worker", "swarm-agents-group-development",
+      "swarm-agents-group-main", "swarm-agents-group-worker", "swarm-agents-group-development",
       "swarm-agents-group-product", "swarm-agents-group-other",
     ]);
     // Assignee: fixed, checked, disabled.
@@ -282,8 +282,8 @@ describe("Executor column", () => {
     const cell = await screen.findByTestId("swarm-executor");
     expect(within(cell).getByTestId("swarm-executor-name").textContent).toBe("Wes");
     // Role tags are the executor's Team roles; the worker kind is a separate tag.
-    expect(within(cell).getAllByTestId("swarm-executor-role").map((r) => r.textContent)).toEqual(["Development", "Worker"]);
-    expect(within(cell).getByTestId("swarm-executor-kind").textContent).toBe("Development");
+    expect(within(cell).getAllByTestId("swarm-executor-role").map((r) => r.textContent)).toEqual(["Development", "Swarm executor"]);
+    expect(within(cell).getByTestId("swarm-executor-kind").textContent).toBe("Kind: Development");
     expect(within(cell).getByTestId("swarm-executor-source").textContent).toBe("Recommended");
     expect(within(cell).getByTestId("swarm-executor-enforcement").textContent).toBe(en.swarm.executor.enforcementPending);
     expect(await screen.findByTestId("swarm-executor-reconfirm")).toBeTruthy();
@@ -298,9 +298,9 @@ describe("Executor column", () => {
     fireEvent.click(screen.getByText("open-run"));
     const detail = await screen.findByTestId("swarm-worker-detail");
     const cell = within(detail).getByTestId("swarm-executor");
-    expect(within(cell).getByTestId("swarm-executor-source").textContent).toBe("Assigned");
+    expect(within(cell).getByTestId("swarm-executor-source").textContent).toBe("Set in plan");
     expect(within(cell).getAllByTestId("swarm-executor-role").map((r) => r.getAttribute("data-role"))).toEqual(["worker"]);
-    expect(within(cell).getByTestId("swarm-executor-kind").textContent).toBe("Review");
+    expect(within(cell).getByTestId("swarm-executor-kind").textContent).toBe("Kind: Review");
     expect(within(cell).getByTestId("swarm-executor-enforcement").textContent).toBe("Read-only: harness sandbox · Budget: usage probe");
     // The worker list rows carry the compact executor too.
     const nav = screen.getByTestId("swarm-run-list");
@@ -318,7 +318,7 @@ describe("Executor column", () => {
       const detail = await screen.findByTestId("swarm-worker-detail");
       const cell = within(detail).getByTestId("swarm-executor");
       expect(within(cell).queryByTestId("swarm-executor-role")).toBeNull();
-      expect(within(cell).getByTestId("swarm-executor-kind").textContent).toBe("Research");
+      expect(within(cell).getByTestId("swarm-executor-kind").textContent).toBe("Kind: Research");
       cleanup();
     }
   });
@@ -350,6 +350,23 @@ describe("Revoked branch + diagnostics", () => {
   });
   const accessGets = () => fetchMock.mock.calls.filter(([u, init]) => u === "/api/swarm-runs/r1/revoked-merge" && init?.method !== "POST").length;
 
+  it("offers a revoked-merge retry without incorrectly claiming owner-only access", async () => {
+    let available = false;
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1") return ok(runDetail({ workers: [worker({ revokedBranch: true })] }));
+      if (url.includes("/events")) return ok({ events: [], lastSeq: 0 });
+      if (url.includes("/revoked-merge")) return available ? ok({ canConfirm: true, branches: [branchState()] }) : undefined;
+    };
+    renderShell({ runUuid: "r1", workerUuid: "w1" });
+    fireEvent.click(screen.getByText("open-run"));
+    const callout = await screen.findByTestId("swarm-revoked-branch");
+    const retry = await within(callout).findByRole("button", { name: en.swarm.ux.retry });
+    expect(screen.queryByTestId("swarm-revoked-owner-only")).toBeNull();
+    available = true;
+    fireEvent.click(retry);
+    expect(await screen.findByTestId("swarm-revoked-merge")).toBeTruthy();
+  });
+
   it("the owner chooses 'Allow merge' for the verified SHA; the callout says the main agent merges at finalize; the diagnostic is shown", async () => {
     handler = (url, init) => {
       if (url === "/api/swarm-runs/r1") return ok(revokedRun());
@@ -363,7 +380,7 @@ describe("Revoked branch + diagnostics", () => {
     fireEvent.click(screen.getByText("open-run"));
     const callout = await screen.findByTestId("swarm-revoked-branch");
     expect(callout.textContent).toContain("swarm/r1/w1");
-    expect(within(callout).getByTestId("swarm-revoked-finalize-note").textContent).toMatch(/main agent merges the allowed commit itself when it finalizes/);
+    expect(within(callout).getByTestId("swarm-revoked-finalize-note").textContent).toMatch(/allows the main agent to merge this exact commit/);
     // Diagnostic: exit code, signal, reason, redacted summary.
     const diag = (await screen.findAllByTestId("swarm-diagnostic"))[0];
     expect(diag.textContent).toContain("exit code 137");
@@ -478,7 +495,7 @@ describe("Idea panel Team section", () => {
     const roles = within(section).getAllByTestId("idea-team-role");
     expect(roles.map((r) => r.getAttribute("data-role"))).toEqual(["product", "development", "review", "lead", "worker"]);
     expect(roles[1].textContent).toContain("1/2 online");
-    expect(roles[4].textContent).toContain("Worker");
+    expect(roles[4].textContent).toContain("Swarm executor");
   });
 
   it("a paused Team shows the paused state with its reason", async () => {
@@ -551,5 +568,84 @@ describe("i18n parity", () => {
   it("every new key exists in en, zh, ja and ko", () => {
     const base = pick(en as Record<string, unknown>);
     for (const locale of [zh, ja, ko]) expect(pick(locale as Record<string, unknown>)).toEqual(base);
+  });
+});
+
+describe("Plan recovery", () => {
+  const failed = (code: string, message: string = code, details?: unknown) => ({ status: 422, body: { success: false, error: { code, message, details } } });
+
+  it("recovers an eligibility error inside the dialog and explains the empty goal in the footer", async () => {
+    let checks = 0;
+    handler = (url) => {
+      if (url.includes("/eligibility")) return ++checks === 1 ? failed("network") : ok(eligibility());
+      if (url.includes("/executors")) return failed("forbidden");
+    };
+    renderShell({ plan: "create" });
+    fireEvent.click(screen.getByText("open-plan"));
+    const retry = await screen.findByRole("button", { name: en.swarm.ux.retry });
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByTestId("swarm-plan-problem").textContent).toBe(en.swarm.plan.problem.goal));
+    expect(screen.queryByTestId("swarm-agents")).toBeNull();
+    expect(checks).toBe(2);
+  });
+
+  it("distinguishes a failed pool, a cap rejection, and an empty pool", async () => {
+    let checks = 0;
+    handler = (url) => {
+      if (url.includes("/eligibility")) return ok(eligibility());
+      if (url.includes("/executors")) {
+        checks++;
+        if (checks === 1) return failed("network");
+        if (checks === 2) return failed("invalid_plan", "Pool limit exceeded", { max: 50, size: 51 });
+        return ok({ ...executors(), candidates: [candidate(A, "Ada")] });
+      }
+    };
+    renderShell({ plan: "create" });
+    fireEvent.click(screen.getByText("open-plan"));
+    expect(await screen.findByText(en.swarm.ux.poolError)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: en.swarm.ux.retry }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("limit is 50"));
+    expect(screen.queryByText(en.swarm.ux.emptyPool)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: en.swarm.ux.retry }));
+    expect(await screen.findByText(en.swarm.ux.emptyPool)).toBeTruthy();
+    expect(screen.getByRole("link", { name: en.swarm.ux.teamSettings }).getAttribute("href")).toBe("/settings/teams");
+  });
+
+  it("times out to the server default and still surfaces a server pool-cap rejection", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      handler = (url) => {
+        if (url.includes("/eligibility")) return ok(eligibility());
+        if (url === "/api/swarm-runs") return failed("invalid_plan", "At most 50 candidate agents");
+      };
+      const realFetch = fetch;
+      vi.stubGlobal("fetch", (url: string, init?: RequestInit) => url.includes("/executors") ? new Promise(() => {}) : realFetch(url, init));
+      renderShell({ plan: "create" });
+      fireEvent.click(screen.getByText("open-plan"));
+      const goal = await screen.findByLabelText(en.swarm.request.goal);
+      fireEvent.change(goal, { target: { value: "Audit" } });
+      expect((screen.getByTestId("swarm-start") as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      fireEvent.click(screen.getByTestId("swarm-start"));
+      expect((await screen.findByTestId("swarm-plan-error")).textContent).toContain("limit is 50");
+      expect(postBody("/api/swarm-runs").request.candidateAgentUuids).toBeUndefined();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("retries a failed confirm view and gates cancellation with a confirmation", async () => {
+    let loads = 0;
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1") return ++loads === 1 ? failed("network") : ok(runDetail({ status: "pending_confirmation" }));
+      if (url.includes("/eligibility")) return ok(eligibility());
+      if (url.includes("/events")) return ok({ events: [], lastSeq: 0 });
+    };
+    renderShell({ plan: "confirm" });
+    fireEvent.click(screen.getByText("open-confirm"));
+    fireEvent.click(await screen.findByRole("button", { name: en.swarm.ux.retry }));
+    fireEvent.click(await screen.findByTestId("swarm-plan-cancel"));
+    const confirmation = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirmation).getByRole("button", { name: en.swarm.plan.close }));
+    expect(screen.getByTestId("swarm-plan-cancel")).toBeTruthy();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
   });
 });

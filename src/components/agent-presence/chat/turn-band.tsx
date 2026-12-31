@@ -1,5 +1,7 @@
 "use client";
 
+import { SwarmMark } from "@/components/swarm/swarm-mark";
+
 // Turn band — the SIGNATURE element of the chat-style daemon UI (子3).
 //
 // The right pane is deliberately NOT a generic two-color chat-bubble stream. It is
@@ -33,7 +35,6 @@ import {
   ListChecks,
   Lightbulb,
   Loader2,
-  Network,
   PenLine,
   Rocket,
   RotateCw,
@@ -80,7 +81,7 @@ export const TRIGGER_META: Record<string, { icon: LucideIcon; labelKey: string }
   research_requested: { icon: Search, labelKey: "triggerResearch" },
   resume: { icon: RotateCw, labelKey: "triggerResume" },
   // add-swarm-run-single-agent: one worker attempt, and the main agent's completion wake.
-  swarm_worker: { icon: Network, labelKey: "triggerSwarmWorker" },
+  swarm_worker: { icon: SwarmMark, labelKey: "triggerSwarmWorker" },
   swarm_run_completed: { icon: Workflow, labelKey: "triggerSwarmRunCompleted" },
   // simplify-swarm-goal-entry: the main agent's wake to plan + launch a user's goal request.
   swarm_requested: { icon: ClipboardList, labelKey: "triggerSwarmRequested" },

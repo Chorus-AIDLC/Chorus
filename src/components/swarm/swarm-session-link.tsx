@@ -1,5 +1,7 @@
 "use client";
 
+import { SwarmMark } from "@/components/swarm/swarm-mark";
+
 // src/components/swarm/swarm-session-link.tsx
 // "Part of swarm: {goal}" back-link on a swarm worker's session in the Agent Session modal
 // (redesign-swarm-ui §4.4). The session id `swarm:<workerUuid>:<attempt>` names the worker,
@@ -9,7 +11,6 @@
 
 import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { Network } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { parseSessionAnchor } from "@/lib/session-anchor";
 import { useAgentPresenceOptional } from "@/contexts/agent-presence-context";
@@ -68,7 +69,7 @@ function BackLink({ sessionId, directIdeaUuid, swarm }: {
   if (!workerUuid || !resolved) return null;
   return (
     <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border bg-secondary/60 px-4 py-1.5 text-xs" data-testid="swarm-session-backlink">
-      <Network className="h-3.5 w-3.5 shrink-0 text-primary" />
+      <SwarmMark className="h-3.5 w-3.5 shrink-0" />
       <Button
         variant="link"
         className="h-auto min-w-0 shrink justify-start p-0 text-xs text-foreground"

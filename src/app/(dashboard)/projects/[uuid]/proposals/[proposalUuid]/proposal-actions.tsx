@@ -1,9 +1,12 @@
 "use client";
 
+import { SwarmEntryContent } from "@/components/swarm/swarm-entry-content";
+
 import { useRouter } from "@/hooks/use-progress-router";
-import { useState, useTransition } from "react";
+import { AssignIdeaModal } from "../../ideas/assign-idea-modal";
+import { useState, useTransition, type ComponentProps } from "react";
 import { useTranslations } from "next-intl";
-import { MoreHorizontal, Send, Check, X, Archive, Trash2, Undo2, FileText, ListChecks, Network } from "lucide-react";
+import { MoreHorizontal, Send, Check, X, Archive, Trash2, Undo2, FileText, ListChecks } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -36,15 +39,17 @@ interface ProposalActionsProps {
   proposalUuid: string;
   projectUuid: string;
   status: string;
+  assignSource?: Pick<ComponentProps<typeof AssignIdeaModal>, "idea" | "currentUserUuid">;
   materializedEntities?: MaterializedEntities | null;
   /** What approval will materialize (D7) — shown in the approve dialog. */
   approvalScope?: ApprovalScopeData | null;
 }
 
-export function ProposalActions({ proposalUuid, projectUuid, status, materializedEntities, approvalScope }: ProposalActionsProps) {
+export function ProposalActions({ proposalUuid, projectUuid, status, assignSource, materializedEntities, approvalScope }: ProposalActionsProps) {
   const t = useTranslations();
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
+  const [assignOpen, setAssignOpen] = useState(false);
   const [approveDialogOpen, setApproveDialogOpen] = useState(false);
   const [approveNote, setApproveNote] = useState("");
   const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
@@ -178,8 +183,7 @@ export function ProposalActions({ proposalUuid, projectUuid, status, materialize
           {swarm.available && swarm.activeRun && (
             <>
               <DropdownMenuItem onSelect={swarm.onSelect} data-testid="proposal-use-swarm">
-                <Network className="h-4 w-4" />
-                {swarm.label}
+                <SwarmEntryContent activeRun={swarm.activeRun} label={swarm.label} />
               </DropdownMenuItem>
               {swarm.startAnother && status !== "closed" && (
                 <DropdownMenuItem
@@ -187,8 +191,8 @@ export function ProposalActions({ proposalUuid, projectUuid, status, materialize
                   onSelect={swarm.startAnother.onSelect}
                   data-testid="proposal-swarm-start-another"
                 >
-                  <Network className="h-4 w-4" />
-                  {swarm.startAnother.label}
+                  <SwarmEntryContent label={swarm.startAnother.label} />
+                  {swarm.startAnother.disabledReason && <span className="text-xs text-muted-foreground">{swarm.startAnother.disabledReason}</span>}
                 </DropdownMenuItem>
               )}
             </>
@@ -206,15 +210,16 @@ export function ProposalActions({ proposalUuid, projectUuid, status, materialize
                     }}
                     data-testid="proposal-use-swarm"
                   >
-                    <Network className="h-4 w-4" />
-                    {swarm.label}
-                    {swarm.disabledReason && <span className="sr-only">{swarm.disabledReason}</span>}
+                    <SwarmEntryContent activeRun={swarm.activeRun} label={swarm.label} />
+                    {swarm.disabledReason && <span className="block text-xs text-muted-foreground">{swarm.disabledReason}</span>}
                   </DropdownMenuItem>
                 </TooltipTrigger>
                 {swarm.disabledReason && <TooltipContent side="left" className="max-w-64">{swarm.disabledReason}</TooltipContent>}
               </Tooltip>
             </TooltipProvider>
           )}
+          {swarm.available && swarm.needsAssignment && assignSource && status !== "closed" && <DropdownMenuItem onSelect={() => setAssignOpen(true)}>{t("swarm.ux.assign")}</DropdownMenuItem>}
+          {swarm.available && swarm.eligibilityFailed && status !== "closed" && <DropdownMenuItem onSelect={(event) => { event.preventDefault(); swarm.retryEligibility(); }}>{t("swarm.ux.retry")}</DropdownMenuItem>}
           {(status === "draft" || status === "pending" || status === "approved" || (swarm.available && status !== "closed")) && <DropdownMenuSeparator />}
           <DropdownMenuItem
             variant="destructive"
@@ -225,6 +230,8 @@ export function ProposalActions({ proposalUuid, projectUuid, status, materialize
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      {assignOpen && assignSource && <AssignIdeaModal {...assignSource} projectUuid={projectUuid} onClose={() => { setAssignOpen(false); swarm.retryEligibility(); }} />}
 
       <Dialog open={submitDialogOpen} onOpenChange={setSubmitDialogOpen}>
         <DialogContent className="sm:max-w-md">

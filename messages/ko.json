@@ -2691,8 +2691,8 @@
     },
     "attention": {
       "stalled": "응답이 멈췄습니다. 회복되지 않으면 Chorus가 자동으로 다시 시도합니다.",
-      "offline": "담당 컴퓨터가 오프라인입니다. 다시 연결되면 작업이 재개됩니다.",
-      "waiting_daemon": "비어 있는 에이전트 컴퓨터가 맡기를 기다리고 있습니다.",
+      "offline": "{executor}의 데몬이 오프라인입니다. 다시 연결되면 작업을 재개합니다.",
+      "waiting_daemon": "{executor}의 데몬을 기다리는 중입니다.",
       "retrying": "이전 시도가 일찍 끝나 다시 시도하고 있습니다."
     },
     "attemptStatus": {
@@ -2893,8 +2893,8 @@
     "callout": {
       "attention": {
         "stalled": "{worker}의 응답이 멈췄습니다. Chorus가 자동으로 다시 시도합니다.",
-        "offline": "{worker}의 컴퓨터가 오프라인입니다. 다시 연결되면 재개됩니다.",
-        "waiting_daemon": "{worker}이(가) 비어 있는 에이전트 컴퓨터를 기다리고 있습니다.",
+        "offline": "{worker} 작업자가 {executor}의 데몬 재연결을 기다립니다.",
+        "waiting_daemon": "{worker} 작업자가 {executor}의 데몬을 기다립니다.",
         "retrying": "{worker}이(가) 일찍 끝나 다시 시도하고 있습니다."
       },
       "needsConfirmation": "{agent}이(가) 워커 {count}명의 계획을 제안했습니다. 검토하면 Swarm이 시작됩니다.",
@@ -3132,7 +3132,7 @@
         "review": "리뷰"
       },
       "source": {
-        "plan": "지정",
+        "plan": "계획에서 지정",
         "recommended": "추천",
         "default": "기본"
       },
@@ -3141,7 +3141,7 @@
       "reconfirm": "이 계획 버전에서 실행 에이전트가 변경되었습니다. 실행 전에 다시 확인하세요.",
       "enforcementWritable": "쓰기 가능 · 예산: {budget}",
       "teamRole": "Team 역할",
-      "kindLabel": "Worker 유형"
+      "kindLabel": "종류"
     },
     "agents": {
       "title": "에이전트",
@@ -3150,12 +3150,12 @@
       "loading": "에이전트를 불러오는 중…",
       "teamPaused": "이 아이디어의 Team이 일시 중지되어 모든 워커를 담당자가 실행합니다.",
       "group": {
-        "assignee": "담당자",
         "worker": "Team · 워커",
         "development": "Team · 개발",
         "review": "Team · 리뷰",
         "product": "Team · 프로덕트",
-        "other": "내 다른 에이전트"
+        "other": "내 다른 에이전트",
+        "main": "메인 에이전트"
       },
       "online": "온라인",
       "offline": "오프라인",
@@ -3175,12 +3175,12 @@
       "signal": "시그널 {signal}"
     },
     "revoked": {
-      "title": "실행 에이전트 권한 취소 후 보존된 브랜치",
-      "description": "실행 에이전트가 {branch}에서 작업을 시작한 뒤 권한을 잃었습니다. 브랜치와 워크트리는 보존되며 소유자가 허용하지 않으면 병합되지 않습니다.",
+      "title": "권한이 취소된 {executor}의 작업을 병합할까요?",
+      "description": "{executor}가 {branch}에서 {worker} 작업을 완료한 뒤 권한을 잃었습니다. 다른 브랜치는 정상 처리됩니다. 메인 에이전트 소유자가 허용하지 않으면 이 브랜치는 보존됩니다.",
       "merge": "병합 허용",
-      "confirmTitle": "이 브랜치 병합을 허용할까요?",
-      "confirmDescription": "메인 에이전트가 실행을 마무리할 때 {worker}의 {branch}에서 커밋 {sha}를 병합할 수 있게 됩니다. 이 커밋만 병합할 수 있습니다. 이 작업은 나중에 권한이 취소된 실행 에이전트가 한 것이므로 먼저 검토하세요.",
-      "keep": "병합하지 않음",
+      "confirmTitle": "권한이 취소된 {executor}의 작업을 병합할까요?",
+      "confirmDescription": "메인 에이전트는 종료 전에 검증된 커밋 {sha}만 병합할 수 있습니다. 이후 커밋은 포함되지 않습니다. 허가는 취소할 수 없으므로 먼저 변경 사항을 검토하세요.",
+      "keep": "병합하지 않음(브랜치 유지)",
       "confirmed": "병합을 허용했습니다. 메인 에이전트가 실행을 마무리할 때 이 커밋을 병합합니다.",
       "confirmedBadge": "병합 허용됨",
       "ownerOnly": "메인 에이전트의 소유자만 이 병합을 허용할 수 있습니다.",
@@ -3189,6 +3189,35 @@
       "verifiedSha": "검증된 커밋: {sha}",
       "pending": "실행 에이전트의 데몬이 브랜치의 최종 커밋을 보고하기를 기다리는 중입니다. 검증된 후 병합을 허용할 수 있습니다.",
       "noCommits": "이 브랜치에는 실행의 기준 커밋 이후 커밋이 없으므로 병합할 내용이 없습니다."
+    },
+    "ux": {
+      "retry": "다시 시도",
+      "assign": "에이전트 할당",
+      "emptyPool": "다른 에이전트가 없어 모든 작업자를 메인 에이전트에서 실행합니다.",
+      "agentsSettings": "에이전트 설정",
+      "teamSettings": "팀 설정",
+      "goalWritable": "쓰기 권한이 필요하면 이 저장소에 쓸 수 있는 에이전트만 사용합니다.",
+      "poolError": "에이전트를 불러오지 못했습니다. 다시 시도하거나 기본 풀을 사용하세요.",
+      "poolCap": "선택할 수 있는 에이전트는 최대 {max}개입니다.",
+      "candidatePool": "후보 풀: {pool}",
+      "poolDefault": "기본값",
+      "change": "작업자 {index}: {from} → {to}",
+      "summarising": "모든 작업자가 끝났습니다. 메인 에이전트가 결과를 요약하고 병합할 변경 사항을 검토합니다.",
+      "autoFinalized": "24시간이 지나 Chorus가 실행을 자동 종료했습니다. 병합 기록은 없습니다. 병합은 메인 에이전트의 컴퓨터에서 이루어지므로 오프라인이 되기 전 병합 여부는 저장소에서 확인하세요.",
+      "declined": "에이전트가 거절했습니다: {reason}",
+      "conflictNext": "보존된 브랜치를 확인하고 저장소에서 충돌을 해결하세요.",
+      "retainedOn": "{executor}의 컴퓨터에 보존되며 자동 삭제되지 않습니다.",
+      "more": "외 {count}개",
+      "mainOffline": "메인 에이전트가 오프라인입니다. 데몬이 다시 연결되면 계획을 세웁니다.",
+      "session": "세션 열기",
+      "cancelPlan": "계획을 취소할까요? 작업자는 시작하지 않습니다.",
+      "capability": "명령 실행: {value}",
+      "none": "실행 불가",
+      "restricted": "제한됨",
+      "unrestricted": "제한 없음",
+      "unconfirmed": "미확인",
+      "planCapability": "코드나 테스트 실행은 보장되지 않습니다. 별도의 검증 단계를 마련하세요.",
+      "keepHint": "병합하지 않으면 종료 후에도 브랜치와 작업 트리가 실행자의 컴퓨터에 남아 직접 검토할 수 있습니다."
     }
   },
   "ideaTeamSection": {

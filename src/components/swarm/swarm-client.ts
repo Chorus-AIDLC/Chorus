@@ -47,7 +47,15 @@ export function swarmErrorText(
 
 export type SwarmResult<T> =
   | { ok: true; data: T }
-  | { ok: false; code: string; message: string; status: number };
+  | { ok: false; code: string; message: string; status: number; details?: unknown };
+
+export function poolLimit(error: Extract<SwarmResult<unknown>, { ok: false }>): number | null {
+  if (error.code !== "invalid_plan") return null;
+  const details = error.details;
+  if (details && typeof details === "object" && "max" in details && "size" in details && typeof details.max === "number" && typeof details.size === "number" && details.size > details.max) return details.max;
+  const match = /at most (\d+) candidate agents/i.exec(error.message);
+  return match ? Number(match[1]) : null;
+}
 
 async function call<T>(url: string, init?: RequestInit): Promise<SwarmResult<T>> {
   try {
@@ -58,12 +66,12 @@ async function call<T>(url: string, init?: RequestInit): Promise<SwarmResult<T>>
     } catch {
       body = null;
     }
-    const envelope = body as { success?: boolean; data?: T; error?: { code?: string; message?: string } | string } | null;
+    const envelope = body as { success?: boolean; data?: T; error?: { code?: string; message?: string; details?: unknown } | string } | null;
     if (res.ok && envelope?.success) return { ok: true, data: envelope.data as T };
     const error = envelope?.error;
     const code = typeof error === "object" && error?.code ? error.code : `http_${res.status}`;
     const message = typeof error === "object" ? error?.message ?? code : typeof error === "string" ? error : code;
-    return { ok: false, code, message, status: res.status };
+    return { ok: false, code, message, status: res.status, details: typeof error === "object" ? error?.details : undefined };
   } catch (error) {
     return { ok: false, code: "network", message: error instanceof Error ? error.message : "network", status: 0 };
   }

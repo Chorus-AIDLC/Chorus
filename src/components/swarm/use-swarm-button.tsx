@@ -13,11 +13,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronDown, Network } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SwarmEntryContent } from "./swarm-entry-content";
 import { authFetch } from "@/lib/auth-client";
 import { useRealtimeEntityTypeEvent } from "@/contexts/realtime-context";
 import type { SwarmRunDetailDTO, SwarmRunListItemDTO, SwarmTargetType } from "@/services/swarm-run.types";
@@ -25,11 +26,15 @@ import { fetchIdeaSwarmRuns, fetchSwarmEligibility, fetchSwarmRun, type SwarmEli
 import { useLiveRefresh } from "./use-swarm-refresh";
 import { useAgentPresenceOptional } from "@/contexts/agent-presence-context";
 import { useSwarmModalOptional } from "./swarm-modal-context";
-import { HEALTH_DOT, deriveSwarmHealth, isTerminalRunStatus, type SwarmHealthState } from "./swarm-health";
+import { deriveSwarmHealth, hasListHealth, isTerminalRunStatus, type SwarmHealthState } from "./swarm-health";
 
 export interface SwarmAction {
   /** False outside the dashboard shell — callers render nothing. */
   available: boolean;
+  checkingEligibility: boolean;
+  eligibilityFailed: boolean;
+  retryEligibility: () => void;
+  needsAssignment: boolean;
   label: string;
   /** Set while the action cannot be used; the localized server reason. */
   disabledReason?: string;
@@ -73,6 +78,8 @@ export function useSwarmAction(
   const modal = useSwarmModalOptional();
   const presence = useAgentPresenceOptional();
   const [eligibility, setEligibility] = useState<SwarmEligibility | null>(null);
+  const [eligibilityTick, setEligibilityTick] = useState(0);
+  const retryEligibility = () => { setCheckedFor(null); setEligibilityTick((tick) => tick + 1); };
   const [failed, setFailed] = useState(false);
   // Which target the state above belongs to: a new target is "checking" until ITS answer
   // arrives (never the previous target's eligibility, which could open the wrong dialog).
@@ -105,14 +112,14 @@ export function useSwarmAction(
     return () => {
       cancelled = true;
     };
-  }, [enabled, targetType, targetUuid, refreshKey]);
+  }, [enabled, targetType, targetUuid, refreshKey, eligibilityTick]);
 
   useEffect(() => {
     if (!enabled || !targetUuid) return;
     let cancelled = false;
     void (async () => {
       const run = await findActiveRun(targetType, targetUuid);
-      const detail = run ? await fetchSwarmRun(run.uuid) : null;
+      const detail = run && !hasListHealth(run) ? await fetchSwarmRun(run.uuid) : null;
       if (cancelled) return;
       setActive({ key: `${targetType}:${targetUuid}`, run, detail: detail?.ok ? detail.data : null, fetchedAt: Date.now() });
     })();
@@ -138,6 +145,12 @@ export function useSwarmAction(
   };
 
   const activeRun = active && active.key === targetKey ? active.run : null;
+  const repair = {
+    checkingEligibility: !current,
+    eligibilityFailed: current && failed,
+    retryEligibility,
+    needsAssignment: current && eligibility?.reason === "no_agent_owner",
+  };
   if (activeRun && active) {
     const health = deriveSwarmHealth(active.detail ?? activeRun, presence?.connections ?? null, active.fetchedAt).state;
     const counts = active.detail?.workerCounts ?? activeRun.workerCounts ?? {};
@@ -145,6 +158,7 @@ export function useSwarmAction(
     const done = counts.succeeded ?? 0;
     return {
       available: enabled,
+      ...repair,
       label: total > 0
         ? t("entry.activeProgress", { health: t(`health.${health}`), done, total })
         : t("entry.active", { health: t(`health.${health}`) }),
@@ -156,6 +170,7 @@ export function useSwarmAction(
 
   return {
     available: enabled,
+    ...repair,
     label: t("useSwarm"),
     disabledReason,
     onSelect: openCreate,
@@ -171,6 +186,7 @@ export function UseSwarmButton({
   refreshKey,
   className,
   size = "default",
+  onAssign,
 }: {
   targetType: SwarmTargetType;
   targetUuid: string;
@@ -178,9 +194,11 @@ export function UseSwarmButton({
   refreshKey?: unknown;
   className?: string;
   size?: "default" | "sm";
+  onAssign?: () => void;
 }) {
   const t = useTranslations("swarm");
   const action = useSwarmAction(targetType, targetUuid, title, refreshKey);
+  const [showReason, setShowReason] = useState(false);
   if (!action.available) return null;
 
   if (action.activeRun) {
@@ -196,8 +214,7 @@ export function UseSwarmButton({
           data-testid="use-swarm-button"
           data-health={action.activeRun.health}
         >
-          <span className={cn("mr-2 h-2 w-2 rounded-full", HEALTH_DOT[action.activeRun.health])} aria-hidden="true" />
-          {action.label}
+          <SwarmEntryContent activeRun={action.activeRun} label={action.label} />
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -212,10 +229,12 @@ export function UseSwarmButton({
                 onSelect={another.onSelect}
                 data-testid="use-swarm-start-another"
               >
-                <Network className="h-4 w-4" />
-                {another.label}
+                <SwarmEntryContent label={another.label} />
               </DropdownMenuItem>
             )}
+            {another?.disabledReason && <p className="px-2 text-xs text-muted-foreground">{another.disabledReason}</p>}
+            {action.eligibilityFailed && <DropdownMenuItem onSelect={(event) => { event.preventDefault(); action.retryEligibility(); }}>{t("ux.retry")}</DropdownMenuItem>}
+            {action.needsAssignment && onAssign && <DropdownMenuItem onSelect={onAssign}>{t("ux.assign")}</DropdownMenuItem>}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -232,19 +251,18 @@ export function UseSwarmButton({
       data-testid="use-swarm-button"
       onClick={action.onSelect}
     >
-      <Network className="mr-2 h-4 w-4" />
-      {action.label}
+      <SwarmEntryContent label={action.label} />
       {action.disabledReason && <span className="sr-only">{t("entry.disabledSuffix", { reason: action.disabledReason })}</span>}
     </Button>
   );
-  // One stable tree whether or not a reason is shown, so the button is not remounted
-  // when eligibility resolves.
   return (
-    <TooltipProvider delayDuration={200}>
-      <Tooltip>
-        <TooltipTrigger asChild>{button}</TooltipTrigger>
-        {action.disabledReason && <TooltipContent className="max-w-64">{action.disabledReason}</TooltipContent>}
-      </Tooltip>
-    </TooltipProvider>
+    <Popover open={!!action.disabledReason && showReason} onOpenChange={(open) => setShowReason(open && !!action.disabledReason)}>
+      <PopoverTrigger asChild>{button}</PopoverTrigger>
+      <PopoverContent className="w-fit max-w-64 space-y-2 text-sm">
+        <p>{action.disabledReason}</p>
+        {action.eligibilityFailed && <Button size="sm" variant="outline" onClick={action.retryEligibility}>{t("ux.retry")}</Button>}
+        {action.needsAssignment && onAssign && <Button size="sm" variant="link" onClick={onAssign}>{t("ux.assign")}</Button>}
+      </PopoverContent>
+    </Popover>
   );
 }

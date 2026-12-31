@@ -48,7 +48,10 @@ const swarmItem: PendingItem = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockAuthFetch.mockResolvedValue({ ok: true, json: async () => ({ success: true, data: { items: [] } }) });
+  mockAuthFetch.mockImplementation(async (url: string) => ({ ok: true, json: async () => ({ success: true, data: url === "/api/swarm-runs/r1" ? {
+    ...swarmItem.swarmRun, targetType: "idea", targetUuid: "i1", workerTimeoutSec: 1800, maxAttemptsPerWorker: 2, dispatchWaitSec: 1800,
+    budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null, workers: [],
+  } : { items: [] } }) }));
 });
 afterEach(cleanup);
 
@@ -78,6 +81,7 @@ describe("Pending swarm plan card", () => {
     renderList();
     fireEvent.click(screen.getByTestId("pending-action-confirm_swarm_plan"));
     const dialog = screen.getByTestId("pending-swarm-dialog");
+    await within(dialog).findByTestId("swarm-plan-summary");
     expect(dialog.textContent).toContain("Split the audit");
     fireEvent.click(within(dialog).getByTestId("pending-dialog-confirm"));
     await waitFor(() => expect(actions.confirmSwarmPlanFromPending).toHaveBeenCalledTimes(1));
@@ -130,7 +134,19 @@ describe("Pending swarm plan card", () => {
     expect(summary.textContent).toContain("Audit the API");
     expect(summary.textContent).toContain("Audit the UI");
     expect(within(summary).getByTestId("swarm-estimate").textContent).toContain("Up to $5");
-    expect(within(summary).getByTestId("swarm-plan-summary-limits").textContent).toContain("30 min per try");
+    expect(within(summary).getByTestId("swarm-plan-summary-limits").textContent).toContain("30 min per attempt");
+  });
+
+  it("does not confirm an unread plan and offers a fresh load after failure", async () => {
+    mockAuthFetch.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ success: false }) });
+    renderList();
+    fireEvent.click(screen.getByTestId("pending-action-confirm_swarm_plan"));
+    const dialog = within(screen.getByTestId("pending-swarm-dialog"));
+    const retry = await dialog.findByRole("button", { name: en.swarm.ux.retry });
+    expect((dialog.getByTestId("pending-dialog-confirm") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(retry);
+    await dialog.findByTestId("swarm-plan-summary");
+    expect((dialog.getByTestId("pending-dialog-confirm") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("a synchronous double click sends one cancel", async () => {

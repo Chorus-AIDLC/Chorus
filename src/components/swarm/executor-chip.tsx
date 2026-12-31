@@ -8,6 +8,8 @@
 // its current attempt. Source chips use the swarm pill palette (light + hue-matched dark: pairs);
 // role tags and the kind tag are token-only badges, so all read in light and dark themes.
 
+import { useAgentPresenceOptional } from "@/contexts/agent-presence-context";
+import { SwarmHealthDot } from "./swarm-status-badge";
 import { useTranslations } from "next-intl";
 import { Badge } from "@/components/ui/badge";
 import { AgentAvatar } from "@/components/ui/agent-avatar";
@@ -83,8 +85,9 @@ const isTeamRole = (role: string): role is AgentTeamRole => (AGENT_TEAM_ROLES as
  * One executor cell. `compact` (list rows) shows avatar, name and source; the full cell adds
  * the Team role tag(s), the worker kind and the enforcement level.
  */
-export function ExecutorCell({ executor, mode, compact = false, className }: {
+export function ExecutorCell({ executor, mode, compact = false, className, online = null }: {
   executor: ExecutorInfo;
+  online?: boolean | null;
   mode: string;
   compact?: boolean;
   className?: string;
@@ -100,6 +103,7 @@ export function ExecutorCell({ executor, mode, compact = false, className }: {
       <span className="sr-only">{t("executor.label")}</span>
       <AgentAvatar name={executor.executorName ?? executor.executorAgentUuid} size="xs" animate={false} className="shrink-0" />
       <span className="min-w-0 truncate font-medium text-foreground" title={name} data-testid="swarm-executor-name">{name}</span>
+      {online !== null && <span className="inline-flex items-center gap-1 text-muted-foreground" data-testid="swarm-executor-online"><SwarmHealthDot health={online ? "done" : "cancelled"} />{t(online ? "agents.online" : "agents.offline")}</span>}
       {!compact && teamRoles.map((role) => {
         const Icon = roleIcons[role];
         return (
@@ -124,7 +128,7 @@ export function ExecutorCell({ executor, mode, compact = false, className }: {
           data-testid="swarm-executor-kind"
           data-kind={kind}
         >
-          {t(`executor.kind.${KIND_KEYS.has(kind) ? kind : "research"}`)}
+          {t("executor.kindLabel")}: {t(`executor.kind.${KIND_KEYS.has(kind) ? kind : "research"}`)}
         </Badge>
       )}
       <ExecutorSourceChip source={executor.executorSource} />
@@ -142,6 +146,26 @@ export function ExecutorCell({ executor, mode, compact = false, className }: {
       )}
     </div>
   );
+}
+
+export function executorPresence(agentUuid: string | null | undefined, snapshot: boolean | null | undefined, presence: ReturnType<typeof useAgentPresenceOptional>): boolean | null {
+  if (!agentUuid || presence?.status !== "ok") return snapshot ?? null;
+  const owned = presence.connections.filter((connection) => connection.agentUuid === agentUuid);
+  if (!owned.length) return snapshot ?? null;
+  const online = owned.filter((connection) => connection.effectiveStatus === "online");
+  if (online.some((connection) => connection.swarmCapable === true)) return true;
+  if (online.some((connection) => connection.swarmCapable === undefined)) return snapshot ?? null;
+  return false;
+}
+
+export function WorkerExecutorCell({ worker, ...props }: Omit<Parameters<typeof ExecutorCell>[0], "executor" | "online"> & {
+  worker: Parameters<typeof executorInfoOf>[0] & { status: string; executorOnline?: boolean | null };
+}) {
+  const presence = useAgentPresenceOptional();
+  const executor = executorInfoOf(worker);
+  if (!executor) return null;
+  const online = ["succeeded", "failed", "cancelled"].includes(worker.status) ? null : executorPresence(worker.executorAgentUuid, worker.executorOnline, presence);
+  return <ExecutorCell {...props} executor={executor} online={online} />;
 }
 
 /** Executors per worker index from a plan event payload (`plan_created` / `plan_updated`). */

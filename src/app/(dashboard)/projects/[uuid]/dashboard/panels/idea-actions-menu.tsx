@@ -1,9 +1,9 @@
 "use client";
 
-import { Fragment, useId, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import { ArrowRightLeft, CheckCircle2, ChevronDown, Copy, CornerLeftUp, GitFork, Link, Network, Pencil, Play, Rocket, Search, Trash2 } from "lucide-react";
+import { ArrowRightLeft, CheckCircle2, ChevronDown, Copy, CornerLeftUp, GitFork, Link, RefreshCw, UserPlus, Pencil, Play, Rocket, Search, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -13,6 +13,7 @@ import { ResearchAction } from "@/components/research-action";
 import { YoloButton } from "@/components/yolo-button";
 import type { StartDevelopmentAssignee } from "@/lib/start-development";
 import { isImeComposing } from "@/lib/ime";
+import { SwarmEntryContent } from "@/components/swarm/swarm-entry-content";
 import { useSwarmAction } from "@/components/swarm/use-swarm-button";
 import { cn } from "@/lib/utils";
 
@@ -46,13 +47,14 @@ function useIsMobile() {
 
 /** aria-disabled rather than Radix disabled: unavailable operations remain in
  * the roving focus order so keyboard users can discover the explanation. */
-function ActionItem({ label, icon, reason, onSelect, onTooltipEscape, tone = "default" }: {
-  label: string; icon: ReactNode; reason?: string; onSelect: () => void;
+function ActionItem({ label, icon, content, itemRef, keepOpen, reason, onSelect, onTooltipEscape, tone = "default" }: {
+  label: string; icon: ReactNode; content?: ReactNode; itemRef?: (item: HTMLElement | null) => void; keepOpen?: boolean; reason?: string; onSelect: () => void;
   onTooltipEscape: () => void; tone?: ActionTone;
 }) {
   const id = useId();
   const item = (
     <DropdownMenuItem
+      ref={itemRef}
       aria-label={label}
       aria-disabled={!!reason}
       aria-describedby={reason ? id : undefined}
@@ -62,12 +64,12 @@ function ActionItem({ label, icon, reason, onSelect, onTooltipEscape, tone = "de
         if (event.key === "Enter" && isImeComposing(event)) event.preventDefault();
       }}
       onSelect={(event) => {
-        if (reason) event.preventDefault();
-        else onSelect();
+        if (reason || keepOpen) event.preventDefault();
+        if (!reason) onSelect();
       }}
     >
-      {icon}<span>{label}</span>
-      {reason && <span id={id} className="sr-only">{reason}</span>}
+      {content ?? <>{icon}<span>{label}</span></>}
+      {reason && <span id={id} className={content ? "text-xs text-muted-foreground" : "sr-only"}>{reason}</span>}
     </DropdownMenuItem>
   );
   return reason ? (
@@ -84,12 +86,13 @@ function ActionItem({ label, icon, reason, onSelect, onTooltipEscape, tone = "de
   ) : item;
 }
 
-function MobileActionItem({ label, icon, reason, onSelect, tone = "default" }: {
-  label: string; icon: ReactNode; reason?: string; onSelect: () => void; tone?: ActionTone;
+function MobileActionItem({ label, icon, content, itemRef, reason, onSelect, tone = "default" }: {
+  label: string; icon: ReactNode; content?: ReactNode; itemRef?: (item: HTMLElement | null) => void; keepOpen?: boolean; reason?: string; onSelect: () => void; tone?: ActionTone;
 }) {
   const id = useId();
   return (
     <Button
+      ref={itemRef}
       type="button"
       variant="ghost"
       aria-label={label}
@@ -110,7 +113,7 @@ function MobileActionItem({ label, icon, reason, onSelect, tone = "default" }: {
     >
       {icon}
       <span className="min-w-0 flex-1">
-        <span className="block font-medium">{label}</span>
+        <span className="block font-medium">{content ?? label}</span>
         {reason && <span id={id} className="mt-0.5 block break-words whitespace-normal text-xs leading-4 text-muted-foreground">{reason}</span>}
       </span>
     </Button>
@@ -135,6 +138,7 @@ interface IdeaActionsMenuProps {
   stageDataReason?: string;
   verifyReason?: string;
   editReason?: string;
+  onAssign?: () => void;
   onVerify: () => void;
   onDerive: () => void;
   onSetParent: () => void;
@@ -152,6 +156,18 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
   const isMobile = useIsMobile();
   const busyReason = props.busy ? ta("busy") : undefined;
   const swarm = useSwarmAction("idea", props.ideaUuid, props.ideaTitle ?? null, props.assignee?.uuid ?? null);
+  const swarmEntry = useRef<HTMLElement | null>(null);
+  const focusAfterRetry = useRef(false);
+  useEffect(() => {
+    if (!actionsOpen) focusAfterRetry.current = false;
+    if (!focusAfterRetry.current || swarm.checkingEligibility) return;
+    focusAfterRetry.current = false;
+    swarmEntry.current?.focus();
+  }, [actionsOpen, swarm.checkingEligibility, swarm.eligibilityFailed]);
+  const retrySwarm = () => {
+    focusAfterRetry.current = true;
+    swarm.retryEligibility();
+  };
   const stageReason = busyReason || props.stageReason || props.stageDataReason;
   const copy = async (link: boolean) => {
     try {
@@ -190,15 +206,17 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
             { label: yolo.label, icon: <Rocket />, reason: mutationReason || yolo.disabledReason, onSelect: yolo.onSelect, tone: "yolo" as const },
             ...(swarm.available
               ? [{
-                label: swarm.label, icon: <Network />,
+                label: swarm.label, icon: null, itemRef: (node: HTMLElement | null) => { swarmEntry.current = node; }, content: <SwarmEntryContent label={swarm.label} activeRun={swarm.activeRun} />,
                 // Opening an existing run is never blocked by a busy idea or a start-eligibility reason.
                 reason: swarm.activeRun ? undefined : mutationReason || swarm.disabledReason,
                 onSelect: swarm.onSelect, tone: "default" as const,
               }]
               : []),
             ...(swarm.available && swarm.startAnother
-              ? [{ label: swarm.startAnother.label, icon: <Network />, reason: mutationReason || swarm.startAnother.disabledReason, onSelect: swarm.startAnother.onSelect, tone: "default" as const }]
+              ? [{ label: swarm.startAnother.label, icon: null, content: <SwarmEntryContent label={swarm.startAnother.label} />, reason: mutationReason || swarm.startAnother.disabledReason, onSelect: swarm.startAnother.onSelect, tone: "default" as const }]
               : []),
+            ...(swarm.available && swarm.eligibilityFailed ? [{ label: t("swarm.ux.retry"), icon: <RefreshCw />, onSelect: retrySwarm, keepOpen: true, tone: "default" as const }] : []),
+            ...(swarm.available && swarm.needsAssignment && props.onAssign ? [{ label: t("swarm.ux.assign"), icon: <UserPlus />, onSelect: props.onAssign, reason: mutationReason, tone: "default" as const }] : []),
           ],
           [
             { label: t("ideaTracker.lineage.deriveIdea"), icon: <GitFork />, reason: mutationReason, onSelect: props.onDerive, tone: "default" as const },
@@ -244,7 +262,7 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
                           key={action.label}
                           {...action}
                           onSelect={() => {
-                            setActionsOpen(false);
+                            if (!("keepOpen" in action && action.keepOpen)) setActionsOpen(false);
                             action.onSelect();
                           }}
                         />
