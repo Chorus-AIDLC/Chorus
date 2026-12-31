@@ -84,4 +84,17 @@ describe("company deletion with idea lineage against isolated in-memory PostgreS
       [kept.d]: kept.a,
     });
   });
+
+  it("deletes a company with several agents that reported their capabilities", async () => {
+    const { id, uuid: companyUuid } = await db.company.create({ data: { name: "reported" } });
+    for (const name of ["a", "b"]) {
+      const { uuid: agentUuid } = await db.agent.create({ data: { companyUuid, name } });
+      await db.agentCapabilitySnapshot.create({ data: { agentUuid, claudeCodeVersion: "2.1.332", items: [] } });
+    }
+
+    await expect(companies.deleteCompany(id)).resolves.toMatchObject({ uuid: companyUuid });
+
+    expect(await db.agent.count({ where: { companyUuid } })).toBe(0);
+    expect(await db.agentCapabilitySnapshot.count()).toBe(0);
+  });
 });

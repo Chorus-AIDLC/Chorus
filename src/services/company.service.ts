@@ -186,6 +186,8 @@ export async function deleteCompany(id: number) {
     await tx.idea.deleteMany({ where: { companyUuid } });
     await tx.project.deleteMany({ where: { companyUuid } });
     await tx.apiKey.deleteMany({ where: { companyUuid } });
+    // Prisma's emulated cascade fails when more than one agent has a snapshot.
+    await tx.agentCapabilitySnapshot.deleteMany({ where: { agent: { companyUuid } } });
     await tx.agent.deleteMany({ where: { companyUuid } });
     // Sample writers holding FOR SHARE finish before the agents are deleted.
     await tx.agentPlanLimitSample.deleteMany({ where: { companyUuid } });

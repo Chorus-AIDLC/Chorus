@@ -610,6 +610,7 @@ describe("deleteCompany", () => {
       project: { deleteMany: vi.fn() },
       apiKey: { deleteMany: vi.fn() },
       agent: { deleteMany: vi.fn() },
+      agentCapabilitySnapshot: { deleteMany: vi.fn() },
       agentPlanLimitSample: { deleteMany: vi.fn() },
       user: { deleteMany: vi.fn() },
     };
@@ -658,6 +659,7 @@ describe("deleteCompany", () => {
       project: deleteMany(),
       apiKey: deleteMany(),
       agent: deleteMany(),
+      agentCapabilitySnapshot: deleteMany(),
       agentPlanLimitSample: deleteMany(),
       user: deleteMany(),
     };
