@@ -86,6 +86,17 @@ import {
   type SwarmWorkerDTO,
   type SwarmWorkerStatus,
 } from "@/services/swarm-run.types";
+// harden-swarm-dispatch-resilience (kept apart from the import block above for mergeability).
+import {
+  SWARM_WAIT_REASONS,
+  assertPoolSize,
+  dispatchWaitExpiry,
+  type PlanEscalationKey,
+  type PlanExecutorChange,
+  type SwarmWaitReason,
+  type SwarmWaitingCounts,
+} from "@/services/swarm-run.types";
+import { waitAttention } from "@/components/swarm/swarm-health";
 
 export * from "@/services/swarm-run.types";
 export { resolveSwarmOwner } from "@/services/swarm-owner.service";
@@ -116,6 +127,12 @@ export interface SwarmRunHooks {
   interruptAttempts(scope: { companyUuid: string; runUuid: string }, attempts: SwarmAttemptRef[]): Promise<void>;
   /** After commit: dispatch pending workers of a run that just started (Task 3). */
   dispatchPending(companyUuid: string, runUuid: string): Promise<void>;
+  /**
+   * harden-swarm-dispatch-resilience D9 — after a writable run's finalize commits: send
+   * `swarm_cleanup` to its executors' online connections. Optional so older hook overrides
+   * (tests) keep compiling; best-effort.
+   */
+  notifyExecutorCleanup?(scope: { companyUuid: string; runUuid: string }): Promise<void>;
 }
 
 // Credential revocation is wired to swarm-credential.service by default (Task 2), and
@@ -134,7 +151,21 @@ const DEFAULT_HOOKS: SwarmRunHooks = {
     const { dispatchPending } = await import("@/services/swarm-dispatch.service");
     await dispatchPending(companyUuid, runUuid);
   },
+  notifyExecutorCleanup: async (scope) => {
+    const { notifyExecutorCleanup } = await import("@/services/swarm-dispatch.service");
+    await notifyExecutorCleanup(scope);
+  },
 };
+
+/** D9: after a finalize commit, best-effort (never undoes or fails the finalize). */
+async function afterFinalizeCleanup(run: { companyUuid: string; uuid: string; mode: string }): Promise<void> {
+  if (run.mode !== "writable") return;
+  try {
+    await hooks.notifyExecutorCleanup?.({ companyUuid: run.companyUuid, runUuid: run.uuid });
+  } catch (error) {
+    swarmLogger.warn({ err: error, runUuid: run.uuid }, "Swarm executor cleanup hook failed");
+  }
+}
 
 let hooks: SwarmRunHooks = { ...DEFAULT_HOOKS };
 
@@ -343,6 +374,14 @@ export async function transitionWorker(
   const data: Prisma.SwarmWorkerUpdateManyMutationInput = { ...options.data, status: to };
   if (to === "retrying") data.dispatchWaitStartedAt = new Date();
   if (to === "dispatched") data.dispatchWaitStartedAt = null;
+  // harden-swarm-dispatch-resilience D1: the wait reason belongs to one undispatched spell.
+  // Dispatch, a retry (a new attempt's wait) and every end clear it with the grace clock; the
+  // next dispatch pass classifies a retrying worker afresh.
+  if (to !== "pending") {
+    data.waitReason = null;
+    data.offlineSince = null;
+    if (to === "dispatched" || to === "retrying") data.waitSeq = 0;
+  }
   if ((to === "failed" || to === "cancelled") && options.reason) data.failureReason = options.reason;
   const { count } = await tx.swarmWorker.updateMany({
     where: { uuid: worker.uuid, companyUuid: run.companyUuid, runUuid: run.uuid, status: worker.status },
@@ -459,7 +498,7 @@ export async function maybeComplete(tx: Tx, run: { uuid: string; companyUuid: st
   return true;
 }
 
-function countStatuses(rows: Array<{ status: string }>): Record<string, number> {
+function countStatuses(rows: ReadonlyArray<{ status: string }>): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const row of rows) counts[row.status] = (counts[row.status] ?? 0) + 1;
   return counts;
@@ -501,7 +540,9 @@ function planRunData(plan: SwarmPlan) {
     budgetTokens: plan.budgetTokens ?? null,
     workerBudgetTokens: plan.workerBudgetTokens ?? null,
     workerBudgetUsd: plan.workerBudgetUsd ?? null,
-    baseSha: plan.mode === "writable" ? plan.baseSha ?? null : null,
+    // harden-swarm-dispatch-resilience D8: a read-only plan keeps its optional baseSha too (the
+    // HEAD-drift reference); the schema validates it (7-40 hex) for both modes.
+    baseSha: plan.baseSha ? plan.baseSha : null,
   };
 }
 
@@ -524,9 +565,15 @@ async function createWorkers(
   plan: SwarmPlan,
   started: Date | null,
   delegation: SwarmDelegation,
+  /**
+   * harden-swarm-dispatch-resilience D7: the persisted plan key per worker index — a matched
+   * stored worker's key; null / missing = a fresh random key (never index-derived, never reused).
+   */
+  planKeys: ReadonlyArray<string | null> = [],
 ) {
   await tx.swarmWorker.createMany({
     data: plan.workers.map((worker, i) => ({
+      planKey: planKeys[i] ?? crypto.randomUUID(),
       companyUuid: run.companyUuid,
       runUuid: run.uuid,
       index: i + 1,
@@ -597,6 +644,11 @@ export async function assertExecutorsValid(
   options: { allowedPool?: readonly string[] } = {},
 ): Promise<Map<string, string>> {
   const { companyUuid, mainAgentUuid } = target;
+  // harden-swarm-dispatch-resilience D6: the ONE pool cap, on the normalised pool (de-duplicated,
+  // main agent included). Every path that sets or changes a pool — propose (incl. the Team
+  // default pool), update, start, confirm (incl. a main-agent change), launch and request —
+  // validates through here.
+  assertPoolSize(pool);
   const resolved = executors.map((executor) => executor ?? mainAgentUuid);
   const others = [...new Set([...pool, ...resolved])];
   const agents = await prisma.agent.findMany({
@@ -1007,9 +1059,8 @@ export async function startPlan(
       await createWorkers(tx, created, plan, now, delegation);
       await appendEvent(tx, created, { type: "plan_created", dedupeKey: `plan:${created.uuid}:1`, actor, payload: planPayload(plan, 1, delegation) });
       await appendEvent(tx, created, { type: "confirmed", dedupeKey: `confirm:${created.uuid}:1`, actor, payload: { planVersion: 1 } });
-      if (!owner.connection) {
-        await appendEvent(tx, created, { type: "no_capable_daemon", dedupeKey: `no-daemon:${created.uuid}:start`, actor: SYSTEM_ACTOR });
-      }
+      // harden-swarm-dispatch-resilience D4: no start-time `no_capable_daemon` — the dispatch
+      // pass records it only when a main-agent worker actually waits `executor_offline`.
       return created;
     });
   } catch (error) {
@@ -1040,6 +1091,7 @@ interface PlanExecutor {
   recommendReason: string | null;
   goal: string;
   kind: string | null;
+  planKey: string | null;
 }
 
 /** A pending plan's stored executors by worker index. */
@@ -1051,13 +1103,91 @@ async function readPlanExecutors(
   const rows = await client.swarmWorker.findMany({
     where: { runUuid, companyUuid },
     orderBy: { index: "asc" },
-    select: { index: true, executorAgentUuid: true, executorSource: true, recommendReason: true, goal: true, kind: true },
+    select: { index: true, executorAgentUuid: true, executorSource: true, recommendReason: true, goal: true, kind: true, planKey: true },
   });
   return new Map(rows.map((row) => [row.index, { ...row, executorSource: row.executorSource as SwarmExecutorSource }]));
 }
 
 const sameExecutor = (a: PlanExecutor, b: PlanExecutor | undefined) =>
   b !== undefined && a.executorAgentUuid === b.executorAgentUuid && a.executorSource === b.executorSource && a.recommendReason === b.recommendReason;
+
+/**
+ * Worker identity across a plan edit (plans carry no worker id): a new worker is the stored one
+ * with the same goal + kind (survives reordering); else — only when the list keeps its length —
+ * the one at the same position with the same kind (an in-place text edit). A changed kind, a
+ * reordered or shortened list without a goal match, or a new worker matches nothing. Each stored
+ * worker matches at most once.
+ */
+function matchPlanWorkers(
+  stored: ReadonlyMap<number, PlanExecutor>,
+  workers: ReadonlyArray<{ goal: string; kind?: string | null }>,
+): Array<PlanExecutor | null> {
+  const rows = [...stored.values()];
+  const matched = new Array<PlanExecutor | null>(workers.length).fill(null);
+  const consumed = new Set<number>();
+  workers.forEach((worker, i) => {
+    const same = rows.find((row) => !consumed.has(row.index) && row.goal === worker.goal && row.kind === (worker.kind ?? null));
+    if (same) { matched[i] = same; consumed.add(same.index); }
+  });
+  if (workers.length === rows.length) {
+    workers.forEach((worker, i) => {
+      const row = stored.get(i + 1);
+      if (!matched[i] && row && !consumed.has(row.index) && row.kind === (worker.kind ?? null)) { matched[i] = row; consumed.add(row.index); }
+    });
+  }
+  return matched;
+}
+
+/**
+ * harden-swarm-dispatch-resilience D7 — the delegation part of an edit's escalation, by worker
+ * identity (never by position, so a pure reorder escalates nothing):
+ * - a matched worker whose executor changes (`executor_changed`);
+ * - an unmatched new worker on an executor other than the main agent (`delegate_added`,
+ *   listed as a change from the main agent);
+ * - an agent added to the pool (`pool_added`).
+ */
+function delegationChanges(
+  mainAgentUuid: string,
+  poolBefore: readonly string[],
+  identity: ReadonlyArray<PlanExecutor | null>,
+  plan: SwarmPlan,
+  delegation: SwarmDelegation,
+  workerKeys: readonly string[],
+): { keys: PlanEscalationKey[]; executorChanges: PlanExecutorChange[]; poolAdded: string[] } {
+  const keys = new Set<PlanEscalationKey>();
+  const executorChanges: PlanExecutorChange[] = [];
+  delegation.workers.forEach((worker, i) => {
+    const match = identity[i];
+    const to = worker.executorAgentUuid;
+    const from = match ? match.executorAgentUuid : mainAgentUuid;
+    if (match ? from === to : to === mainAgentUuid) return;
+    keys.add(match ? "executor_changed" : "delegate_added");
+    executorChanges.push({ workerKey: workerKeys[i], workerIndex: i + 1, goal: plan.workers[i].goal, from, to });
+  });
+  const before = new Set(normalizePool(mainAgentUuid, poolBefore));
+  const poolAdded = delegation.pool.filter((uuid) => !before.has(uuid));
+  if (poolAdded.length) keys.add("pool_added");
+  return { keys: [...keys], executorChanges, poolAdded };
+}
+
+/** The unchanged mode / limit / budget escalation rules, as `plan_updated.escalationKeys`. */
+function planEscalationKeys(run: Parameters<typeof isPlanEscalation>[0], plan: SwarmPlan): PlanEscalationKey[] {
+  const usd = run.workerBudgetUsd === null || run.workerBudgetUsd === undefined ? null : Number(run.workerBudgetUsd);
+  const keys: PlanEscalationKey[] = [];
+  if (run.mode === "readonly" && plan.mode === "writable") keys.push("mode");
+  if (plan.maxWorkers > run.maxWorkers || plan.workerTimeoutSec > run.workerTimeoutSec ||
+    plan.maxAttemptsPerWorker > run.maxAttemptsPerWorker || plan.dispatchWaitSec > run.dispatchWaitSec) keys.push("limits");
+  if (budgetRaised(run.budgetTokens, plan.budgetTokens) || budgetRaised(run.workerBudgetTokens, plan.workerBudgetTokens) ||
+    budgetRaised(usd, plan.workerBudgetUsd)) keys.push("budget");
+  return keys;
+}
+
+async function namesOf(client: Pick<Tx, "agent">, companyUuid: string, uuids: readonly string[]): Promise<Record<string, string>> {
+  const unique = [...new Set(uuids)];
+  if (unique.length === 0) return {};
+  const agents = await client.agent.findMany({ where: { companyUuid, uuid: { in: unique } }, select: { uuid: true, name: true } });
+  return Object.fromEntries(agents.map((agent) => [agent.uuid, agent.name]));
+}
 
 /** Edit a pending plan: always bumps `planVersion`; an escalation clears any confirmation. */
 export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: unknown): Promise<SwarmRunDetailDTO> {
@@ -1076,19 +1206,7 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
   // goal + kind (survives reordering); else — only when the list keeps its length — the one at
   // the same position with the same kind (an in-place text edit). A changed kind, a reordered
   // or shortened list without a goal match, or a new worker keeps nothing.
-  const stored = [...before.values()];
-  const matched = new Array<PlanExecutor | null>(edit.workers.length).fill(null);
-  const consumed = new Set<number>();
-  edit.workers.forEach((worker, i) => {
-    const same = stored.find((row) => !consumed.has(row.index) && row.goal === worker.goal && row.kind === (worker.kind ?? null));
-    if (same) { matched[i] = same; consumed.add(same.index); }
-  });
-  if (edit.workers.length === stored.length) {
-    edit.workers.forEach((worker, i) => {
-      const row = before.get(i + 1);
-      if (!matched[i] && row && !consumed.has(row.index) && row.kind === (worker.kind ?? null)) { matched[i] = row; consumed.add(row.index); }
-    });
-  }
+  const matched = matchPlanWorkers(before, edit.workers);
   // A mode change invalidates every recommendation (capability and the default kind are
   // mode-specific): only explicit `plan` executors survive it; recommended / default workers
   // go back to the main agent with no reason.
@@ -1129,12 +1247,14 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
     if (kept.some((current) => current && !sameExecutor(current, previous.get(current.index)))) {
       throw new SwarmError("stale_plan_version", "The plan changed concurrently; re-read it and retry");
     }
-    const executorsBefore: string[] = [];
-    for (const worker of previous.values()) executorsBefore[worker.index - 1] = worker.executorAgentUuid;
-    const escalated = isPlanEscalation(locked, plan, {
-      before: { mainAgentUuid: locked.mainAgentUuid, pool: storedPool(locked), executors: executorsBefore },
-      after: { pool: delegation.pool, executors: delegation.workers.map((worker) => worker.executorAgentUuid) },
-    });
+    // harden-swarm-dispatch-resilience D7: identity-based delegation escalation (the same
+    // matcher, on the locked rows) plus the unchanged mode / limit / budget rules.
+    const identity = matchPlanWorkers(previous, plan.workers);
+    const planKeys = identity.map((row) => row?.planKey ?? null);
+    const freshKeys = planKeys.map((key) => key ?? crypto.randomUUID());
+    const change = delegationChanges(locked.mainAgentUuid, storedPool(locked), identity, plan, delegation, freshKeys);
+    const escalationKeys: PlanEscalationKey[] = [...change.keys, ...planEscalationKeys(locked, plan)];
+    const escalated = escalationKeys.length > 0;
     const planVersion = locked.planVersion + 1;
     await tx.swarmRun.updateMany({
       where: { uuid: runUuid, companyUuid: auth.companyUuid, status: "pending_confirmation" },
@@ -1146,12 +1266,18 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
       },
     });
     await tx.swarmWorker.deleteMany({ where: { runUuid, companyUuid: auth.companyUuid } });
-    await createWorkers(tx, locked, plan, null, delegation);
+    await createWorkers(tx, locked, plan, null, delegation, freshKeys);
+    const agentNames = await namesOf(tx, auth.companyUuid, [...change.poolAdded, ...change.executorChanges.flatMap((c) => [c.from, c.to])]);
     await appendEvent(tx, locked, {
       type: "plan_updated",
       dedupeKey: `plan:${runUuid}:${planVersion}`,
       actor,
-      payload: { ...planPayload(plan, planVersion, delegation), escalated },
+      payload: {
+        ...planPayload(plan, planVersion, delegation), escalated,
+        // I-4: the re-confirm change list (workerKey = the persisted SwarmWorker.planKey).
+        executorChanges: change.executorChanges, poolAdded: change.poolAdded, escalationKeys, agentNames,
+        workerKeys: freshKeys,
+      },
     });
     return locked;
   });
@@ -1267,9 +1393,6 @@ export async function confirmPlan(
       actor,
       payload: { planVersion: input.planVersion },
     });
-    if (!owner.connection) {
-      await appendEvent(tx, run, { type: "no_capable_daemon", dedupeKey: `no-daemon:${runUuid}:start`, actor: SYSTEM_ACTOR });
-    }
     return { run, kind: "started" as const };
   });
   if (outcome.kind === "cancelled") {
@@ -1638,9 +1761,6 @@ export async function launchRequestedRun(auth: AuthContext, runUuid: string, raw
       actor,
       payload: { ...planPayload(effective, 2, delegation), budgetTier: run.budgetTier, derivedBudgets: budgets },
     });
-    if (!owner.connection) {
-      await appendEvent(tx, run, { type: "no_capable_daemon", dedupeKey: `no-daemon:${runUuid}:start`, actor: SYSTEM_ACTOR });
-    }
     return { run, kind: "started" as const };
   });
   if (outcome.kind === "owner_changed") {
@@ -1824,10 +1944,13 @@ export async function failWorker(
   actor: EventActor = SYSTEM_ACTOR,
   options: {
     /**
-     * Dispatch-wait timeout guard: fail only if, re-read UNDER the run lock, the worker is still
-     * waiting (`pending` / `retrying`) and its CURRENT wait (dispatchWaitStartedAt +
-     * dispatchWaitSec) has elapsed at `now`. The sweep selects candidates outside the lock, so a
-     * worker dispatched — or whose retry clock was reset — in between must be left untouched.
+     * Dispatch-wait timeout guard: fail only if, re-read UNDER the run lock, the worker still
+     * passes `dispatchWaitExpiry` at `now` — the same predicate as the sweeper's SQL: a classified
+     * counting wait reason whose total (dispatchWaitStartedAt + dispatchWaitSec) or delegated
+     * retry grace (offlineSince + 240 s) deadline has passed. The sweep selects candidates outside
+     * the lock, so a worker dispatched, re-classified `queued`, or whose retry clock was reset in
+     * between must be left untouched. The `worker_failed` payload names the executor, the wait
+     * reason and the deadline that fired.
      */
     dispatchWaitExpiredAt?: Date;
     /**
@@ -1849,17 +1972,20 @@ export async function failWorker(
     const run = await lockRun(tx, companyUuid, worker.runUuid);
     const current = await tx.swarmWorker.findFirstOrThrow({ where: { uuid: workerUuid, companyUuid } });
     if (isTerminalWorker(current.status) || run.status !== "running") return { run, changed: false, completed: false, attempts: [] };
+    let waitPayload: Record<string, unknown> | null = null;
     if (options.dispatchWaitExpiredAt) {
-      const waiting = current.status === "pending" || current.status === "retrying";
-      const startedAt = current.dispatchWaitStartedAt;
-      const expired = !!startedAt && startedAt.getTime() + run.dispatchWaitSec * 1000 < options.dispatchWaitExpiredAt.getTime();
-      if (!waiting || !expired) return { run, changed: false, completed: false, attempts: [] };
+      // The sweeper's SQL predicate, re-evaluated on the LOCKED row with the same `now`: only a
+      // classified counting wait (never queued / null) whose total or grace deadline passed.
+      const expiry = dispatchWaitExpiry(current, run, options.dispatchWaitExpiredAt);
+      if (!expiry) return { run, changed: false, completed: false, attempts: [] };
+      waitPayload = { executorAgentUuid: current.executorAgentUuid, waitReason: current.waitReason, deadline: expiry.deadline };
     }
     if (options.undispatchedAttempt !== undefined) {
       const waiting = current.status === "pending" || current.status === "retrying";
       if (!waiting || current.currentAttempt !== options.undispatchedAttempt) return { run, changed: false, completed: false, attempts: [] };
     }
-    await transitionWorker(tx, run, current, "failed", { actor, reason, ...(options.payload ? { payload: options.payload } : {}) });
+    const payload = waitPayload ? { ...options.payload, ...waitPayload } : options.payload;
+    await transitionWorker(tx, run, current, "failed", { actor, reason, ...(payload ? { payload } : {}) });
     const attempts = await endActiveAttempts(tx, run, "failed", workerUuid, reason);
     await hooks.revokeCredentials(tx, { companyUuid, runUuid: run.uuid, workerUuid });
     return { run, changed: true, completed: await maybeComplete(tx, run), attempts };
@@ -2070,6 +2196,36 @@ export function buildCompletionMessage(counts: Record<string, number>, usage: Sw
   );
 }
 
+/** One read-only HEAD warning of the completion summary (D8). */
+export interface ReadonlyHeadWarning {
+  type: "readonly_head_mismatch" | "readonly_head_divergence";
+  payload: unknown;
+}
+
+/**
+ * harden-swarm-dispatch-resilience D8: the completion wake's HEAD-drift lines, so the main agent
+ * can weigh read-only results that read different code. Empty when nothing drifted.
+ */
+export function readonlyHeadSummary(warnings: readonly ReadonlyHeadWarning[], indexOf: ReadonlyMap<string, number>): string {
+  const worker = (uuid: unknown) => (typeof uuid === "string" && indexOf.has(uuid) ? `worker ${indexOf.get(uuid)}` : "a worker");
+  const lines: string[] = [];
+  for (const warning of warnings) {
+    const p = (warning.payload ?? {}) as Record<string, unknown>;
+    if (warning.type === "readonly_head_mismatch") {
+      lines.push(`${worker(p.workerUuid)} attempt ${String(p.attempt)} read ${String(p.actual)}, expected baseSha ${String(p.expected)}`);
+    }
+  }
+  const divergence = warnings.filter((w) => w.type === "readonly_head_divergence").at(-1);
+  const heads = Array.isArray((divergence?.payload as { heads?: unknown } | undefined)?.heads)
+    ? ((divergence!.payload as { heads: Array<{ head?: unknown; workerUuids?: unknown }> }).heads)
+    : [];
+  if (heads.length > 1) {
+    lines.push(`workers read different commits (no baseSha set): ${heads.map((h) =>
+      `${String(h.head)} (${(Array.isArray(h.workerUuids) ? h.workerUuids : []).map(worker).join(", ")})`).join("; ")}`);
+  }
+  return lines.length ? ` Read-only HEAD warnings: ${lines.join("; ")}.` : "";
+}
+
 function tolerated(error: unknown): boolean {
   return isUniqueViolation(error) || error instanceof ProjectAccessDeniedError;
 }
@@ -2123,13 +2279,21 @@ export async function deliverCompletion(
     });
     return { delivered: false, wakeNotificationUuid };
   }
-  const [workers, project, title, name] = await Promise.all([
-    prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, select: { status: true } }),
+  const [workers, project, title, name, headWarnings] = await Promise.all([
+    prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, select: { status: true, uuid: true, index: true } }),
     prisma.project.findFirst({ where: { uuid: run.projectUuid, companyUuid }, select: { name: true } }),
     targetTitle(companyUuid, run.targetType, run.targetUuid),
     actorName(companyUuid, run.createdByType, run.createdByUuid),
+    run.mode === "readonly"
+      ? prisma.swarmRunEvent.findMany({
+        where: { runUuid, companyUuid, type: { in: ["readonly_head_mismatch", "readonly_head_divergence"] } },
+        orderBy: { seq: "asc" },
+        select: { type: true, payload: true },
+      })
+      : Promise.resolve([]),
   ]);
   const usage = await computeUsage(companyUuid, run);
+  const headLines = readonlyHeadSummary(headWarnings as ReadonlyHeadWarning[], new Map(workers.map((w) => [w.uuid, w.index])));
   const base = {
     companyUuid,
     projectUuid: run.projectUuid,
@@ -2138,7 +2302,7 @@ export async function deliverCompletion(
     entityTitle: title,
     projectName: project?.name ?? "",
     action: "swarm_run_completed",
-    message: buildCompletionMessage(countStatuses(workers), usage, run.uuid),
+    message: buildCompletionMessage(countStatuses(workers), usage, run.uuid) + headLines,
     actorType: run.createdByType,
     actorUuid: run.createdByUuid,
     actorName: name,
@@ -2411,7 +2575,10 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     });
     return { run, changed: true };
   });
-  if (result.changed) await afterCommit(result.run, { actorUuid: auth.actorUuid });
+  if (result.changed) {
+    await afterCommit(result.run, { actorUuid: auth.actorUuid });
+    await afterFinalizeCleanup(result.run);
+  }
   return getRunDetail(auth.companyUuid, runUuid, auth);
 }
 
@@ -2530,6 +2697,7 @@ export async function autoFinalizeStaleRuns(options: { now?: Date; limit?: numbe
       if (!result) continue;
       finalized++;
       await afterCommit(result.run);
+      await afterFinalizeCleanup(result.run);
       await notifyAutoFinalized(result.run, result.cited);
     } catch (error) {
       swarmLogger.error({ err: error, runUuid: snapshot.runUuid }, "Swarm auto-finalize failed");
@@ -2686,7 +2854,28 @@ export async function emitSwarmSessionUsageChanged(companyUuid: string, sessionI
   }
 }
 
-function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO {
+/** The worker fields the I-3 list aggregation reads (`waitingCounts` / `attentionCount`). */
+type WaitAggregateRow = { status: string } & Partial<Pick<WorkerRow, "waitReason" | "dispatchWaitStartedAt">>;
+
+/**
+ * harden-swarm-dispatch-resilience I-3: undispatched workers per wait reason, and the workers
+ * whose derived state is attention without attempt data (the same `waitAttention` rule as the
+ * client's `deriveWorkerState`): queued workers never count.
+ */
+function waitAggregates(workers: ReadonlyArray<WaitAggregateRow>, now: number = Date.now()): { waitingCounts: SwarmWaitingCounts; attentionCount: number } {
+  const waitingCounts: SwarmWaitingCounts = { queued: 0, executor_offline: 0, main_place_pending: 0, exit_confirm: 0 };
+  let attentionCount = 0;
+  for (const worker of workers) {
+    if (worker.status !== "pending" && worker.status !== "retrying") continue;
+    const reason = worker.waitReason ?? null;
+    if (reason && (SWARM_WAIT_REASONS as readonly string[]).includes(reason)) waitingCounts[reason as SwarmWaitReason]++;
+    const dispatchWaitStartedAt = worker.dispatchWaitStartedAt ? worker.dispatchWaitStartedAt.toISOString() : null;
+    if (waitAttention({ status: worker.status, waitReason: reason, dispatchWaitStartedAt }, now)) attentionCount++;
+  }
+  return { waitingCounts, attentionCount };
+}
+
+function toRunDTO(run: RunRow, workers: ReadonlyArray<WaitAggregateRow>): SwarmRunDTO {
   return {
     uuid: run.uuid,
     projectUuid: run.projectUuid,
@@ -2726,6 +2915,7 @@ function toRunDTO(run: RunRow, workers: Array<{ status: string }>): SwarmRunDTO 
     createdAt: run.createdAt.toISOString(),
     updatedAt: run.updatedAt.toISOString(),
     workerCounts: countStatuses(workers),
+    ...waitAggregates(workers),
   };
 }
 
@@ -2772,6 +2962,9 @@ function toWorkerDTO(
     status: worker.status,
     currentAttempt: worker.currentAttempt,
     dispatchWaitStartedAt: iso(worker.dispatchWaitStartedAt),
+    waitReason: worker.waitReason,
+    offlineSince: iso(worker.offlineSince),
+    planKey: worker.planKey ?? `legacy:${worker.uuid}`,
     failureReason: worker.failureReason,
     branch: worker.branch,
     worktreePath: worker.worktreePath,
@@ -2845,6 +3038,40 @@ async function executorTeamRolesFor(
   }
 }
 
+/** Prefix comparison of two commit SHAs (a `baseSha` may be 7-40 hex characters). */
+export function sameCommit(a: string, b: string): boolean {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  return x.length <= y.length ? y.startsWith(x) : x.startsWith(y);
+}
+
+/**
+ * D8 for the run detail: per worker, its latest reporting attempt's HEAD vs the run's baseSha;
+ * without baseSha, the distinct HEADs (with their workers) once two or more exist. Read-only only.
+ */
+function readonlyHeadDrift(
+  run: RunRow,
+  workers: readonly WorkerRow[],
+  attempts: readonly AttemptRow[],
+): { mismatch: Map<string, { expected: string; actual: string }>; divergence: Array<{ head: string; workerUuids: string[] }> | null } {
+  const mismatch = new Map<string, { expected: string; actual: string }>();
+  if (run.mode !== "readonly") return { mismatch, divergence: null };
+  const latest = new Map<string, string>();
+  for (const attempt of [...attempts].sort((a, b) => a.attempt - b.attempt)) {
+    if (attempt.startHead) latest.set(attempt.workerUuid, attempt.startHead);
+  }
+  if (run.baseSha) {
+    for (const worker of workers) {
+      const head = latest.get(worker.uuid);
+      if (head && !sameCommit(run.baseSha, head)) mismatch.set(worker.uuid, { expected: run.baseSha, actual: head });
+    }
+    return { mismatch, divergence: null };
+  }
+  const groups = new Map<string, string[]>();
+  for (const [workerUuid, head] of latest) groups.set(head, [...(groups.get(head) ?? []), workerUuid]);
+  return { mismatch, divergence: groups.size > 1 ? [...groups].map(([head, workerUuids]) => ({ head, workerUuids })) : null };
+}
+
 async function getRunDetail(companyUuid: string, runUuid: string, viewer?: Pick<AuthContext, "type" | "actorUuid" | "ownerUuid">): Promise<SwarmRunDetailDTO> {
   const run = await loadRun(companyUuid, runUuid);
   const [workers, attempts, deliveries, usage] = await Promise.all([
@@ -2859,9 +3086,14 @@ async function getRunDetail(companyUuid: string, runUuid: string, viewer?: Pick<
     (await prisma.agent.findMany({ where: { companyUuid, uuid: { in: executors } }, select: { uuid: true, name: true } }))
       .map((agent) => [agent.uuid, agent.name]),
   );
+  const drift = readonlyHeadDrift(run, workers, attempts);
   return {
     ...toRunDTO(run, workers),
-    workers: workers.map((worker) => toWorkerDTO(worker, attempts, agentNames, teamRoles)),
+    workers: workers.map((worker) => ({
+      ...toWorkerDTO(worker, attempts, agentNames, teamRoles),
+      ...(drift.mismatch.has(worker.uuid) ? { headMismatch: drift.mismatch.get(worker.uuid)! } : {}),
+    })),
+    headDivergence: drift.divergence,
     deliveries: deliveries.map(toDeliveryDTO),
     usage: usage.total,
     workerUsage: usage.byWorker,
@@ -2893,7 +3125,7 @@ export async function listRunsForIdea(auth: AuthContext, ideaUuid: string): Prom
   const runs = await prisma.swarmRun.findMany({
     where: { companyUuid: auth.companyUuid, rootIdeaUuid: ideaUuid },
     orderBy: [{ createdAt: "desc" }, { uuid: "desc" }],
-    include: { workers: { select: { status: true } } },
+    include: { workers: { select: { status: true, waitReason: true, dispatchWaitStartedAt: true } } },
     take: MAX_RUNS_PER_IDEA,
   });
   if (runs.length === 0) return [];

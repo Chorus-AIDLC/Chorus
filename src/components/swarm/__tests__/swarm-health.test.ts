@@ -10,6 +10,7 @@ import {
   attemptLiveness,
   deriveSwarmHealth,
   deriveWorkerState,
+  waitAttention,
   workerStateCounts,
 } from "../swarm-health";
 
@@ -140,5 +141,52 @@ describe("helpers", () => {
       queued: 2, running: 2, attention: 1, done: 3, failed: 1, cancelled: 1,
     });
     expect(workerStateCounts(null).done).toBe(0);
+  });
+});
+
+// harden-swarm-dispatch-resilience D1 / I-3 — wait reasons in the health derivation.
+describe("wait reasons", () => {
+  const waiting = (over: Record<string, unknown> = {}) =>
+    worker({ status: "pending", currentAttempt: 0, attempts: [], dispatchWaitStartedAt: ago(DISPATCH_WAIT_GRACE_MS + 60_000), ...over });
+
+  it("Queued worker is labelled queued: queued never needs attention, however long it waits", () => {
+    expect(deriveWorkerState(waiting({ waitReason: "queued", dispatchWaitStartedAt: null }), online, NOW))
+      .toEqual({ state: "queued", reason: null, retries: 0, wait: "queued" });
+    expect(deriveWorkerState(waiting({ status: "retrying", currentAttempt: 2, waitReason: "queued" }), online, NOW).state).toBe("queued");
+  });
+
+  it("counting reasons become attention only after the waiting threshold", () => {
+    for (const reason of ["executor_offline", "main_place_pending", "exit_confirm"] as const) {
+      expect(deriveWorkerState(waiting({ waitReason: reason }), online, NOW)).toMatchObject({ state: "attention", reason, wait: reason });
+      expect(deriveWorkerState(waiting({ waitReason: reason, dispatchWaitStartedAt: ago(5_000) }), online, NOW))
+        .toMatchObject({ state: "queued", reason: null, wait: reason });
+    }
+  });
+
+  it("an unknown non-null reason is a neutral wait; a null reason keeps the legacy derivation", () => {
+    expect(deriveWorkerState(waiting({ waitReason: "future_reason" }), online, NOW)).toMatchObject({ state: "queued", reason: null, wait: "future_reason" });
+    expect(deriveWorkerState(waiting({ waitReason: null }), online, NOW)).toMatchObject({ state: "attention", reason: "waiting_daemon" });
+    expect(deriveWorkerState(waiting({ status: "retrying", currentAttempt: 2 }), online, NOW)).toMatchObject({ state: "attention", reason: "retrying" });
+  });
+
+  it("waitAttention is the shared rule the server's attentionCount uses", () => {
+    expect(waitAttention({ status: "retrying", waitReason: "queued", dispatchWaitStartedAt: null }, NOW)).toBeNull();
+    expect(waitAttention({ status: "retrying", waitReason: null, dispatchWaitStartedAt: null }, NOW)).toBe("retrying");
+    expect(waitAttention({ status: "running", waitReason: "executor_offline", dispatchWaitStartedAt: ago(10 * 60_000) }, NOW)).toBeNull();
+  });
+
+  it("List and detail agree on a queued retry (drawer, entry point and modal)", () => {
+    const retryingQueued = waiting({ uuid: "w2", status: "retrying", currentAttempt: 1, waitReason: "queued", dispatchWaitStartedAt: null });
+    const detail = { status: "running", workers: [worker(), retryingQueued] };
+    // The modal (workers loaded) and the drawer / entry point (list row, server aggregation).
+    const listRow = { status: "running", workerCounts: { running: 1, retrying: 1 }, waitingCounts: { queued: 1 }, attentionCount: 0 };
+    expect(deriveSwarmHealth(detail, online, NOW).state).toBe("running");
+    expect(deriveSwarmHealth(listRow, null, NOW).state).toBe("running");
+    expect(workerStateCounts(listRow.workerCounts, listRow.attentionCount)).toMatchObject({ queued: 1, attention: 0, running: 1 });
+    // An older server without attentionCount keeps today's fallback.
+    expect(deriveSwarmHealth({ status: "running", workerCounts: { retrying: 1 } }, null, NOW).state).toBe("attention");
+    // A list row with attention names a reason from the waiting counts.
+    expect(deriveSwarmHealth({ ...listRow, waitingCounts: { executor_offline: 1 }, attentionCount: 1 }, null, NOW))
+      .toEqual({ state: "attention", attention: { workerUuid: null, reason: "executor_offline" } });
   });
 });

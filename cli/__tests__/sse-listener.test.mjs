@@ -381,6 +381,30 @@ describe("SseListener self-report URL", () => {
     }
   });
 
+  it("recomputes gitCommonDir on every (re)connect through getConnectParams (harden D5)", async () => {
+    let current = "/home/me/repo/.git";
+    const getConnectParams = vi.fn(() => ({ gitCommonDir: current }));
+    const { listener, fetchImpl } = captureUrl({ capabilities: ["swarmWorker"], gitCommonDir: "/stale/.git", getConnectParams });
+    await listener.connect();
+    expect(new URL(fetchImpl.mock.calls[0][0]).searchParams.get("gitCommonDir")).toBe("/home/me/repo/.git");
+    listener.disconnect();
+    // The repository is deleted and cloned again while the daemon runs: the reconnect reports it.
+    current = "/home/me/repo-reclone/.git";
+    await listener.connect();
+    expect(new URL(fetchImpl.mock.calls[1][0]).searchParams.get("gitCommonDir")).toBe("/home/me/repo-reclone/.git");
+    expect(getConnectParams).toHaveBeenCalledTimes(2);
+    listener.disconnect();
+    // Outside a repository now: the param is omitted; a throwing getter falls back to the static value.
+    current = null;
+    await listener.connect();
+    expect(new URL(fetchImpl.mock.calls[2][0]).searchParams.has("gitCommonDir")).toBe(false);
+    listener.disconnect();
+    getConnectParams.mockImplementation(() => { throw new Error("git gone"); });
+    await listener.connect();
+    expect(new URL(fetchImpl.mock.calls[3][0]).searchParams.get("gitCommonDir")).toBe("/stale/.git");
+    listener.disconnect();
+  });
+
   it("defaults clientType to claude_code when none is given", async () => {
     const { listener, fetchImpl } = captureUrl();
     await listener.connect();

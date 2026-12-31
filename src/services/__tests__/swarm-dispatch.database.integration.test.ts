@@ -9,7 +9,7 @@ import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { PrismaPg } from "@prisma/adapter-pg";
 import pg from "pg";
 import { NextRequest } from "next/server";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "../../generated/prisma/client";
 
 const state = vi.hoisted(() => ({ db: null as unknown }));
@@ -266,7 +266,8 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       const run = await startRun();
       expect(run.executionHost).toBeNull();
       for (let i = 0; i < 3; i++) {
-        expect((await dsp.dispatchPending(companyUuid, run.uuid)).waiting).toBe("no_capable_daemon");
+        expect((await dsp.dispatchPending(companyUuid, run.uuid)).dispatched).toHaveLength(0);
+        expect((await db.swarmWorker.findMany({ where: { runUuid: run.uuid } })).map((w) => w.waitReason)).toEqual(["executor_offline", "executor_offline"]);
         await dsp.sweepSwarm();
       }
       expect((await svc.getRun({ ...user }, run.uuid)).workers.every((w) => w.status === "pending")).toBe(true);
@@ -291,7 +292,8 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
       await db.swarmAttempt.deleteMany({ where: { runUuid: run.uuid } });
       await db.swarmWorker.updateMany({ where: { runUuid: run.uuid }, data: { status: "pending", currentAttempt: 0 } });
-      expect((await dsp.dispatchPending(companyUuid, run.uuid)).waiting).toBe("no_capable_daemon");
+      expect((await dsp.dispatchPending(companyUuid, run.uuid)).dispatched).toHaveLength(0);
+      expect((await db.swarmWorker.findMany({ where: { runUuid: run.uuid } })).every((w) => w.waitReason === "executor_offline")).toBe(true);
       expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(0);
     });
 
@@ -312,7 +314,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
         { outcome: "succeeded", summary: "ok", dedupeKey: "d" });
       await dsp.dispatchPending(companyUuid, capped.uuid);
       expect(await db.swarmAttempt.count({ where: { runUuid: capped.uuid } })).toBe(2);
-      expect(await dsp.dispatchPending(companyUuid, "missing")).toEqual({ dispatched: [], waiting: null });
+      expect(await dsp.dispatchPending(companyUuid, "missing")).toEqual({ dispatched: [] });
     });
   });
 
@@ -413,6 +415,54 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect((await dsp.reportAttemptExit(agent(), a1.uuid, { connectionUuid, exitReason: "killed", pidGone: true })).outcome).toBe("late_exit");
       expect(await db.swarmAttempt.count({ where: { workerUuid: a1.workerUuid } })).toBe(2);
       expect((await attemptOf(run.uuid, 1)).attempt).toBe(2);
+    });
+  });
+
+  describe("read-only HEAD drift (harden-swarm-dispatch-resilience D8)", () => {
+    const FULL_A = "abc1234".padEnd(40, "0");
+    const FULL_B = "def5678".padEnd(40, "0");
+    const drift = async (runUuid: string) => (await events(runUuid)).filter((e) => e.type.startsWith("readonly_head_"));
+
+    it("with baseSha: one readonly_head_mismatch per attempt that read another commit; a prefix match or no HEAD records nothing", async () => {
+      const run = await startRun({ ...PLAN, baseSha: "abc1234" });
+      expect(run.baseSha).toBe("abc1234");
+      const [a1, b1] = [await attemptOf(run.uuid, 1), await attemptOf(run.uuid, 2)];
+      await ack(a1.uuid, { startHead: FULL_A });
+      await ack(b1.uuid, { startHead: FULL_B });
+      const events1 = await drift(run.uuid);
+      expect(events1).toHaveLength(1);
+      expect(events1[0]).toMatchObject({ type: "readonly_head_mismatch", workerUuid: b1.workerUuid, attempt: 1 });
+      expect(events1[0].payload).toMatchObject({ expected: "abc1234", actual: FULL_B, executorAgentUuid: agentUuid, attempt: 1 });
+      // The worker is never failed; the detail carries the per-worker hint.
+      const detail = await svc.getRun({ ...user }, run.uuid);
+      expect(detail.workers.map((w) => w.status)).toEqual(["running", "running"]);
+      expect(detail.workers[1].headMismatch).toEqual({ expected: "abc1234", actual: FULL_B });
+      expect(detail.workers[0].headMismatch).toBeUndefined();
+    });
+
+    it("without baseSha: one readonly_head_divergence listing each HEAD with its workers, in either ack order; no mismatch", async () => {
+      for (const order of [[1, 2], [2, 1]]) {
+        const run = await startRun();
+        const attempts = { 1: await attemptOf(run.uuid, 1), 2: await attemptOf(run.uuid, 2) } as Record<number, { uuid: string; workerUuid: string }>;
+        const heads: Record<number, string> = { 1: FULL_A, 2: FULL_B };
+        await ack(attempts[order[0]].uuid, { startHead: heads[order[0]] });
+        expect(await drift(run.uuid)).toHaveLength(0);
+        await ack(attempts[order[1]].uuid, { startHead: heads[order[1]] });
+        const found = await drift(run.uuid);
+        expect(found.map((e) => e.type)).toEqual(["readonly_head_divergence"]);
+        const listed = (found[0].payload as { heads: Array<{ head: string; workerUuids: string[] }> }).heads;
+        expect(Object.fromEntries(listed.map((h) => [h.head, h.workerUuids]))).toEqual({
+          [FULL_A]: [attempts[1].workerUuid], [FULL_B]: [attempts[2].workerUuid],
+        });
+        expect((await svc.getRun({ ...user }, run.uuid)).headDivergence).toHaveLength(2);
+      }
+    });
+
+    it("an attempt reporting no HEAD (older daemon / not a git repo) is skipped", async () => {
+      const run = await startRun({ ...PLAN, baseSha: "abc1234" });
+      await ack((await attemptOf(run.uuid, 1)).uuid);
+      await ack((await attemptOf(run.uuid, 2)).uuid, { startHead: "not-a-sha" });
+      expect(await drift(run.uuid)).toHaveLength(0);
     });
   });
 
@@ -555,7 +605,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await db.swarmAttempt.updateMany({ where: { workerUuid: w2.uuid }, data: { status: "lost", endedAt: new Date(), exitConfirmedAt: new Date() } });
       await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { status: "retrying" } });
       const before = await db.swarmAttempt.count({ where: { runUuid: run.uuid } });
-      expect((await dsp.dispatchPending(companyUuid, run.uuid)).waiting).toBe("writable_requires_yolo");
+      expect((await dsp.dispatchPending(companyUuid, run.uuid)).dispatched).toHaveLength(0);
       expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(before);
       expect(await db.swarmWorker.findUniqueOrThrow({ where: { uuid: w2.uuid } })).toMatchObject({ status: "failed", failureReason: "writable_requires_yolo" });
       // A yolo connection in the fixed place is used instead of the chorus-mode one.
@@ -726,14 +776,22 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(controls).toEqual([]);
 
       // Race 2: W2 entered a NEW wait (retry clock reset) after selection: its current wait has not elapsed.
-      await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { status: "retrying", dispatchWaitStartedAt: new Date(selectedAt.getTime() - 5_000) } });
+      await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { status: "retrying", waitReason: "executor_offline", dispatchWaitStartedAt: new Date(selectedAt.getTime() - 5_000) } });
       expect(await timeout(w2.uuid)).toEqual({ changed: false, completed: false });
       expect((await db.swarmWorker.findUniqueOrThrow({ where: { uuid: w2.uuid } })).status).toBe("retrying");
       expect(controls).toEqual([]);
 
-      // A genuinely expired wait still fails.
-      await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { dispatchWaitStartedAt: new Date(selectedAt.getTime() - 1801_000) } });
+      // harden-swarm-dispatch-resilience D1: an unclassified (legacy null) or queued wait never
+      // passes the guard, however old its clock.
+      await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { waitReason: null, dispatchWaitStartedAt: new Date(selectedAt.getTime() - 1801_000) } });
+      expect((await timeout(w2.uuid)).changed).toBe(false);
+      await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { waitReason: "queued" } });
+      expect((await timeout(w2.uuid)).changed).toBe(false);
+      // A genuinely expired classified wait still fails, naming the executor, reason and deadline.
+      await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { waitReason: "executor_offline" } });
       expect((await timeout(w2.uuid)).changed).toBe(true);
+      const failedEvent = (await events(run.uuid)).find((e) => e.type === "worker_failed" && e.workerUuid === w2.uuid);
+      expect(failedEvent?.payload).toMatchObject({ waitReason: "executor_offline", deadline: "total", executorAgentUuid: w2.executorAgentUuid });
       const failed = await db.swarmWorker.findUniqueOrThrow({ where: { uuid: w2.uuid } });
       expect(failed.status).toBe("failed");
       expect(failed.failureReason).toBe("no_capable_daemon_timeout");
@@ -1030,7 +1088,7 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: [] } });
       const shortWorker = (await db.swarmWorker.findMany({ where: { runUuid: short.uuid }, orderBy: { index: "asc" } }))[0];
       await db.swarmAttempt.updateMany({ where: { workerUuid: shortWorker.uuid }, data: { status: "superseded" } });
-      await db.swarmWorker.update({ where: { uuid: shortWorker.uuid }, data: { status: "retrying", dispatchWaitStartedAt: new Date(now.getTime() - 2 * MIN) } });
+      await db.swarmWorker.update({ where: { uuid: shortWorker.uuid }, data: { status: "retrying", waitReason: "executor_offline", dispatchWaitStartedAt: new Date(now.getTime() - 2 * MIN) } });
       const later = new Date(Date.now() + 61_000);
       await touch(later);
       const swept = await dsp.sweepSwarm({ now: later });
@@ -1374,13 +1432,14 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect(w1).toMatchObject({ status: "pending", executionHost: null });
       expect(w1.dispatchWaitStartedAt).not.toBeNull();
       expect(w2).toMatchObject({ status: "dispatched", executionHost: "b-box" });
-      expect((await dsp.dispatchPending(companyUuid, run.uuid)).waiting).toBe("no_capable_daemon");
+      expect((await dsp.dispatchPending(companyUuid, run.uuid)).dispatched).toHaveLength(0);
+      expect(await workerOf(run.uuid, 1)).toMatchObject({ status: "pending", waitReason: "executor_offline" });
       expect((await svc.getRun({ ...user }, run.uuid)).workers[0].status).toBe("pending");
       // A comes back: its worker dispatches on A's connection.
       await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
       const result = await dsp.dispatchPending(companyUuid, run.uuid);
       expect(result.dispatched.map((d) => d.connectionUuid)).toEqual([connectionUuid]);
-      expect(result.waiting).toBeNull();
+      expect(await workerOf(run.uuid, 1)).toMatchObject({ status: "dispatched", waitReason: null });
     });
 
     it("a retry stays on the same executor and its fixed place", async () => {
@@ -1398,16 +1457,213 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect((await events(run.uuid)).filter((e) => e.type === "swarm_delegation_dispatched").map((e) => e.attempt)).toEqual([1, 2]);
     });
 
-    it("a delegated worker whose fixed place is offline fails no_capable_daemon instead of moving", async () => {
+    it("a read-only delegated retry whose recorded place is offline moves to the executor's other cwd (harden D3)", async () => {
       const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
       const a2 = await attemptOf(run.uuid, 2);
       await db.daemonConnection.update({ where: { uuid: bConnection }, data: { status: "offline" } });
-      await db.daemonConnection.create({ data: {
+      const b2 = await db.daemonConnection.create({ data: {
         companyUuid, agentUuid: bUuid, clientType: "claude_code", status: "online", host: "b-box", cwd: "/b2", lastSeenAt: new Date(), capabilities: ["swarmWorker"],
       } });
       expect((await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true })).outcome).toBe("retrying");
-      expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "failed", failureReason: "no_capable_daemon", executionCwd: "/b" });
-      expect(await db.swarmAttempt.count({ where: { workerUuid: a2.workerUuid } })).toBe(1);
+      expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", executionCwd: "/b2", waitReason: null });
+      expect((await attemptOf(run.uuid, 2, 2)).connectionUuid).toBe(b2.uuid);
+      const moved = (await events(run.uuid)).filter((e) => e.type === "worker_place_changed");
+      expect(moved).toHaveLength(1);
+      expect(moved[0].payload).toMatchObject({ attempt: 2, from: { host: "b-box", cwd: "/b" }, to: { host: "b-box", cwd: "/b2" } });
+    });
+
+    describe("harden-swarm-dispatch-resilience: wait reasons and retry grace", () => {
+      const SEC = 1000;
+      const at = (ms: number) => new Date(Date.now() + ms);
+      /** Mark both agents' connections seen at `now` (the sweep judges presence by its own clock). */
+      const seen = async (now: Date, b: "online" | "offline" = "online") => {
+        await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: now } });
+        await db.daemonConnection.update({ where: { uuid: bConnection }, data: { status: b, lastSeenAt: now } });
+      };
+      const waitEvents = async (runUuid: string, workerUuid: string) =>
+        (await events(runUuid)).filter((e) => e.type === "worker_waiting" && e.workerUuid === workerUuid);
+
+      it("a queued worker outlives dispatchWaitSec and is dispatched after W1 ends; a legacy unclassified row is not failed", async () => {
+        const proposed = await svc.proposePlan(agent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, dispatchWaitSec: 600 } });
+        await db.swarmRun.update({ where: { uuid: proposed.uuid }, data: { maxWorkers: 1 } });
+        await svc.confirmPlan({ ...user }, proposed.uuid, { planVersion: 1, idempotencyKey: key() });
+        const [w1, w2] = [await workerOf(proposed.uuid, 1), await workerOf(proposed.uuid, 2)];
+        expect(w1.status).toBe("dispatched");
+        expect(w2).toMatchObject({ status: "pending", waitReason: "queued", dispatchWaitStartedAt: null });
+        // Legacy row from before the migration: no reason and an expired clock, at full concurrency.
+        await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { waitReason: null, dispatchWaitStartedAt: at(-3600 * SEC) } });
+        const a1 = await attemptOf(proposed.uuid, 1);
+        await dsp.receivedAttempt(agent(), a1.uuid, { connectionUuid });
+        await ack(a1.uuid);
+        for (const minutes of [1, 11, 20]) {
+          const now = at(minutes * MIN);
+          await seen(now);
+          await db.swarmAttempt.update({ where: { uuid: a1.uuid }, data: { lastHeartbeatAt: now, deadlineAt: new Date(now.getTime() + MIN) } });
+          expect(await dsp.sweepSwarm({ now })).toMatchObject({ waitTimeouts: 0 });
+          expect(await workerOf(proposed.uuid, 2)).toMatchObject({ status: "pending", waitReason: "queued", dispatchWaitStartedAt: null });
+        }
+        // The first pass (confirm) and the legacy reset each moved the worker INTO queued; repeated
+        // sweeps that find it queued write nothing more.
+        const queuedEvents = await waitEvents(proposed.uuid, w2.uuid);
+        expect(queuedEvents.every((e) => (e.payload as { waitReason: string }).waitReason === "queued")).toBe(true);
+        expect(queuedEvents).toHaveLength(2);
+        // The list summary counts it as queued, never as attention.
+        const [listed] = await svc.listRunsForIdea({ ...user }, (await db.swarmRun.findUniqueOrThrow({ where: { uuid: proposed.uuid } })).rootIdeaUuid);
+        expect(listed).toMatchObject({ waitingCounts: { queued: 1, executor_offline: 0 }, attentionCount: 0 });
+        // W1 ends: W2 is dispatched.
+        await svc.cancelWorker({ ...user }, w1.uuid);
+        await dsp.dispatchPending(companyUuid, proposed.uuid);
+        expect((await workerOf(proposed.uuid, 2)).status).toBe("dispatched");
+      });
+
+      it("worker_waiting is written once per transition: queued -> executor_offline -> queued gives three events", async () => {
+        const proposed = await svc.proposePlan(agent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+        await db.swarmRun.update({ where: { uuid: proposed.uuid }, data: { maxWorkers: 1 } });
+        await svc.confirmPlan({ ...user }, proposed.uuid, { planVersion: 1, idempotencyKey: key() });
+        const w2 = await workerOf(proposed.uuid, 2);
+        await dsp.dispatchPending(companyUuid, proposed.uuid);
+        await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
+        await dsp.dispatchPending(companyUuid, proposed.uuid);
+        await dsp.dispatchPending(companyUuid, proposed.uuid);
+        expect(await workerOf(proposed.uuid, 2)).toMatchObject({ waitReason: "executor_offline" });
+        const offline = await workerOf(proposed.uuid, 2);
+        expect(offline.offlineSince).not.toBeNull();
+        expect(offline.dispatchWaitStartedAt).not.toBeNull();
+        await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
+        await dsp.dispatchPending(companyUuid, proposed.uuid);
+        const waits = await waitEvents(proposed.uuid, w2.uuid);
+        expect(waits.map((e) => (e.payload as { waitReason: string }).waitReason)).toEqual(["queued", "executor_offline", "queued"]);
+        expect(waits.map((e) => (e.payload as { seq: number }).seq)).toEqual([1, 2, 3]);
+        expect(waits[1].payload).toMatchObject({ workerUuid: w2.uuid, executorAgentUuid: agentUuid, attempt: 0 });
+        expect(await workerOf(proposed.uuid, 2)).toMatchObject({ waitReason: "queued", dispatchWaitStartedAt: null, offlineSince: null });
+        // The main worker waited executor_offline: the legacy run-level event is recorded once.
+        const legacy = (await events(proposed.uuid)).filter((e) => e.type === "no_capable_daemon");
+        expect(legacy).toHaveLength(1);
+        expect(legacy[0].payload).toMatchObject({ executorAgentUuid: agentUuid });
+      });
+
+      it("a fully delegated run with the main agent offline writes no run-level no_capable_daemon", async () => {
+        await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
+        const run = await startRun({ ...PLAN, candidateAgentUuids: [bUuid], workers: PLAN.workers.map((w) => ({ ...w, executorAgentUuid: bUuid })) });
+        expect((await workerOf(run.uuid, 1)).status).toBe("dispatched");
+        expect((await events(run.uuid)).some((e) => e.type === "no_capable_daemon")).toBe(false);
+      });
+
+      it("a delegated retry waits executor_offline and is dispatched when B reconnects within the grace", async () => {
+        const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
+        const a2 = await attemptOf(run.uuid, 2);
+        await db.daemonConnection.update({ where: { uuid: bConnection }, data: { status: "offline" } });
+        expect((await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true })).outcome).toBe("retrying");
+        expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "retrying", waitReason: "executor_offline" });
+        const now = at(120 * SEC);
+        await seen(now);
+        await dsp.sweepSwarm({ now });
+        expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", currentAttempt: 2, waitReason: null, offlineSince: null });
+        expect((await attemptOf(run.uuid, 2, 2)).connectionUuid).toBe(bConnection);
+      });
+
+      it("grace expiry fails the delegated retry no_capable_daemon_timeout naming B, the reason and the deadline", async () => {
+        const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
+        const a2 = await attemptOf(run.uuid, 2);
+        await db.daemonConnection.update({ where: { uuid: bConnection }, data: { status: "offline" } });
+        await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true });
+        let now = at(200 * SEC);
+        await seen(now, "offline");
+        await dsp.sweepSwarm({ now });
+        expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "retrying", waitReason: "executor_offline" });
+        now = at(245 * SEC);
+        await seen(now, "offline");
+        expect((await dsp.sweepSwarm({ now })).waitTimeouts).toBe(1);
+        const w2 = await workerOf(run.uuid, 2);
+        expect(w2).toMatchObject({ status: "failed", failureReason: "no_capable_daemon_timeout" });
+        const failed = (await events(run.uuid)).find((e) => e.type === "worker_failed" && e.workerUuid === w2.uuid)!;
+        expect(failed.payload).toMatchObject({ executorAgentUuid: bUuid, waitReason: "executor_offline", deadline: "grace" });
+      });
+
+      it("a read-only retry pinned to cwd1 waits instead of moving to cwd2", async () => {
+        const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
+        const a2 = await attemptOf(run.uuid, 2);
+        const instance = await db.agentInstance.create({ data: { companyUuid, agentUuid: bUuid, host: "b-box", cwd: "/b" } });
+        await db.task.update({ where: { uuid: taskUuid }, data: { assigneeType: "agent_instance", assigneeUuid: instance.uuid } });
+        await db.daemonConnection.update({ where: { uuid: bConnection }, data: { status: "offline" } });
+        await db.daemonConnection.create({ data: {
+          companyUuid, agentUuid: bUuid, clientType: "claude_code", status: "online", host: "b-box", cwd: "/b2", lastSeenAt: new Date(), capabilities: ["swarmWorker"],
+        } });
+        expect((await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true })).outcome).toBe("retrying");
+        expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "retrying", waitReason: "executor_offline", executionCwd: "/b" });
+        expect((await events(run.uuid)).some((e) => e.type === "worker_place_changed")).toBe(false);
+      });
+
+      describe("writable delegate in A's repository", () => {
+        beforeEach(async () => {
+          await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker", GIT] } });
+          await db.daemonConnection.update({ where: { uuid: bConnection }, data: { host: "box", cwd: "/repo-wt", capabilities: ["swarmWorker", GIT] } });
+        });
+
+        const retryAwaitingExit = async () => {
+          const run = await startRun(delegated({ ...WRITABLE, maxAttemptsPerWorker: 3, dispatchWaitSec: 1800 }));
+          const a2 = await attemptOf(run.uuid, 2);
+          // The process tree is not confirmed gone: the retry must wait for the old writer.
+          expect((await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: false })).outcome).toBe("retrying");
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "retrying", waitReason: "exit_confirm" });
+          return { run, a2 };
+        };
+
+        it("exit_confirm beyond 240 s with the executor online is bound only by dispatchWaitSec", async () => {
+          const { run } = await retryAwaitingExit();
+          let now = at(400 * SEC);
+          await seen(now);
+          await dsp.sweepSwarm({ now });
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "retrying", waitReason: "exit_confirm" });
+          now = at(1805 * SEC);
+          await seen(now);
+          await dsp.sweepSwarm({ now });
+          const w2 = await workerOf(run.uuid, 2);
+          expect(w2).toMatchObject({ status: "failed", failureReason: "no_capable_daemon_timeout" });
+          const failed = (await events(run.uuid)).find((e) => e.type === "worker_failed" && e.workerUuid === w2.uuid)!;
+          expect(failed.payload).toMatchObject({ waitReason: "exit_confirm", deadline: "total" });
+        });
+
+        it("exit_confirm for 300 s, then executor_offline, then a reconnect within 240 s dispatches attempt 2", async () => {
+          const { run, a2 } = await retryAwaitingExit();
+          const startedAt = (await workerOf(run.uuid, 2)).dispatchWaitStartedAt!;
+          let now = at(300 * SEC);
+          await seen(now, "offline");
+          await dsp.sweepSwarm({ now });
+          const offline = await workerOf(run.uuid, 2);
+          expect(offline).toMatchObject({ status: "retrying", waitReason: "executor_offline" });
+          // The total clock is kept across counting reasons; the grace starts at the move.
+          expect(offline.dispatchWaitStartedAt!.getTime()).toBe(startedAt.getTime());
+          expect(offline.offlineSince!.getTime()).toBe(now.getTime());
+          now = at(500 * SEC);
+          await seen(now, "offline");
+          await dsp.sweepSwarm({ now });
+          expect((await workerOf(run.uuid, 2)).status).toBe("retrying");
+          await db.swarmAttempt.update({ where: { uuid: a2.uuid }, data: { exitConfirmedAt: now } });
+          now = at(520 * SEC);
+          await seen(now);
+          await dsp.sweepSwarm({ now });
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", currentAttempt: 2 });
+          expect((await attemptOf(run.uuid, 2, 2)).connectionUuid).toBe(bConnection);
+        });
+
+        it("the repository reference ignores A's stale offline row and waits main_place_pending with A offline", async () => {
+          const run = await startRun(delegated({ ...WRITABLE, maxAttemptsPerWorker: 3 }));
+          // A's newer online row reports the current gitCommonDir; an older offline row a stale one.
+          await db.daemonConnection.create({ data: {
+            companyUuid, agentUuid, clientType: "codex", status: "offline", host: "box", cwd: "/repo",
+            lastSeenAt: new Date(Date.now() - 10 * MIN), capabilities: ["swarmWorker", "gitCommonDir=/old/.git"],
+          } });
+          const a2 = await attemptOf(run.uuid, 2);
+          expect((await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true })).outcome).toBe("retrying");
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", currentAttempt: 2 });
+          // A goes offline: B's next retry waits for A's place instead of comparing the stale row.
+          const a2b = await attemptOf(run.uuid, 2, 2);
+          await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
+          await dsp.reportAttemptExit(asB(), a2b.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true });
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "retrying", waitReason: "main_place_pending" });
+        });
+      });
     });
 
     it("a dispatch-time failure decided outside the run lock never kills a worker a concurrent pass just dispatched (review M1)", async () => {
@@ -1483,6 +1739,64 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
         await expect(dsp.reportWorktreeState(asB(), w1.uuid, { state: "retained" })).rejects.toMatchObject({ swarmCode: "not_found" });
       });
 
+      describe("swarm_cleanup after finalize (harden-swarm-dispatch-resilience D9)", () => {
+        const toAggregating = async (runUuid: string, createdAt = new Date()) => {
+          await db.swarmWorker.updateMany({ where: { runUuid }, data: { status: "succeeded" } });
+          await db.swarmAttempt.updateMany({ where: { runUuid }, data: { status: "succeeded", endedAt: new Date() } });
+          await db.swarmRun.update({ where: { uuid: runUuid }, data: { status: "aggregating" } });
+          const run = await db.swarmRun.findUniqueOrThrow({ where: { uuid: runUuid } });
+          await db.swarmRunEvent.create({ data: {
+            companyUuid, runUuid, seq: run.nextEventSeq, type: "completed", dedupeKey: `swarm-complete:${runUuid}`,
+            actorType: "system", actorUuid: "system", actorLabel: "Chorus", payload: {}, createdAt,
+          } });
+          await db.swarmRun.update({ where: { uuid: runUuid }, data: { nextEventSeq: run.nextEventSeq + 1 } });
+        };
+        const cleanups = () => controls.filter((c) => c.command === "swarm_cleanup");
+
+        // Listen on B's control channel too (the suite only listens on A's).
+        const onB = (event: Record<string, unknown>) => { controls.push(event); };
+        beforeEach(() => { eventBus.on(`control:${bConnection}`, onB); });
+        afterEach(() => {
+          eventBus.off(`control:${bConnection}`, onB);
+          dsp.setRevokedExecutorsForRun(null);
+        });
+
+        it("finalize sends swarm_cleanup to A's and B's online connections on the run's host only, never as an interrupt", async () => {
+          const run = await startRun(delegated(WRITABLE));
+          // Noise: B offline elsewhere, B online on another host, and an unrelated agent online on the host.
+          await db.daemonConnection.create({ data: { companyUuid, agentUuid: bUuid, clientType: "codex", status: "offline", host: "box", cwd: "/old", lastSeenAt: new Date(Date.now() - 10 * MIN), capabilities: ["swarmWorker"] } });
+          await db.daemonConnection.create({ data: { companyUuid, agentUuid: bUuid, clientType: "codex", status: "online", host: "far", cwd: "/x", lastSeenAt: new Date(), capabilities: ["swarmWorker"] } });
+          const stranger = (await db.agent.create({ data: { companyUuid, name: "Stranger", ownerUuid: userUuid, roles: [], permissions: [] } })).uuid;
+          await db.daemonConnection.create({ data: { companyUuid, agentUuid: stranger, clientType: "codex", status: "online", host: "box", cwd: "/repo", lastSeenAt: new Date(), capabilities: ["swarmWorker"] } });
+          await toAggregating(run.uuid);
+          controls = [];
+          await svc.finalizeRun(agent(), run.uuid, { status: "partially_failed", summary: [] });
+          expect(cleanups().map((c) => c.targetConnectionUuid).sort()).toEqual([bConnection, connectionUuid].sort());
+          expect(cleanups()[0]).toEqual({ type: "control", command: "swarm_cleanup", targetConnectionUuid: expect.any(String), entityType: "swarm_run", entityUuid: run.uuid });
+          expect(controls.some((c) => c.command === "interrupt")).toBe(false);
+          // B's daemon removes the merged tree and its `removed` report is accepted.
+          const w2 = await workerOf(run.uuid, 2);
+          await db.swarmWorker.update({ where: { uuid: w2.uuid }, data: { worktreePath: "/repo-wt/.chorus/swarm-worktrees/x/2", worktreeState: "merged" } });
+          expect(await dsp.reportWorktreeState(asB(), w2.uuid, { state: "removed" })).toMatchObject({ worktreeState: "removed", changed: true });
+        });
+
+        it("a revoked executor gets no swarm_cleanup (hook stub); the auto-finalize path sends it too; offline is skipped", async () => {
+          const run = await startRun(delegated(WRITABLE));
+          await toAggregating(run.uuid, new Date(Date.now() - 25 * 60 * MIN));
+          dsp.setRevokedExecutorsForRun(({ runUuid }) => new Set(runUuid === run.uuid ? [bUuid] : []));
+          controls = [];
+          expect(await svc.autoFinalizeStaleRuns()).toBe(1);
+          expect(cleanups().map((c) => c.targetConnectionUuid)).toEqual([connectionUuid]);
+          // Offline connections are skipped and nothing throws.
+          dsp.setRevokedExecutorsForRun(null);
+          await db.daemonConnection.updateMany({ where: { companyUuid }, data: { status: "offline" } });
+          expect(await dsp.notifyExecutorCleanup({ companyUuid, runUuid: run.uuid })).toEqual([]);
+          // A read-only run is never cleaned up.
+          const readonly = await startRun(delegated());
+          expect(await dsp.notifyExecutorCleanup({ companyUuid, runUuid: readonly.uuid })).toEqual([]);
+        });
+      });
+
       const mismatch = async (setup: () => Promise<unknown>, expected: string) => {
         await setup();
         const run = await startRun(delegated(WRITABLE));
@@ -1518,7 +1832,9 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
         const run = await startRun(delegated(WRITABLE));
         expect(run.executionHost).toBeNull();
         expect((await workerOf(run.uuid, 2)).status).toBe("pending");
-        expect((await dsp.dispatchPending(companyUuid, run.uuid)).waiting).toBe("no_capable_daemon");
+        expect((await dsp.dispatchPending(companyUuid, run.uuid)).dispatched).toHaveLength(0);
+        expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "pending", waitReason: "main_place_pending" });
+        expect(await workerOf(run.uuid, 1)).toMatchObject({ status: "pending", waitReason: "executor_offline" });
         await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
         const fresh = await db.swarmRun.findFirstOrThrow({ where: { uuid: run.uuid } });
         // Both workers dispatch now: A on its own connection, B on its linked worktree.

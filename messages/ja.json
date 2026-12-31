@@ -2693,7 +2693,10 @@
       "stalled": "応答が止まりました。回復しない場合、Chorus が自動で再試行します。",
       "offline": "担当のコンピューターがオフラインです。再接続すると作業が再開します。",
       "waiting_daemon": "空いているエージェントのコンピューターが引き受けるのを待っています。",
-      "retrying": "前回の試行が途中で終わったため、再試行しています。"
+      "retrying": "前回の試行が途中で終わったため、再試行しています。",
+      "executor_offline": "実行エージェントのデーモンがオフラインです。デーモンが再接続するとディスパッチされます。",
+      "main_place_pending": "同じリポジトリで開始する前に、メインエージェントのデーモンを待っています。",
+      "exit_confirm": "再試行の前に、前回の試行の終了を待っています。"
     },
     "attemptStatus": {
       "dispatched": "ディスパッチ済み",
@@ -2742,7 +2745,11 @@
       "swarm_delegation_dispatched": "委任済み",
       "revoked_merge_authorized": "取り消しブランチのマージ許可",
       "revoked_branch_head": "保持ブランチ検証済み",
-      "revoked_branch_unverified": "保持ブランチ未検証"
+      "revoked_branch_unverified": "保持ブランチ未検証",
+      "worker_waiting": "待機中",
+      "worker_place_changed": "ワーカーが移動",
+      "readonly_head_mismatch": "コミットが異なる",
+      "readonly_head_divergence": "ワーカー間でコミットが異なる"
     },
     "eligibility": {
       "checking": "Swarm が利用できるか確認しています…",
@@ -2857,7 +2864,19 @@
       "close": "閉じる",
       "started": "Swarm を開始しました",
       "confirmed": "Swarm の計画を確認しました",
-      "cancelled": "Swarm の計画をキャンセルしました"
+      "cancelled": "Swarm の計画をキャンセルしました",
+      "reconfirm": {
+        "title": "この計画は前回の確認後に変更されました。実行前にもう一度確認してください。",
+        "change": "{worker}: {from} → {to}",
+        "removed": "{worker}（削除済み）: {from} → {to}",
+        "poolAdded": "候補エージェントに追加: {agents}",
+        "escalation": {
+          "mode": "ワーカーがコードを変更できるようになりました",
+          "limits": "上限が引き上げられました",
+          "budget": "予算が引き上げられました"
+        },
+        "stale": "計画が変更されました。確認する前にもう一度見直してください。"
+      }
     },
     "planSummary": {
       "workerCount": "ワーカー {count} 人",
@@ -2895,7 +2914,10 @@
         "stalled": "{worker} の応答が止まりました。Chorus が自動で再試行します。",
         "offline": "{worker} のコンピューターがオフラインです。再接続すると再開します。",
         "waiting_daemon": "{worker} は空いているエージェントのコンピューターを待っています。",
-        "retrying": "{worker} は途中で終わったため、再試行しています。"
+        "retrying": "{worker} は途中で終わったため、再試行しています。",
+        "executor_offline": "{worker} は実行エージェントのデーモンの再接続を待っています。",
+        "main_place_pending": "{worker} はメインエージェントのデーモンを待っています。",
+        "exit_confirm": "{worker} は前回の試行の終了を待っています。"
       },
       "needsConfirmation": "{agent} がワーカー {count} 人の計画を提案しました。確認すると Swarm が始まります。",
       "doneWithFailures": "ワーカー {count} 人が完了しませんでした。ほかの結果は下にあります。",
@@ -3024,7 +3046,10 @@
       "executor_revoked": "{worker} の実行エージェントが権限を失いました",
       "revoked_merge_authorized": "所有者が {worker} の保持ブランチのマージを許可しました",
       "revoked_branch_head": "デーモンが {worker} の保持ブランチの最終コミットを検証しました",
-      "revoked_branch_unverified": "デーモンは {worker} の保持ブランチを検証できませんでした"
+      "revoked_branch_unverified": "デーモンは {worker} の保持ブランチを検証できませんでした",
+      "worker_place_changed": "{worker} は実行エージェントの別の作業ディレクトリに移動しました",
+      "readonly_head_mismatch": "{worker} は計画のベースコミットとは異なるコミットを読みました",
+      "readonly_head_divergence": "ワーカーが異なるコミットを読みました"
     },
     "cancel": {
       "run": "実行をキャンセル",
@@ -3189,6 +3214,22 @@
       "verifiedSha": "検証済みコミット：{sha}",
       "pending": "実行エージェントのデーモンがブランチの最終コミットを報告するのを待っています。検証後にマージを許可できます。",
       "noCommits": "このブランチには実行のベース以降のコミットがないため、マージするものはありません。"
+    },
+    "wait": {
+      "label": "待機中",
+      "queued": "順番待ち",
+      "executor_offline": "{executor} のデーモンを待っています",
+      "main_place_pending": "メインエージェントを待っています",
+      "exit_confirm": "前回の試行の終了を待っています",
+      "unknown": "待機中"
+    },
+    "headDrift": {
+      "mismatch": "コミット {actual} を読みましたが、計画は {expected} から開始します。",
+      "divergence": "ワーカーが異なるコミットを読みました: {heads}",
+      "divergenceItem": "{head}（{workers}）"
+    },
+    "poolCap": {
+      "reached": "1 つのスウォームに参加できるのはメインエージェントを含めて最大 {max} エージェントです。追加するには 1 つ選択を解除してください。"
     }
   },
   "ideaTeamSection": {

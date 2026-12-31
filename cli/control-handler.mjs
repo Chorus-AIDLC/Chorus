@@ -87,6 +87,9 @@ const SELF_ANCHORED_ENTITY_TYPES = new Set(["idea", "daemon_session"]);
  *                                            live child for a self-anchored entity type, to
  *                                            close a server-side `running` turn that nothing
  *                                            else would ever close.
+ *   swarmCleanup?: (runUuid: string) => unknown,  harden-swarm-dispatch-resilience D9: run the
+ *                                            receiving agent's worktree cleanup pass for one run
+ *                                            on a `swarm_cleanup` command (never an interrupt).
  *   logger?: { info(m:string):void, warn(m:string):void, error(m:string):void },
  * }} deps
  * @returns {(event: any) => void}  The onControl callback (synchronous, non-throwing).
@@ -100,6 +103,7 @@ export function createControlHandler(deps) {
   const deliverTurn = deps.deliverTurn;
   const advanceTurn = deps.advanceTurn;
   const handleDirectoryRequest = deps.handleDirectoryRequest;
+  const swarmCleanup = deps.swarmCleanup;
   const reportDirectoryRequest = deps.reportDirectoryRequest;
   const logger = deps.logger ?? NOOP_LOGGER;
 
@@ -125,7 +129,8 @@ export function createControlHandler(deps) {
         event.command !== "interrupt" &&
         event.command !== "resume" &&
         event.command !== "deliver_turn" &&
-        event.command !== "browse_directory"
+        event.command !== "browse_directory" &&
+        event.command !== "swarm_cleanup"
       ) {
         // Forward-compatible: the wire enum may grow.
         logger.warn(`[Chorus] control command "${event.command}" not supported; ignoring`);
@@ -143,6 +148,25 @@ export function createControlHandler(deps) {
           `[Chorus] control: ignoring ${command} for connection ${targetConnectionUuid} ` +
             `(this daemon is ${myConnectionUuid ?? "<unregistered>"})`
         );
+        return;
+      }
+
+      // --- swarm_cleanup (harden-swarm-dispatch-resilience D9 / I-1): one-way, never an
+      //     interrupt. Run this agent's worktree cleanup pass for ONE run (merged + clean +
+      //     unlocked trees only; a live attempt's tree is locked and kept), then return. ---
+      if (command === "swarm_cleanup") {
+        if (entityType !== "swarm_run" || typeof entityUuid !== "string" || !entityUuid) {
+          logger.warn("[Chorus] control: swarm_cleanup missing its swarm_run entity; ignoring");
+          return;
+        }
+        logger.info(`[Chorus] control: swarm_cleanup for run ${entityUuid}`);
+        try {
+          Promise.resolve(swarmCleanup?.(entityUuid)).catch((err) => {
+            logger.warn(`[Chorus] control: swarm_cleanup failed for run ${entityUuid}: ${err}`);
+          });
+        } catch (err) {
+          logger.warn(`[Chorus] control: swarm_cleanup failed for run ${entityUuid}: ${err}`);
+        }
         return;
       }
 

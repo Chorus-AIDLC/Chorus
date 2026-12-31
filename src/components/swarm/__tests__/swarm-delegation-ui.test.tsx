@@ -323,11 +323,13 @@ describe("Executor column", () => {
     }
   });
 
-  it("executorsChangedInLatestPlan only flags an executor change in the latest plan update", () => {
+  it("executorsChangedInLatestPlan (compat shim) returns the server's escalation since the latest confirmation", () => {
     const created = event(1, "plan_created", { payload: { workers: [{ executorAgentUuid: A }, { executorAgentUuid: W }] } });
-    expect(executorsChangedInLatestPlan([created])).toBe(false);
-    expect(executorsChangedInLatestPlan([created, event(2, "plan_updated", { payload: { workers: [{ executorAgentUuid: A }, { executorAgentUuid: W }] } })])).toBe(false);
-    expect(executorsChangedInLatestPlan([created, event(2, "plan_updated", { payload: { workers: [{ executorAgentUuid: A }, { executorAgentUuid: LEO }] } })])).toBe(true);
+    expect(executorsChangedInLatestPlan([created])).toBeNull();
+    expect(executorsChangedInLatestPlan([created, event(2, "plan_updated", { payload: { escalated: false, workers: [] } })])).toBeNull();
+    expect(executorsChangedInLatestPlan([created, event(2, "plan_updated", {
+      payload: { escalated: true, executorChanges: [{ workerKey: "k2", workerIndex: 2, goal: "g", from: W, to: LEO }], workers: [] },
+    })])?.changes).toEqual([expect.objectContaining({ workerKey: "k2", from: W, to: LEO })]);
   });
 });
 

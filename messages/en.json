@@ -2693,7 +2693,10 @@
       "stalled": "Stopped responding. Chorus retries it automatically if it does not recover.",
       "offline": "Its computer went offline. The work resumes when it reconnects.",
       "waiting_daemon": "Waiting for a free agent computer to pick it up.",
-      "retrying": "The last try ended early. It is being retried."
+      "retrying": "The last try ended early. It is being retried.",
+      "executor_offline": "Its executor's daemon is offline. It is dispatched when the daemon reconnects.",
+      "main_place_pending": "Waiting for the main agent's daemon before it can start in the same repository.",
+      "exit_confirm": "Waiting for the previous attempt to exit before it retries."
     },
     "attemptStatus": {
       "dispatched": "Dispatched",
@@ -2742,7 +2745,11 @@
       "swarm_delegation_dispatched": "delegated",
       "revoked_merge_authorized": "revoked merge allowed",
       "revoked_branch_head": "retained branch verified",
-      "revoked_branch_unverified": "retained branch not verified"
+      "revoked_branch_unverified": "retained branch not verified",
+      "worker_waiting": "Waiting",
+      "worker_place_changed": "Worker moved",
+      "readonly_head_mismatch": "Different commit",
+      "readonly_head_divergence": "Workers on different commits"
     },
     "eligibility": {
       "checking": "Checking whether a swarm is available…",
@@ -2857,7 +2864,19 @@
       "close": "Close",
       "started": "Swarm started",
       "confirmed": "Swarm plan confirmed",
-      "cancelled": "Swarm plan cancelled"
+      "cancelled": "Swarm plan cancelled",
+      "reconfirm": {
+        "title": "This plan changed since it was last confirmed. Confirm it again before it runs.",
+        "change": "{worker}: {from} → {to}",
+        "removed": "{worker} (removed): {from} → {to}",
+        "poolAdded": "Added to the candidate agents: {agents}",
+        "escalation": {
+          "mode": "Workers may now change code",
+          "limits": "Higher limits",
+          "budget": "Higher budget"
+        },
+        "stale": "The plan changed. Review it again before you confirm."
+      }
     },
     "planSummary": {
       "workerCount": "{count, plural, one {# worker} other {# workers}}",
@@ -2895,7 +2914,10 @@
         "stalled": "{worker} stopped responding. Chorus retries it automatically.",
         "offline": "{worker}'s computer is offline. It resumes when the computer reconnects.",
         "waiting_daemon": "{worker} is waiting for a free agent computer.",
-        "retrying": "{worker} ended early and is being retried."
+        "retrying": "{worker} ended early and is being retried.",
+        "executor_offline": "{worker} is waiting for its executor's daemon to reconnect.",
+        "main_place_pending": "{worker} is waiting for the main agent's daemon.",
+        "exit_confirm": "{worker} is waiting for its previous attempt to exit."
       },
       "needsConfirmation": "{agent} proposed a plan with {count, plural, one {# worker} other {# workers}}. Review it to start the swarm.",
       "doneWithFailures": "{count, plural, one {# worker} other {# workers}} did not finish. The other results are below.",
@@ -3024,7 +3046,10 @@
       "executor_revoked": "{worker}'s executor lost access",
       "revoked_merge_authorized": "The owner allowed merging {worker}'s kept branch",
       "revoked_branch_head": "The daemon verified the final commit of {worker}'s kept branch",
-      "revoked_branch_unverified": "The daemon could not verify {worker}'s kept branch"
+      "revoked_branch_unverified": "The daemon could not verify {worker}'s kept branch",
+      "worker_place_changed": "{worker} moved to another working directory of its executor",
+      "readonly_head_mismatch": "{worker} read a different commit than the plan's base commit",
+      "readonly_head_divergence": "Workers read different commits"
     },
     "cancel": {
       "run": "Cancel run",
@@ -3189,6 +3214,22 @@
       "verifiedSha": "Verified commit: {sha}",
       "pending": "Waiting for the executor's daemon to report the branch's final commit. The merge can be allowed once it is verified.",
       "noCommits": "The branch has no commit beyond the run's base, so there is nothing to merge."
+    },
+    "wait": {
+      "label": "Waiting",
+      "queued": "Queued",
+      "executor_offline": "Waiting for {executor}'s daemon",
+      "main_place_pending": "Waiting for the main agent",
+      "exit_confirm": "Waiting for the previous attempt to exit",
+      "unknown": "Waiting"
+    },
+    "headDrift": {
+      "mismatch": "Read commit {actual}, but the plan starts from {expected}.",
+      "divergence": "Workers read different commits: {heads}",
+      "divergenceItem": "{head} ({workers})"
+    },
+    "poolCap": {
+      "reached": "At most {max} agents per swarm, the main agent included. Unselect one to add another."
     }
   },
   "ideaTeamSection": {

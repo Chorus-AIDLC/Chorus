@@ -14,6 +14,7 @@ import {
   createSwarmWorkerDispatcher, prepareSwarmAttempt, reconcileSwarmAttemptsOnStart, reportSwarmExit,
   readClaudeSettingsEnv, swarmCapabilities, SwarmPrepareError, SWARM_READONLY_ONLY_CAPABILITY,
   compareProcessIdentity, identifyPid, readBootId, readProcessStartTime, parseCLstart, isSwarmReadonlyOnlyMode,
+  readGitHead,
 } from "../swarm-worker.mjs";
 import { classifySelfCheck, createClaudeReadonlyLadder, startSelfCheckMcpServer } from "../swarm-selfcheck.mjs";
 import { parseScopedAnchor } from "../session-anchor.mjs";
@@ -50,6 +51,46 @@ describe("capability + anchor", () => {
     expect(parseScopedAnchor("swarm:3f2a:0")).toBeNull();
     expect(parseScopedAnchor("swarm:3f2a")).toBeNull();
     expect(parseScopedAnchor("swarm:a:b:1")).toBeNull();
+  });
+});
+
+describe("read-only HEAD report (harden-swarm-dispatch-resilience D8)", () => {
+  it("readGitHead returns the cwd's HEAD in a git repository and null outside one", () => {
+    const repo = mkdtempSync(join(tmpdir(), "chorus-head-"));
+    const plain = mkdtempSync(join(tmpdir(), "chorus-nohead-"));
+    try {
+      const git = (...args) => spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" } });
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "init");
+      const head = git("rev-parse", "HEAD").stdout.trim();
+      expect(readGitHead(repo)).toBe(head);
+      expect(readGitHead(plain)).toBeNull();
+      expect(readGitHead(repo, { exec: () => { throw new Error("no git"); } })).toBeNull();
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(plain, { recursive: true, force: true });
+    }
+  });
+
+  it("a read-only attempt reports startHead from its runtime cwd (null outside git); the ack carries it", async () => {
+    const seen = [];
+    const prepared = await prepareSwarmAttempt({
+      payload: swarmPayload(), creds: CREDS, cwd: "/repo", backend: "codex",
+      readHead: (cwd) => { seen.push(cwd); return "def5678def5678def5678def5678def5678def56"; },
+    });
+    try {
+      expect(seen).toEqual(["/repo"]);
+      expect(prepared.startHead).toBe("def5678def5678def5678def5678def5678def56");
+      expect(prepared.worktree).toBeNull();
+    } finally {
+      prepared.cleanup();
+    }
+    const none = await prepareSwarmAttempt({ payload: swarmPayload(), creds: CREDS, cwd: "/tmp", backend: "codex", readHead: () => null });
+    try {
+      expect(none.startHead).toBeNull();
+    } finally {
+      none.cleanup();
+    }
   });
 });
 

@@ -1103,8 +1103,11 @@ export function createSwarmWorktreeManager(deps = {}) {
 
   /**
    * Remove the recorded worktrees the server marks `merged` (clean + idle only); report
-   * every kept one that the server should list as retained. Runs at daemon start and after
-   * a `swarm_run_completed` wake. Never throws; returns per-worktree outcomes.
+   * every kept one that the server should list as retained. Runs at daemon start, after a
+   * `swarm_run_completed` wake and on a `swarm_cleanup` control command for one run
+   * (harden-swarm-dispatch-resilience D9; `runUuid` filters the records). A removal whose
+   * report failed stays recorded (`removed_unreported`) and is re-reported next pass. Never
+   * throws; returns per-worktree outcomes.
    *
    * @param {{ rest: { getRun: (runUuid: string) => Promise<any>, reportWorktree?: (workerUuid: string, body: object) => Promise<any> },
    *   runUuid?: string|null }} params
@@ -1142,7 +1145,15 @@ export function createSwarmWorktreeManager(deps = {}) {
         if (state === "merged") {
           const removal = await removeIfSafe(record.path, { merged: true, repoRoot: record.repoRoot, logger, isRecordedAttempt, ...gitOpts, ...lockOpts });
           if (removal.removed || removal.reason === "missing") {
-            await rest.reportWorktree?.(record.workerUuid, { state: "removed" });
+            const report = await rest.reportWorktree?.(record.workerUuid, { state: "removed" });
+            if (report && report.ok === false) {
+              // harden-swarm-dispatch-resilience D9: the tree is gone but the server did not take
+              // the report (network error, server down). Keep the record, marked, so the next pass
+              // (the tree is then `missing`) re-sends `removed`; drop it only after ok: true.
+              store?.recordWorktree?.({ ...record, removedUnreported: true });
+              outcomes.push({ ...record, action: "removed_unreported" });
+              continue;
+            }
             store?.removeWorktree?.(record.path);
             outcomes.push({ ...record, action: "removed" });
             continue;
