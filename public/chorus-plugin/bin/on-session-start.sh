@@ -38,6 +38,14 @@ fi
 
 # Call chorus_checkin via MCP
 CHECKIN_RESULT=$("$API" mcp-tool "chorus_checkin" '{}' 2>/dev/null) || {
+  # A local state-dir failure (mkdir / permission) also fails mcp-tool; say so instead of blaming the network.
+  if ! STATE_ERR=$("$API" state-check 2>&1); then
+    "$API" hook-output \
+      "Chorus plugin: ${STATE_ERR#ERROR: }" \
+      "WARNING: Chorus is configured at ${CHORUS_URL} but the plugin cannot write its local state, so session lifecycle hooks will not function. This is a local filesystem problem, not a network problem: ${STATE_ERR#ERROR: }" \
+      "SessionStart"
+    exit 0
+  fi
   "$API" hook-output \
     "Chorus plugin: connection failed (${CHORUS_URL})" \
     "WARNING: Unable to reach Chorus at ${CHORUS_URL}. Session lifecycle hooks will not function." \
@@ -45,15 +53,22 @@ CHECKIN_RESULT=$("$API" mcp-tool "chorus_checkin" '{}' 2>/dev/null) || {
   exit 0
 }
 
+# The check-in can succeed without touching local state (CLI profile delegation),
+# so an unwritable state dir must not abort the hook below: warn and carry on.
+STATE_WARNING=""
+if ! STATE_ERR=$("$API" state-check 2>&1); then
+  STATE_WARNING="${STATE_ERR#ERROR: }"
+fi
+
 # Store owner info from checkin for SubagentStart hook to inject into sub-agent context
 if command -v jq >/dev/null 2>&1; then
   _OWNER_NAME=$(echo "$CHECKIN_RESULT" | jq -r '.agent.owner.name // empty' 2>/dev/null) || true
   _OWNER_EMAIL=$(echo "$CHECKIN_RESULT" | jq -r '.agent.owner.email // empty' 2>/dev/null) || true
   _OWNER_UUID=$(echo "$CHECKIN_RESULT" | jq -r '.agent.owner.uuid // empty' 2>/dev/null) || true
   if [ -n "$_OWNER_UUID" ]; then
-    "$API" state-set "owner_name" "$_OWNER_NAME"
-    "$API" state-set "owner_email" "$_OWNER_EMAIL"
-    "$API" state-set "owner_uuid" "$_OWNER_UUID"
+    "$API" state-set "owner_name" "$_OWNER_NAME" 2>/dev/null || true
+    "$API" state-set "owner_email" "$_OWNER_EMAIL" 2>/dev/null || true
+    "$API" state-set "owner_uuid" "$_OWNER_UUID" 2>/dev/null || true
   fi
 
   # Cache effective permissions for downstream hooks.
@@ -66,7 +81,7 @@ if command -v jq >/dev/null 2>&1; then
     | join(",")
   ' 2>/dev/null) || true
   if [ -n "$_PERMS" ]; then
-    "$API" state-set "agent_permissions" "$_PERMS"
+    "$API" state-set "agent_permissions" "$_PERMS" 2>/dev/null || true
   fi
 
 fi
@@ -158,6 +173,12 @@ else
 fi
 if [ -n "$MAIN_SESSION" ]; then
   USER_MSG="${USER_MSG} (resumed session)"
+fi
+if [ -n "$STATE_WARNING" ]; then
+  USER_MSG="${USER_MSG} — ${STATE_WARNING}"
+  CONTEXT="${CONTEXT}
+
+WARNING: the plugin cannot write its local state, so session lifecycle hooks that rely on it will not function. This is a local filesystem problem: ${STATE_WARNING}"
 fi
 
 "$API" hook-output "$USER_MSG" "$CONTEXT" "SessionStart"

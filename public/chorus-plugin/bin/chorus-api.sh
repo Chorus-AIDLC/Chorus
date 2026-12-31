@@ -72,10 +72,22 @@ api_call() {
 
 # Ensure state directory and file exist
 ensure_state() {
-  mkdir -p "$STATE_DIR"
+  local err
+  err=$(mkdir -p "$STATE_DIR" 2>&1) || die "cannot create state directory ${STATE_DIR}: ${err}. Check that it is writable."
   if [ ! -f "$STATE_FILE" ]; then
-    echo '{}' > "$STATE_FILE"
+    err=$( { echo '{}' > "$STATE_FILE"; } 2>&1 ) || die "cannot write ${STATE_FILE}: ${err}. Check that it is writable."
   fi
+}
+
+# Diagnostic behind `state-check`. An existing read-only state dir passes
+# ensure_state (nothing needs creating), so probe with a real temp file — the
+# same operation mcp-tool performs. Kept out of ensure_state so reads stay cheap
+# and keep working on a read-only dir.
+check_state() {
+  ensure_state
+  local probe
+  probe=$(mktemp "${STATE_DIR}/.probe.XXXXXX" 2>&1) || die "cannot write to state directory ${STATE_DIR}: ${probe}. Check that it is writable."
+  rm -f "$probe"
 }
 
 # ===== State Management =====
@@ -422,6 +434,7 @@ shift || true
 case "$cmd" in
   checkin)          cmd_checkin "$@" ;;
   mcp-tool)         cmd_mcp_tool "$@" ;;
+  state-check)      check_state ;;
   state-get)        state_get "${1:-}" ;;
   state-set)        state_set "${1:-}" "${2:-}" ;;
   state-delete)     state_delete "${1:-}" ;;
@@ -434,6 +447,7 @@ case "$cmd" in
     echo "Commands:"
     echo "  checkin                                Check connectivity with Chorus"
     echo "  mcp-tool <name> [args_json]            Call an MCP tool via JSON-RPC"
+    echo "  state-check                            Verify the local state dir is writable"
     echo "  state-get <key>                        Read from state.json"
     echo "  state-set <key> <value>                Write to state.json"
     echo "  state-delete <key>                     Delete key from state.json"
