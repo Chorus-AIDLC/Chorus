@@ -1,0 +1,17 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+const { chromium } = createRequire(import.meta.url)("/home/felix/.nvm/nvm-0.39.3/versions/node/v24.21.0/lib/node_modules/@playwright/mcp/node_modules/playwright-core");
+const env = Object.fromEntries(readFileSync(".env", "utf8").split("\n").filter(l => l.includes("=")).map(l => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1).replace(/^"|"$/g, "")]));
+const fx = JSON.parse(readFileSync("/tmp/e2e-fixture.json", "utf8")); const base = "http://localhost:8637";
+const b = await chromium.launch(); const p = await (await b.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
+await p.goto(base + "/login"); await p.locator("input").first().fill(env.DEFAULT_USER); await p.getByRole("button", { name: /continue|继续/i }).click();
+await p.locator("input[type=password]").fill(env.DEFAULT_PASSWORD); await p.getByRole("button", { name: /sign in|登录/i }).click(); await p.waitForURL(u => !u.pathname.startsWith("/login"));
+await p.goto(`${base}/projects/${fx.project}/dashboard?panel=${fx.idea}`); await p.getByTestId("swarm-runs-section").waitFor();
+const sa = p.getByTestId("swarm-runs-show-all"); if (await sa.count()) await sa.first().click().catch(() => {}); await p.waitForTimeout(1000);
+const row = p.locator(`[data-testid=swarm-run-row][title^="queuedOnly:"]`).first();
+const list = await row.getAttribute("data-health"); await row.click();
+await p.locator("[data-testid=swarm-progress]").first().waitFor({ timeout: 60000 }); await p.waitForTimeout(800);
+const modal = await p.getByTestId("swarm-run-status").first().getAttribute("data-health");
+const callouts = await p.getByTestId("swarm-callout").count();
+console.log(list === "running" && modal === "running" && callouts === 0 ? "PASS" : "FAIL", `queued retry: list=${list} modal=${modal} callouts=${callouts}`);
+await p.screenshot({ path: ".playwright-mcp/e2e-modal-queued.png" }); await b.close();
