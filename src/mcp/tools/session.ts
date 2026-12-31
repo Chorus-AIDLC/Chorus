@@ -68,7 +68,7 @@ export function registerSessionTools(server: McpServer, auth: AgentAuthContext) 
   server.registerTool(
     "chorus_get_session",
     {
-      description: "Get Session details and active checkins",
+      description: "Get Session details and active checkins. Reading does not count as activity.",
       inputSchema: z.object({
         sessionUuid: z.string().describe("Session UUID"),
       }),
@@ -235,7 +235,7 @@ export function registerSessionTools(server: McpServer, auth: AgentAuthContext) 
   server.registerTool(
     "chorus_session_heartbeat",
     {
-      description: "Session heartbeat (updates lastActiveAt)",
+      description: "Session heartbeat: records activity (updates lastActiveAt). Checkin, checkout and work reports with a sessionUuid do this too; reading a Session does not.",
       inputSchema: z.object({
         sessionUuid: z.string().describe("Session UUID"),
       }),

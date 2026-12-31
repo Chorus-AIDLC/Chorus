@@ -608,3 +608,19 @@ describe("chorus_list_tasks — ideaUuid filter", () => {
     );
   });
 });
+
+describe("chorus_update_task — session activity", () => {
+  it.each([
+    ["records activity on the agent's own session", AUTH.actorUuid, 1],
+    ["leaves another agent's session alone", "agent-other", 0],
+  ])("%s", async (_name, agentUuid, calls) => {
+    mockTaskService.getTaskByUuid.mockResolvedValue({ uuid: "task-1", status: "in_progress", projectUuid: "project-1", assigneeType: "agent", assigneeUuid: AUTH.actorUuid });
+    mockTaskService.updateTask.mockResolvedValue({ uuid: "task-1", status: "in_progress" });
+    mockSessionService.getSession.mockResolvedValue({ uuid: "session-1", name: "worker", agentUuid });
+
+    const result = await toolHandlers["chorus_update_task"]({ taskUuid: "task-1", title: "New", sessionUuid: "session-1" });
+
+    expect((result as { isError?: boolean }).isError).toBeFalsy();
+    expect(mockSessionService.heartbeatSession.mock.calls).toEqual(calls ? [["company-1", "session-1"]] : []);
+  });
+});

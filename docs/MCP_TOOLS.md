@@ -1083,7 +1083,11 @@ The persisted state space is exactly `{active, closed}`. There is no `inactive` 
 
 ### Implicit-heartbeat contract
 
-Every Session tool that takes a `sessionUuid` parameter and successfully resolves the session refreshes `lastActiveAt = now()` as a side effect of success — except when the session's `status='closed'`, in which case the refresh is skipped to preserve the historical timestamp. Tools covered: `chorus_get_session`, `chorus_close_session`, `chorus_reopen_session`, `chorus_session_checkin_task`, `chorus_session_checkout_task`, `chorus_session_heartbeat`. As a result, plugins do not need to send standalone heartbeats during normal operation — any other session tool call already counts as one. The `chorus_session_heartbeat` tool remains as an explicit keep-alive for idle sub-agents.
+Tools that work on a session record activity on it: they set `lastActiveAt = now()` when they succeed. These are `chorus_session_checkin_task`, `chorus_session_checkout_task`, `chorus_session_heartbeat` and `chorus_reopen_session`, and also `chorus_report_work` and `chorus_update_task` when they are called with a `sessionUuid`. `chorus_close_session` sets it one last time; after that a `closed` session keeps its timestamp until it is reopened.
+
+Reading does not count as activity: `chorus_get_session` and `chorus_list_sessions` leave `lastActiveAt` unchanged.
+
+Plugins therefore need no standalone heartbeats while they work. `chorus_session_heartbeat` remains as an explicit keep-alive for idle sub-agents. When activity follows a gap of more than 1h, the gap is not counted as busy time on the Agents dashboard: the earlier stretch ends 1h after its last activity and a new one starts.
 
 ### chorus_create_session
 
@@ -1128,7 +1132,7 @@ Every Session tool that takes a `sessionUuid` parameter and successfully resolve
 
 ### chorus_get_session
 
-**Description**: Get Session details and its active Task checkins. Refreshes the session's `lastActiveAt` as a side effect of success unless the session is `closed`.
+**Description**: Get Session details and its active Task checkins. Reading does not count as activity: `lastActiveAt` stays unchanged.
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -1185,7 +1189,7 @@ Every Session tool that takes a `sessionUuid` parameter and successfully resolve
 
 ### chorus_session_heartbeat
 
-**Description**: Explicit Session heartbeat — refreshes `lastActiveAt`. Most callers don't need this since every other session tool also refreshes; it exists for idle sub-agents that want to stay visible in the Settings UI without otherwise touching the session.
+**Description**: Explicit Session heartbeat — refreshes `lastActiveAt`. Most callers don't need this, because checking in or out and reporting work with a `sessionUuid` also refresh it (reading a session does not); it exists for idle sub-agents that want to stay visible in the Settings UI without otherwise touching the session.
 
 **Input**:
 | Parameter | Type | Required | Description |

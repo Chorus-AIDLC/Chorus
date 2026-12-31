@@ -173,8 +173,7 @@ export async function authorizeToolProjectAccess(
     });
   }
 
-  // Sessions have no project of their own. Resolve their active task checkins
-  // without getSession(), which updates lastActiveAt before returning.
+  // Sessions have no project of their own, so resolve their active task checkins.
   if (typeof params.sessionUuid === "string") {
     const session = await prisma.agentSession.findFirst({
       where: { companyUuid: auth.companyUuid, uuid: params.sessionUuid },
