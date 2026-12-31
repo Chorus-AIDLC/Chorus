@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import logger from "@/lib/logger";
+import { groupBy } from "@/lib/group-by";
 import {
   CREDENTIAL_KINDS, PLAN_LIMIT_EXPIRY_MS, PLAN_LIMIT_WINDOWS, type CredentialKind, type PlanLimitWindow,
 } from "@/lib/plan-limit-constants";
@@ -304,7 +305,7 @@ async function limitStatesOf(companyUuid: string, agents: { uuid: string; name: 
     latestPlanLimitSamples(companyUuid, agentUuids, now),
     getEffectiveLimits(companyUuid, agentUuids),
   ]);
-  const byAgent = Map.groupBy(samples, (sample) => sample.agentUuid);
+  const byAgent = groupBy(samples, (sample) => sample.agentUuid);
   return new Map(agents.map(({ uuid, name }) => {
     const entries = buildPlanLimits({ agentName: name, samples: byAgent.get(uuid) ?? [], clientTypes: undefined, now });
     return [uuid, { entries, state: agentLimitState(entries, limits.get(uuid)!, now) }];
