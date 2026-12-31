@@ -2,13 +2,10 @@
 // revocation on a real (PGlite) database: `project_access_lost`, `revokeForExecutor` from
 // every source (project access, agent deletion, owner ineligibility, API key revocation),
 // the retained `revokedBranch` merge guard, and a running run surviving an assignee change.
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
-import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import { openSwarmTestDatabase } from "./swarm-test-database";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { PrismaPg } from "@prisma/adapter-pg";
-import pg from "pg";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "../../generated/prisma/client";
@@ -26,10 +23,7 @@ type AttemptRef = import("../swarm-run.service").SwarmAttemptRef;
 const MCP_HEADERS = { "content-type": "application/json", accept: "application/json, text/event-stream" };
 
 describe("swarm executor revocation on a real database", () => {
-  let database: PGlite;
-  let socket: PGLiteSocketServer;
-  let directory: string;
-  let pool: pg.Pool;
+  let fixture: Awaited<ReturnType<typeof openSwarmTestDatabase>>;
   let db: typeof import("@/lib/prisma").prisma;
   let svc: Svc;
   let cred: Cred;
@@ -56,15 +50,8 @@ describe("swarm executor revocation on a real database", () => {
   beforeAll(async () => {
     vi.stubEnv("REDIS_URL", "");
     vi.stubEnv("REDIS_HOST", "");
-    database = new PGlite();
-    for (const migration of (await readdir("prisma/migrations")).filter((name) => /^\d/.test(name)).sort()) {
-      await database.exec(await readFile(join("prisma/migrations", migration, "migration.sql"), "utf8"));
-    }
-    directory = await mkdtemp(join(tmpdir(), "chorus-swarm-revoke-test-"));
-    socket = new PGLiteSocketServer({ db: database, path: join(directory, ".s.PGSQL.5432") });
-    await socket.start();
-    pool = new pg.Pool({ host: directory, port: 5432, database: "postgres", user: "postgres", max: 1 });
-    db = new PrismaClient({ adapter: new PrismaPg(pool) }) as unknown as typeof db;
+    fixture = await openSwarmTestDatabase();
+    db = new PrismaClient({ adapter: new PrismaPg(fixture.pool) }) as unknown as typeof db;
     state.db = db;
     svc = await import("../swarm-run.service");
     cred = await import("../swarm-credential.service");
@@ -80,11 +67,8 @@ describe("swarm executor revocation on a real database", () => {
   afterAll(async () => {
     try {
       await db?.$disconnect();
-      await pool?.end();
-      await socket?.stop();
-      await database?.close();
+      await fixture?.close();
     } finally {
-      if (directory) await rm(directory, { recursive: true, force: true });
       vi.unstubAllEnvs();
     }
   });
@@ -179,6 +163,392 @@ describe("swarm executor revocation on a real database", () => {
 
   // ===== Widened reads =====
 
+  const delegatedPlan = () => ({ goal: "Review", mode: "readonly", maxWorkers: 2, workerTimeoutSec: 600,
+    candidateAgentUuids: [agentB], workers: [{ goal: "one", expectedOutput: "report" }, { goal: "two", expectedOutput: "review", executorAgentUuid: agentB }] });
+  const propose = () => svc.proposePlan(mainAgent(), { targetType: "task", targetUuid: taskUuid, plan: delegatedPlan() });
+  const request = () => svc.requestRun(owner(), { targetType: "task", targetUuid: taskUuid, idempotencyKey: key(), request: { goal: "review", candidateAgentUuids: [agentB] } });
+
+  it("uses the credential's attempt snapshot for the same REST and MCP identity", async () => {
+    await startRun();
+    const { GET } = await import("@/app/api/swarm-worker/context/route");
+    const response = await GET(rest("/api/swarm-worker/context", token(2)), { params: Promise.resolve({}) });
+    const identity = (await response.json()).data.identity;
+    expect(identity).toEqual({ mainAgentUuid: agentA, mainAgentName: "Clay", executorAgentUuid: agentB, executorAgentName: "Bo", delegated: true, kind: null,
+      effectiveKind: "research", executorSource: "plan", recommendReason: null });
+    const text = await (await callTool(token(2), "chorus_swarm_worker_context")).text();
+    const envelope = JSON.parse(text.startsWith("{") ? text : text.split("\n").find(line => line.startsWith("data: "))!.slice(6));
+    expect(JSON.parse(envelope.result.content[0].text).identity).toEqual(identity);
+    const auth = await okAuth(1);
+    expect((await svc.getWorkerContext(auth)).identity).toMatchObject({ delegated: false, executorSource: "default" });
+    for (const invalid of [{ ...auth, actorUuid: agentB }, { ...auth, companyUuid: "another-company" }, { ...auth, swarmWorker: { ...auth.swarmWorker, attempt: 99 } }]) {
+      await expect(svc.getWorkerContext(invalid)).rejects.toMatchObject({ swarmCode: "attempt_not_found" });
+    }
+  });
+
+  it("keeps the key revoked and stops B authenticating while cleanup fails; sweep recovers without affecting later runs", async () => {
+    const run = await startRun();
+    const issued = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "old" });
+    const fault = vi.spyOn(svc, "transitionWorker").mockRejectedValue(new Error("injected cleanup failure"));
+    try {
+      await agents.revokeApiKey(issued.uuid);
+      await agents.revokeApiKey(issued.uuid);
+      expect(await getAuthContext(rest("/api/swarm-runs", issued.key))).toBeNull();
+      const rows = await db.swarmExecutorRevocation.findMany({ where: { companyUuid } });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ processedAt: null, processAttempts: 1, scopeKind: "agent", lastError: "injected cleanup failure" });
+      expect(await validate(2)).toMatchObject({ reason: "executor_revoked" });
+      const [, pending] = await workers(run.uuid);
+      await db.swarmWorker.update({ where: { uuid: pending.uuid }, data: { status: "retrying" } });
+      expect((await (await import("../swarm-dispatch.service")).dispatchPending(companyUuid, run.uuid)).dispatched).toEqual([]);
+      expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(2);
+      for (const endpoint of ["heartbeat", "deliver"]) expect(await getAuthContext(rest(`/api/swarm-worker/${endpoint}`, token(2), {}))).toBeNull();
+      expect(await revocation.isRevokedForRun({ companyUuid: "another-company", agentUuid: agentA, runCreatedAt: new Date(0) })).toBe(false);
+      await revocation.sweepRevocations(new Date(rows[0].lastAttemptAt!.getTime() + 1000));
+      expect((await db.swarmExecutorRevocation.findUniqueOrThrow({ where: { uuid: rows[0].uuid } })).processAttempts).toBe(1);
+    } finally { fault.mockRestore(); }
+    const oldToken = token(2);
+    const newer = await startRun();
+    await revocation.sweepRevocations(new Date(Date.now() + 60_000));
+    expect(await cred.validateWorkerToken(oldToken)).toMatchObject({ reason: "executor_revoked" });
+    expect((await workers(run.uuid))[1]).toMatchObject({ failureReason: "executor_revoked" });
+    expect((await workers(newer.uuid)).map(worker => worker.status)).toEqual(["dispatched", "dispatched"]);
+    await okAuth(2);
+  });
+
+  it("receipts survive a retry and a superseded credential cannot terminate the new attempt", async () => {
+    const requested = await request();
+    const launched = await svc.launchRequestedRun(mainAgent(), requested.uuid, { ...delegatedPlan(), maxAttemptsPerWorker: 2 });
+    const [, worker] = await workers(launched.uuid);
+    const stale = await okAuth(2);
+    const oldToken = token(2);
+    await db.swarmWorker.update({ where: { uuid: worker.uuid }, data: { status: "retrying", executorSource: "recommended", kind: "review", recommendReason: "role_minimum_load" } });
+    await dispatch(companyUuid, launched.uuid);
+    const auth = await okAuth(2);
+    expect(auth.swarmWorker.attempt).toBe(2);
+    expect((await svc.getWorkerContext(auth)).identity).toMatchObject({ executorAgentUuid: agentB, executorSource: "recommended", kind: "review", effectiveKind: "review", recommendReason: "role_minimum_load" });
+    await expect(svc.getWorkerContext(stale)).rejects.toMatchObject({ swarmCode: "attempt_not_found" });
+    expect(await cred.validateWorkerToken(oldToken)).toMatchObject({ reason: "superseded" });
+    await db.$transaction(async tx => {
+      const run = await svc.lockRun(tx, companyUuid, launched.uuid);
+      const current = await tx.swarmWorker.findUniqueOrThrow({ where: { uuid: worker.uuid } });
+      expect(await revocation.terminateWorkerForRevocation(tx, { run, worker: current, attempt: 1, source: "project_access" })).toBeNull();
+    });
+    await okAuth(2);
+  });
+
+  it("rejects a retry in a pre-cutoff run even if phase two never started", async () => {
+    const run = await startRun();
+    const [, worker] = await workers(run.uuid);
+    await db.swarmWorker.update({ where: { uuid: worker.uuid }, data: { status: "retrying" } });
+    await db.swarmAttempt.updateMany({ where: { workerUuid: worker.uuid }, data: { status: "lost", exitConfirmedAt: new Date() } });
+    await db.$transaction(tx => revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }));
+    const { dispatchPending } = await import("../swarm-dispatch.service");
+    expect((await dispatchPending(companyUuid, run.uuid)).dispatched).toEqual([]);
+    expect(await db.swarmAttempt.count({ where: { workerUuid: worker.uuid } })).toBe(1);
+    expect(await db.swarmWorkerCredential.count({ where: { workerUuid: worker.uuid } })).toBe(1);
+    expect((await workers(run.uuid))[1]).toMatchObject({ status: "failed", failureReason: "executor_revoked" });
+  });
+
+  it("invalidates requested and pending candidates without reassigning a worker", async () => {
+    const goal = await request();
+    const plan = await propose();
+    const revoke = await db.$transaction(tx => revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }));
+    await revoke.afterCommit();
+    expect((await events(goal.uuid, "candidate_revoked"))[0].payload).toMatchObject({ executorAgentName: "Bo" });
+    expect((await events(plan.uuid, "executor_revoked"))[0].payload).toMatchObject({ workerIndexes: [2] });
+    expect((await workers(plan.uuid))[1].executorAgentUuid).toBe(agentB);
+    const expected = { swarmCode: "executor_ineligible", details: { workerIndex: 2, agentUuid: agentB } };
+    await expect(svc.confirmPlan(owner(), plan.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject(expected);
+    await expect(svc.updatePlan(mainAgent(), plan.uuid, delegatedPlan())).rejects.toMatchObject(expected);
+    await expect(svc.launchRequestedRun(mainAgent(), goal.uuid, delegatedPlan())).rejects.toMatchObject(expected);
+    const fixed = { ...delegatedPlan(), candidateAgentUuids: [agentA], workers: [{ goal: "two", expectedOutput: "report", executorAgentUuid: agentA }] };
+    expect(await svc.updatePlan(mainAgent(), plan.uuid, fixed)).toMatchObject({ planVersion: 2, status: "pending_confirmation", confirmedVersion: null });
+  });
+
+  it("checks the main agent inside confirm and launch even without the cleanup callback", async () => {
+    const goal = await request();
+    const plan = await propose();
+    await db.$transaction(tx => revocation.revokeForExecutor(tx, { companyUuid, ownerUuid, source: "owner_ineligible" }));
+    await expect(svc.updatePlan(mainAgent(), plan.uuid, delegatedPlan())).rejects.toMatchObject({ code: "main_agent_revoked", status: 409 });
+    await expect(svc.confirmPlan(owner(), plan.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ code: "main_agent_revoked" });
+    await expect(svc.launchRequestedRun(mainAgent(), goal.uuid, delegatedPlan())).rejects.toMatchObject({ code: "main_agent_revoked" });
+    expect(await db.swarmRun.count({ where: { companyUuid, status: "cancelled", cancelReason: "main_agent_revoked" } })).toBe(2);
+  });
+
+  it("a pending project-specific access change does not revoke the token in an unrelated project", async () => {
+    await startRun();
+    await db.$transaction(tx => revocation.revokeForExecutor(tx, { companyUuid, ownerUuid, projectUuid: "unrelated", source: "project_access" }));
+    await okAuth(2);
+  });
+
+  it.each(["main-key", "delegate-key", "main-access", "delegate-access"])("handles %s across all four stages", async scenario => {
+    const main = scenario.startsWith("main");
+    const revoked = main ? agentA : agentB;
+    const requested = await request();
+    const pending = await propose();
+    const aggregating = await startRun({ mode: "writable", baseSha: "abcdef1", workers: [{ goal: "edit", expectedOutput: "commit", writeScope: ["test/**"], executorAgentUuid: agentB }] });
+    const { delivery } = await svc.deliver(await okAuth(1), { outcome: "succeeded", summary: "edited", dedupeKey: key(), commitSha: "b".repeat(40), descendsFromStartHead: true });
+    const running = await startRun();
+    if (scenario.endsWith("key")) {
+      const keyRow = await agents.createApiKey({ companyUuid, agentUuid: revoked, name: "revoked" });
+      await agents.createApiKey({ companyUuid, agentUuid: revoked, name: "still active" });
+      if (main) await agents.revokeApiKey(keyRow.uuid);
+      else {
+        const fault = vi.spyOn(svc, "transitionWorker").mockRejectedValueOnce(new Error("one cleanup failure"));
+        try { await agents.revokeApiKey(keyRow.uuid); } finally { fault.mockRestore(); }
+        const row = await db.swarmExecutorRevocation.findFirstOrThrow({ where: { companyUuid } });
+        expect(row).toMatchObject({ processedAt: null, processAttempts: 1 });
+        expect(await getAuthContext(rest("/api/swarm-runs", keyRow.key))).toBeNull();
+        expect(await validate(2)).toMatchObject({ reason: "executor_revoked" });
+        await revocation.sweepRevocations(new Date(row.lastAttemptAt!.getTime() + 30_000));
+        await expect(svc.confirmPlan(owner(), pending.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "executor_ineligible" });
+        const [retained] = await workers(aggregating.uuid);
+        await expect(svc.finalizeRun(mainAgent(), aggregating.uuid, { status: "completed", summary: [], merged: [{ workerUuid: retained.uuid, sha: "b".repeat(40) }] })).rejects.toMatchObject({ swarmCode: "revoked_merge_unconfirmed" });
+      }
+    } else {
+      await db.agent.update({ where: { uuid: main ? agentB : agentA }, data: { ownerUuid: adminUuid } });
+      await members.removeMember(projectAdmin(), projectUuid, ownerUuid);
+    }
+    for (const run of [requested, pending]) {
+      const stored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } });
+      if (main) expect(stored).toMatchObject({ status: "cancelled", cancelReason: "main_agent_revoked" });
+      else expect(stored.candidateAgentUuids).not.toContain(agentB);
+    }
+    expect((await workers(pending.uuid))[1].executorAgentUuid).toBe(agentB);
+    expect((await workers(running.uuid)).map(worker => worker.status)).toEqual([main ? "failed" : "dispatched", "failed"]);
+    expect((await workers(aggregating.uuid))[0]).toMatchObject({ status: "succeeded", revokedBranch: true, acceptedDeliveryUuid: delivery.uuid });
+    expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: aggregating.uuid } })).status === "aggregating").toBe(!main);
+  }, 20_000);
+
+  it("cancels the request after its main agent loses project access without exposing the project", async () => {
+    const run = await request();
+    await db.projectMember.deleteMany({ where: { companyUuid, projectUuid, userUuid: ownerUuid } });
+    await expect(svc.launchRequestedRun(mainAgent(), run.uuid, delegatedPlan())).rejects.toMatchObject({ status: 404 });
+    expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).toMatchObject({ status: "cancelled", cancelReason: "main_agent_revoked" });
+  });
+
+  it("does not confirm a newly resolved main agent revoked since the proposal", async () => {
+    const run = await propose();
+    await db.task.update({ where: { uuid: taskUuid }, data: { assigneeUuid: agentB } });
+    await db.$transaction(tx => revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }));
+    await expect(svc.confirmPlan(owner(), run.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ code: "main_agent_revoked" });
+    expect((await workers(run.uuid)).every(worker => worker.currentAttempt === 0)).toBe(true);
+  });
+
+  it("caps retries at thirty minutes and prunes only when no older non-terminal run remains", async () => {
+    const running = await startRun();
+    await db.$transaction(tx => revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }));
+    const record = await db.swarmExecutorRevocation.findFirstOrThrow({ where: { companyUuid } });
+    const now = new Date();
+    await db.swarmExecutorRevocation.update({ where: { uuid: record.uuid }, data: { processAttempts: 10, lastAttemptAt: now } });
+    await revocation.sweepRevocations(new Date(now.getTime() + 1_799_999));
+    expect((await db.swarmExecutorRevocation.findUniqueOrThrow({ where: { uuid: record.uuid } })).processedAt).toBeNull();
+    await revocation.sweepRevocations(new Date(now.getTime() + 1_800_000));
+    expect((await db.swarmExecutorRevocation.findUniqueOrThrow({ where: { uuid: record.uuid } })).processAttempts).toBe(11);
+    const later = new Date(now.getTime() + 32 * 86400_000);
+    await revocation.sweepRevocations(later);
+    expect(await db.swarmExecutorRevocation.count({ where: { uuid: record.uuid } })).toBe(1);
+    await db.swarmRun.update({ where: { uuid: running.uuid }, data: { status: "cancelled" } });
+    await revocation.sweepRevocations(later);
+    expect(await db.swarmExecutorRevocation.count({ where: { uuid: record.uuid } })).toBe(0);
+  });
+
+  it.each([false, true])("queues dispatched but unexited attempts before a project cascade (group=%s), replays only on the original connection and ACKs once", async (group) => {
+    const run = await startRun();
+    const [, worker] = await workers(run.uuid);
+    const connection = await db.daemonConnection.findFirstOrThrow({ where: { companyUuid, agentUuid: agentB } });
+    await db.swarmAttempt.updateMany({ where: { workerUuid: worker.uuid }, data: { connectionUuid: connection.uuid } });
+    await db.swarmAttempt.updateMany({ where: { executorAgentUuid: agentA, runUuid: run.uuid }, data: { connectionUuid: connection.uuid, exitConfirmedAt: new Date() } });
+    await expect(db.$transaction(async tx => {
+      expect(await revocation.enqueueStopRequests(tx, { companyUuid, projectUuids: [projectUuid], reason: "project_deleted" })).toHaveLength(1);
+      throw new Error("rolled back");
+    })).rejects.toThrow("rolled back");
+    expect(await db.swarmStopRequest.count({ where: { companyUuid } })).toBe(0);
+    if (group) {
+      const row = await db.projectGroup.create({ data: { companyUuid, name: "G", createdByUuid: adminUuid } });
+      await db.projectGroupMember.create({ data: { companyUuid, groupUuid: row.uuid, userUuid: adminUuid, role: "admin" } });
+      await db.project.update({ where: { uuid: projectUuid }, data: { groupUuid: row.uuid } });
+      await (await import("../project-group.service")).deleteProjectGroup(companyUuid, row.uuid, true, projectAdmin());
+    } else {
+      await (await import("../project.service")).deleteProject(companyUuid, projectUuid, projectAdmin());
+    }
+    const requests = await db.swarmStopRequest.findMany({ where: { companyUuid } });
+    expect(requests).toHaveLength(1);
+    const stop = requests[0];
+    expect(stop).toMatchObject({ connectionUuid: connection.uuid, workerUuid: worker.uuid, executorAgentUuid: agentB, reason: group ? "group_deleted" : "project_deleted", sendCount: 1, ackedAt: null });
+    expect(await db.swarmRun.count({ where: { uuid: run.uuid } })).toBe(0);
+    const { eventBus, controlEventName } = await import("@/lib/event-bus");
+    const channel = controlEventName(connection.uuid);
+    const received = vi.fn();
+    eventBus.on(channel, received);
+    try {
+      await revocation.resendPendingStops("unrelated");
+      await revocation.resendPendingStops(undefined, stop.lastSentAt!);
+      expect(received).not.toHaveBeenCalled();
+      await revocation.resendPendingStops(connection.uuid);
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({ command: "interrupt", targetConnectionUuid: connection.uuid, entityUuid: worker.uuid, sessionId: stop.sessionId, stopRequestUuid: stop.uuid }));
+      await expect(revocation.acknowledgeStop(companyUuid, agentA, stop.uuid, "not_running")).rejects.toMatchObject({ status: 404 });
+      await expect(revocation.acknowledgeStop("another-tenant", agentB, stop.uuid, "interrupted")).rejects.toMatchObject({ status: 404 });
+      const { POST } = await import("@/app/api/swarm-runs/stop-requests/[uuid]/ack/route");
+      const daemon = await agents.createApiKey({ companyUuid, agentUuid: agentB, name: "daemon" });
+      expect((await POST(rest(`/api/swarm-runs/stop-requests/${stop.uuid}/ack`, daemon.key, { outcome: "not_running" }), { params: Promise.resolve({ uuid: stop.uuid }) })).status).toBe(200);
+      const acked = await db.swarmStopRequest.findUniqueOrThrow({ where: { uuid: stop.uuid } });
+      await revocation.acknowledgeStop(companyUuid, agentB, stop.uuid, "interrupted");
+      expect((await db.swarmStopRequest.findUniqueOrThrow({ where: { uuid: stop.uuid } })).ackedAt).toEqual(acked.ackedAt);
+      await revocation.resendPendingStops(connection.uuid);
+      expect(received).toHaveBeenCalledTimes(1);
+    } finally { eventBus.off(channel, received); }
+  });
+
+  it.skipIf(!process.env.SWARM_TEST_DATABASE_URL)("does not dispatch after a deleting transaction wins the run lock", async () => {
+    svc.setSwarmRunHooks({ dispatchPending: async () => {} });
+    const run = await startRun();
+    const { dispatchPending } = await import("../swarm-dispatch.service");
+    const locked = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const deleting = db.$transaction(async tx => {
+      await revocation.enqueueStopRequests(tx, { companyUuid, projectUuids: [projectUuid], reason: "project_deleted" });
+      locked.resolve();
+      await finish.promise;
+      await tx.project.delete({ where: { uuid: projectUuid } });
+    });
+    await locked.promise;
+    const entering = vi.spyOn(svc, "lockRun");
+    try {
+      const attempt = dispatchPending(companyUuid, run.uuid);
+      await vi.waitFor(() => expect(entering).toHaveBeenCalled());
+      finish.resolve();
+      await deleting;
+      expect((await attempt).dispatched).toEqual([]);
+      expect(await db.swarmStopRequest.count({ where: { companyUuid } })).toBe(0);
+    } finally { finish.resolve(); entering.mockRestore(); }
+  });
+
+  it.skipIf(!process.env.SWARM_TEST_DATABASE_URL)("snapshots an in-flight dispatch that holds the lock before a project delete", async () => {
+    svc.setSwarmRunHooks({ dispatchPending: async () => {} });
+    const run = await startRun();
+    const [, worker] = await workers(run.uuid);
+    const conn = await db.daemonConnection.findFirstOrThrow({ where: { companyUuid, agentUuid: agentB } });
+    const locked = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const dispatching = db.$transaction(async tx => {
+      const current = await svc.lockRun(tx, companyUuid, run.uuid);
+      await svc.beginAttempt(tx, current, worker, { connectionUuid: conn.uuid });
+      locked.resolve();
+      await finish.promise;
+    }, { timeout: 15_000 });
+    await locked.promise;
+    const deleting = (await import("../project.service")).deleteProject(companyUuid, projectUuid, projectAdmin());
+    try {
+      await vi.waitFor(async () => {
+        const waiting = await fixture.pool.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%SwarmRun%'");
+        expect(waiting.rowCount).toBeGreaterThan(0);
+      }, { timeout: 4000 });
+    } finally { finish.resolve(); await dispatching; await deleting; }
+    expect(await db.swarmStopRequest.findFirstOrThrow({ where: { companyUuid, workerUuid: worker.uuid } })).toMatchObject({ attempt: 1, connectionUuid: conn.uuid, sendCount: 1 });
+  }, 20_000);
+
+  it.skipIf(!process.env.SWARM_TEST_DATABASE_URL).each(["confirm", "dispatch", "finalize"])("%s observes a revocation committed while it waits on the run lock", async operation => {
+    const writablePlan = { mode: "writable", baseSha: "abcdef1", workers: [{ goal: "edit", expectedOutput: "commit", writeScope: ["test/**"], executorAgentUuid: agentB }] };
+    if (operation === "dispatch") svc.setSwarmRunHooks({ dispatchPending: async () => {} });
+    const run = operation === "confirm" ? await propose() : await startRun(writablePlan);
+    const [worker] = await workers(run.uuid);
+    const sha = "c".repeat(40);
+    if (operation === "finalize") await svc.deliver(await okAuth(1), { outcome: "succeeded", summary: "edited", dedupeKey: key(), commitSha: sha, descendsFromStartHead: true });
+    const locked = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const revoke = db.$transaction(async tx => {
+      await svc.lockRun(tx, companyUuid, run.uuid);
+      await revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" });
+      locked.resolve();
+      await finish.promise;
+    }, { timeout: 15_000 });
+    await locked.promise;
+    try {
+      const action = operation === "confirm" ? svc.confirmPlan(owner(), run.uuid, { planVersion: 1, idempotencyKey: key() }) : operation === "dispatch"
+        ? (await import("../swarm-dispatch.service")).dispatchPending(companyUuid, run.uuid)
+        : svc.finalizeRun(mainAgent(), run.uuid, { status: "partially_failed", summary: [], merged: [{ workerUuid: worker.uuid, sha }] });
+      const result = action.catch(error => error);
+      await vi.waitFor(async () => {
+        const waiting = await fixture.pool.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%SwarmRun%'");
+        expect(waiting.rowCount).toBeGreaterThan(0);
+      }, { timeout: 4000 });
+      finish.resolve();
+      await revoke;
+      if (operation === "dispatch") {
+        expect(await result).toMatchObject({ dispatched: [] });
+        expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(0);
+      } else expect(await result).toMatchObject({ swarmCode: operation === "confirm" ? "executor_ineligible" : "revoked_merge_unconfirmed" });
+    } finally { finish.resolve(); await revoke; }
+  }, 20_000);
+
+  it.skipIf(!process.env.SWARM_TEST_DATABASE_URL)("reconnect replays a deleted project's stop, kills the original child and ACKs using the executor key", async () => {
+    const run = await startRun();
+    const [, worker] = await workers(run.uuid);
+    const attempt = await db.swarmAttempt.findFirstOrThrow({ where: { workerUuid: worker.uuid } });
+    const conn = await db.daemonConnection.findFirstOrThrow({ where: { companyUuid, agentUuid: agentB } });
+    const daemon = await agents.createApiKey({ companyUuid, agentUuid: agentB, name: "daemon" });
+    await db.swarmAttempt.update({ where: { uuid: attempt.uuid }, data: { connectionUuid: conn.uuid } });
+    const { eventBus, controlEventName } = await import("@/lib/event-bus");
+    const { startSwarmSweeper, stopSwarmSweeper } = await import("../swarm-dispatch.service");
+    const { createControlHandler } = await import("../../../cli/control-handler.mjs");
+    const { killProcessTree } = await import("../../../cli/process-killer.mjs");
+    const { executionKey } = await import("../../../cli/session-anchor.mjs");
+    const { POST } = await import("@/app/api/swarm-runs/stop-requests/[uuid]/ack/route");
+    const { createSwarmRestClient } = await import("../../../cli/swarm-worker.mjs");
+    const restClient = createSwarmRestClient({ url: "http://localhost", apiKey: daemon.key, getConnectionUuid: () => conn.uuid, fetchImpl: async (input, init) => {
+      const req = new NextRequest(String(input), { method: "POST", headers: init!.headers, body: String(init!.body) });
+      return POST(req, { params: Promise.resolve({ uuid: req.nextUrl.pathname.split("/").at(-2)! }) });
+    } });
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+    const exited = once(child, "exit");
+    const waker = { executions: new Map([[executionKey("swarm_worker", worker.uuid, attempt.sessionId), { child }]]), markInterrupting: vi.fn(), swarm: { rest: restClient } };
+    const control = createControlHandler({ waker, getConnectionUuid: () => conn.uuid, sigintTimeoutMs: 300,
+      killer: (target: typeof child, options: object) => killProcessTree(target, { ...options, killImpl: (pid: number, signal: NodeJS.Signals) => {
+        expect(pid).toBe(-child.pid!);
+        child.kill(signal);
+      } }),
+    });
+    try {
+      await (await import("../project.service")).deleteProject(companyUuid, projectUuid, projectAdmin());
+      expect(child.exitCode).toBeNull();
+      expect(waker.markInterrupting).not.toHaveBeenCalled();
+      startSwarmSweeper();
+      eventBus.on(controlEventName(conn.uuid), control);
+      await vi.waitFor(() => expect(waker.markInterrupting).toHaveBeenCalled());
+      await vi.waitFor(() => expect(child.exitCode !== null || child.signalCode !== null).toBe(true));
+      await vi.waitFor(async () => expect(await db.swarmStopRequest.count({ where: { companyUuid, workerUuid: worker.uuid, ackedAt: { not: null } } })).toBe(1));
+    } finally {
+      eventBus.off(controlEventName(conn.uuid), control);
+      stopSwarmSweeper();
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await exited;
+    }
+  });
+
+  it("records the actual ACK capability and start HEAD via daemon REST without changing the authenticated identity", async () => {
+    const run = await startRun();
+    const [, worker] = await workers(run.uuid);
+    const attempt = await db.swarmAttempt.findFirstOrThrow({ where: { workerUuid: worker.uuid } });
+    const conn = await db.daemonConnection.findFirstOrThrow({ where: { companyUuid, agentUuid: agentB } });
+    await db.swarmAttempt.update({ where: { uuid: attempt.uuid }, data: { connectionUuid: conn.uuid } });
+    const daemon = await agents.createApiKey({ companyUuid, agentUuid: agentB, name: "daemon" });
+    const { POST } = await import("@/app/api/swarm-runs/attempts/[uuid]/ack/route");
+    const response = await POST(rest(`/api/swarm-runs/attempts/${attempt.uuid}/ack`, daemon.key, { connectionUuid: conn.uuid, executionCapability: "restricted", startHead: "a".repeat(40) }), { params: Promise.resolve({ uuid: attempt.uuid }) });
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.attempt).toMatchObject({ executionCapability: "restricted", startHead: "a".repeat(40) });
+    expect((await svc.getWorkerContext(await okAuth(2))).identity).toMatchObject({ delegated: true, mainAgentUuid: agentA, executorAgentUuid: agentB });
+  });
+
+  it("keeps a succeeded writable delivery during aggregation and interrupts only unexited attempts", async () => {
+    const run = await startRun({ mode: "writable", baseSha: "abcdef1", workers: [{ goal: "edit", expectedOutput: "commit", writeScope: ["test/**"], executorAgentUuid: agentB }] });
+    const { delivery } = await svc.deliver(await okAuth(1), { outcome: "succeeded", summary: "edited", dedupeKey: key(), commitSha: "a".repeat(40), descendsFromStartHead: true });
+    const result = await db.$transaction(tx => revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }));
+    await result.afterCommit();
+    expect((await workers(run.uuid))[0]).toMatchObject({ status: "succeeded", revokedBranch: true, acceptedDeliveryUuid: delivery.uuid });
+    expect(interrupted.map(attempt => attempt.workerUuid)).toEqual([delivery.workerUuid]);
+  });
+
   it("a delegated worker reads entities outside the run's root Idea with its executor's identity", async () => {
     await startRun();
     const auth = await okAuth(2);
@@ -201,7 +571,8 @@ describe("swarm executor revocation on a real database", () => {
     await okAuth(2);
     // The membership row disappears without the hook (e.g. a missed path): the per-request check still holds.
     await db.projectMember.deleteMany({ where: { projectUuid, userUuid: ownerUuid } });
-    for (const index of [1, 2]) expect(await validate(index)).toMatchObject({ reason: "project_access_lost" });
+    expect(await validate(1)).toMatchObject({ reason: "project_access_lost" });
+    expect(await validate(2)).toMatchObject({ reason: "executor_revoked" });
     for (const endpoint of ["context", "heartbeat", "progress", "deliver"]) {
       const body = endpoint === "context" ? undefined : { outcome: "succeeded", summary: "late", dedupeKey: endpoint, note: "n" };
       expect(await getAuthContext(rest(`/api/swarm-worker/${endpoint}`, token(2), body))).toBeNull();
@@ -213,7 +584,7 @@ describe("swarm executor revocation on a real database", () => {
       "mcp:chorus_swarm_deliver",
     ]);
     // The first rejection revoked the credentials: later requests are rejected as revoked.
-    for (const event of stale) expect((event.payload as { reason: string }).reason).toMatch(/^(project_access_lost|revoked)$/);
+    for (const event of stale) expect((event.payload as { reason: string }).reason).toBe("executor_revoked");
     expect(await db.swarmDelivery.count({ where: { runUuid: run.uuid } })).toBe(0);
     expect(await db.swarmWorkerCredential.count({ where: { runUuid: run.uuid, revokedAt: null } })).toBe(0);
   });
@@ -225,9 +596,21 @@ describe("swarm executor revocation on a real database", () => {
     expect(await validate(2)).toMatchObject({ reason: "project_access_lost" });
     // Access restored within the token's lifetime while the attempt is still running.
     await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: ownerUuid, role: "viewer" } });
-    expect(await validate(2)).toMatchObject({ reason: "revoked" });
+    expect(await validate(2)).toMatchObject({ reason: "executor_revoked" });
     expect(await getAuthContext(rest("/api/swarm-worker/context", token(2)))).toBeNull();
     expect((await callTool(token(2), "chorus_swarm_deliver", { outcome: "succeeded", summary: "x", dedupeKey: "m" })).status).toBe(401);
+  });
+
+  it("concurrent requests after a delegate loses access terminate and interrupt its attempt only once", async () => {
+    const run = await startRun();
+    const [, worker] = await workers(run.uuid);
+    await db.agent.update({ where: { uuid: agentA }, data: { ownerUuid: adminUuid } });
+    await db.projectMember.deleteMany({ where: { companyUuid, projectUuid, userUuid: ownerUuid } });
+    const rejected = await Promise.all([validate(2), validate(2), validate(2)]);
+    expect(rejected).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ reason: expect.stringMatching(/^(project_access_lost|executor_revoked)$/) })));
+    expect((await events(run.uuid, "executor_revoked")).filter(event => event.workerUuid === worker.uuid)).toHaveLength(1);
+    expect(interrupted.filter(attempt => attempt.workerUuid === worker.uuid)).toHaveLength(1);
+    await okAuth(1);
   });
 
   it("project_access_lost also applies when only the main agent's owner lost access", async () => {
@@ -258,7 +641,7 @@ describe("swarm executor revocation on a real database", () => {
     await members.removeMember(projectAdmin(), projectUuid, ownerUuid);
     await expectRevoked(run.uuid, 1, "project_access");
     await expectRevoked(run.uuid, 2, "project_access");
-    expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).toMatchObject({ status: "aggregating" });
+    expect(await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).toMatchObject({ status: "partially_failed" });
     expect(await events(run.uuid, "completed")).toHaveLength(1);
     // The worker is never reassigned and no new attempt is made.
     expect(await db.swarmAttempt.count({ where: { runUuid: run.uuid } })).toBe(2);
@@ -342,9 +725,10 @@ describe("swarm executor revocation on a real database", () => {
       targetType: "task", targetUuid: taskUuid, idempotencyKey: key(),
       plan: {
         goal: "Edit", mode: "writable", baseSha: "abcdef1", maxWorkers: 2, workerTimeoutSec: 600, dispatchWaitSec: 300,
+        candidateAgentUuids: [agentB],
         workers: [
-          { goal: "one", expectedOutput: "commit", writeScope: ["src/a/**"] },
-          { goal: "two", expectedOutput: "commit", writeScope: ["src/b/**"] },
+          { goal: "one", executorAgentUuid: agentB, expectedOutput: "commit", writeScope: ["src/a/**"] },
+          { goal: "two", executorAgentUuid: agentB, expectedOutput: "commit", writeScope: ["src/b/**"] },
         ],
       },
     });
@@ -357,7 +741,7 @@ describe("swarm executor revocation on a real database", () => {
     await db.swarmAttempt.updateMany({ where: { workerUuid: w2.uuid }, data: { startHead: "abcdef1".padEnd(40, "0") } });
     // A second key of A stays live for the finalize call below.
     const live = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "live" });
-    const revokedKey = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "k" });
+    const revokedKey = await agents.createApiKey({ companyUuid, agentUuid: agentB, name: "k" });
     await agents.revokeApiKey(revokedKey.uuid);
     const after = await workers(run.uuid);
     // Both started (worktree + start HEAD) with no delivery: conservatively retained pending verification.
@@ -395,9 +779,10 @@ describe("swarm executor revocation on a real database", () => {
     await stillRetained();
 
     // The executor's daemon reports the final HEAD through the real daemon route (its own live key).
+    const daemonKey = await agents.createApiKey({ companyUuid, agentUuid: agentB, name: "daemon" });
     const report = async (workerUuid: string, body: Record<string, unknown>) => {
       const response = await retainedHeadPost(
-        rest(`/api/daemon/swarm-workers/${workerUuid}/retained-head`, live.key, body),
+        rest(`/api/daemon/swarm-workers/${workerUuid}/retained-head`, daemonKey.key, body),
         { params: Promise.resolve({ uuid: workerUuid }) },
       );
       return { status: response.status, body: await response.json() };
@@ -447,9 +832,10 @@ describe("swarm executor revocation on a real database", () => {
       targetType: "task", targetUuid: taskUuid, idempotencyKey: key(),
       plan: {
         goal: "Edit", mode: "writable", baseSha: "abcdef1", maxWorkers: 2, workerTimeoutSec: 600, dispatchWaitSec: 300,
+        candidateAgentUuids: [agentB],
         workers: [
-          { goal: "one", expectedOutput: "commit", writeScope: ["src/a/**"] },
-          { goal: "two", expectedOutput: "commit", writeScope: ["src/b/**"] },
+          { goal: "one", executorAgentUuid: agentB, expectedOutput: "commit", writeScope: ["src/a/**"] },
+          { goal: "two", executorAgentUuid: agentB, expectedOutput: "commit", writeScope: ["src/b/**"] },
         ],
       },
     });
@@ -457,16 +843,16 @@ describe("swarm executor revocation on a real database", () => {
     // w1 was acked (started) but has no worktree path recorded; w2's attempt never reached a daemon.
     await db.swarmAttempt.updateMany({ where: { workerUuid: w1.uuid }, data: { ackAt: new Date() } });
     const live = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "live" });
-    const revokedKey = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "k" });
+    const revokedKey = await agents.createApiKey({ companyUuid, agentUuid: agentB, name: "k" });
     await agents.revokeApiKey(revokedKey.uuid);
     const after = await workers(run.uuid);
     expect(after[0]).toMatchObject({ failureReason: "executor_revoked", revokedBranch: true, worktreeState: "retained" });
     expect(after[1]).toMatchObject({ failureReason: "executor_revoked", revokedBranch: false });
     const first = "3".repeat(40);
     const second = "4".repeat(40);
-    await merges.reportRetainedHead(mainAgent(), w1.uuid, { headSha: first, descendsFromBase: true, hasCommits: true });
+    await merges.reportRetainedHead({ ...mainAgent(), actorUuid: agentB }, w1.uuid, { headSha: first, descendsFromBase: true, hasCommits: true });
     await merges.confirmRevokedMerge(owner(), run.uuid, w1.uuid, first);
-    await merges.reportRetainedHead(mainAgent(), w1.uuid, { headSha: second, descendsFromBase: true, hasCommits: true });
+    await merges.reportRetainedHead({ ...mainAgent(), actorUuid: agentB }, w1.uuid, { headSha: second, descendsFromBase: true, hasCommits: true });
     const access = await merges.getRevokedMergeAccess(owner(), run.uuid);
     expect(access.confirmedWorkerUuids).toEqual([]);
     expect(access.branches[0]).toMatchObject({ verifiedSha: second, authorized: false });

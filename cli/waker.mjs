@@ -1250,7 +1250,7 @@ export class Waker {
       let result = null;
       try {
         result = await this.spawner.wake({
-          prompt: n.promptText ?? "", sessionId, isNew, cwd: prepared.cwd,
+          prompt: swarm.mode === "readonly" && swarm.reportExecutionCapability ? `${n.promptText ?? ""}\nReported execution capability: ${prepared.levels.executionCapability ?? "unconfirmed"}.` : n.promptText ?? "", sessionId, isNew, cwd: prepared.cwd,
           mcpConfigPath: prepared.mcpConfigPath, onChild, onMessage,
           swarm: { ...prepared.spawn, onProtocolMessage: (m) => probe.observeCodexMessage(m) },
         });

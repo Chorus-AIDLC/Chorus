@@ -2654,6 +2654,23 @@
     }
   },
   "swarm": {
+    "execution": {
+      "plan": "コードやテストを実行できる保証はありません。別途検証してください。",
+      "label": "コード実行能力",
+      "level": {
+        "none": "コードの実行不可",
+        "restricted": "制限あり（読み取り専用サンドボックス）",
+        "unrestricted": "制限なし",
+        "unconfirmed": "未確認"
+      },
+      "note": {
+        "none": "このワーカーはコードを実行できません。報告内のテストはこのワーカー自身が実行したものではありません。",
+        "restricted": "このワーカーは読み取り専用サンドボックスで実行されました。テスト結果は Chorus が独立に検証したものではありません。",
+        "unconfirmed": "実行能力は未確認です。Chorus はテスト結果を独立に検証していません。"
+      },
+      "executorRevoked": "{name} はワーカー {workers} の実行権限を失いました。",
+      "candidateRevoked": "候補から {name} を削除しました。"
+    },
     "useSwarm": "Swarm を使う",
     "loading": "読み込み中…",
     "none": "—",
@@ -2741,6 +2758,7 @@
       "attempt_timed_out": "試行タイムアウト",
       "request_created": "目標をリクエスト",
       "launched": "エージェントが起動",
+      "candidate_revoked": "候補を削除",
       "executor_revoked": "実行エージェント取り消し",
       "swarm_delegation_dispatched": "委任済み",
       "revoked_merge_authorized": "取り消しブランチのマージ許可",
@@ -3080,6 +3098,7 @@
     },
     "codes": {
       "reason": {
+        "main_agent_revoked": "メインエージェントのアクセス権が失われました",
         "budget_exhausted": "予算を使い切りました",
         "budget_exceeded": "予算を超過しました",
         "attempts_exhausted": "試行回数を使い切りました",

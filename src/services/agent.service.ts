@@ -331,6 +331,8 @@ export async function revokeApiKey(uuid: string, manager?: AgentManager & { comp
       if (!target) return null;
       await authorizeAgentManagement(tx, manager.companyUuid, target.agent, manager, "revoke_api_key");
     }
+    const [existing] = await tx.$queryRaw<Array<{ revokedAt: Date | null }>>`SELECT "revokedAt" FROM "ApiKey" WHERE uuid = ${uuid} FOR UPDATE`;
+    if (existing?.revokedAt) return { key: await tx.apiKey.findUniqueOrThrow({ where: { uuid } }), revocation: null };
     const key = await tx.apiKey.update({
       where: { uuid },
       data: { revokedAt: new Date() },
@@ -343,7 +345,7 @@ export async function revokeApiKey(uuid: string, manager?: AgentManager & { comp
   if (!outcome) return null;
   const { key, revocation } = outcome;
   publishAccountAccessChanged({ companyUuid: key.companyUuid, keyUuid: key.uuid });
-  await revocation.afterCommit();
+  await revocation?.afterCommit();
   return key;
 }
 

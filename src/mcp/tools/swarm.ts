@@ -198,7 +198,7 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
   const worker = auth;
 
   server.registerTool("chorus_swarm_worker_context", {
-    description: "Your swarm assignment: run goal, shard goal and input, expected output, mode, write scope, limits.",
+    description: "Your server-asserted identity (main agent, executor, delegation and assignment source) and swarm assignment: run goal, shard goal and input, expected output, mode, write scope, limits.",
     inputSchema: z.object({}),
   }, async () => call(() => swarm.getWorkerContext(worker)));
 

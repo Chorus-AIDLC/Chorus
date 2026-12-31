@@ -87,10 +87,11 @@ export interface SwarmCleanupControlEvent {
   targetConnectionUuid: string;
   entityType: "swarm_run";
   entityUuid: string;
+  stopRequestUuid?: never;
 }
 
 /** `interrupt` / `resume` / `deliver_turn` (unchanged wire shape). */
-export interface EntityControlEvent {
+interface EntityControlEventBase {
   type: "control";
   command: "interrupt" | "resume" | "deliver_turn";
   targetConnectionUuid: string;
@@ -116,6 +117,15 @@ export interface EntityControlEvent {
  * Keyed per connection (NOT per agent) so an interrupt reaches only the one daemon
  * stream holding the subprocess, never every connection of the agent.
  */
+/**
+ * harden-swarm-revocation-identity: `stopRequestUuid` exists ONLY on an `interrupt` of a
+ * `swarm_worker`, and only that form requires the daemon's stop ACK.
+ */
+export type EntityControlEvent = EntityControlEventBase & (
+  | { stopRequestUuid?: never }
+  | { command: "interrupt"; entityType: "swarm_worker"; sessionId: string; stopRequestUuid: string }
+);
+
 export function controlEventName(connectionUuid: string): string {
   return `control:${connectionUuid}`;
 }
@@ -176,7 +186,7 @@ class ChorusEventBus extends EventEmitter {
 
   // Override emit to publish to Redis when available
   emit(event: string | symbol, ...args: unknown[]): boolean {
-    if (typeof event === "string" && isRedisEnabled()) {
+    if (typeof event === "string" && event !== "newListener" && event !== "removeListener" && isRedisEnabled()) {
       const pub = getRedisPublisher();
       if (pub && pub.status === "ready") {
         const envelope: RedisEnvelope = {

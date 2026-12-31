@@ -2,13 +2,8 @@
 // database: the owner's Team drives recommendations at propose / start (managed or not),
 // a paused Team and no Team default to the main agent, swarm attempts count toward load,
 // the worker role is never routed for review, and list_executors access control.
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
-import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import { openSwarmTestDatabase } from "./swarm-test-database";
 import { PrismaPg } from "@prisma/adapter-pg";
-import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "../../generated/prisma/client";
 
@@ -38,10 +33,7 @@ function writable(extra: Record<string, unknown> = {}, count = 2) {
 }
 
 describe("swarm executor recommendation on a real database", () => {
-  let database: PGlite;
-  let socket: PGLiteSocketServer;
-  let directory: string;
-  let pool: pg.Pool;
+  let fixture: Awaited<ReturnType<typeof openSwarmTestDatabase>>;
   let db: typeof import("@/lib/prisma").prisma;
   let run: typeof import("../swarm-run.service");
   let executors: typeof import("../swarm-executor.service");
@@ -66,15 +58,8 @@ describe("swarm executor recommendation on a real database", () => {
   beforeAll(async () => {
     vi.stubEnv("REDIS_URL", "");
     vi.stubEnv("REDIS_HOST", "");
-    database = new PGlite();
-    for (const migration of (await readdir("prisma/migrations")).filter((name) => /^\d/.test(name)).sort()) {
-      await database.exec(await readFile(join("prisma/migrations", migration, "migration.sql"), "utf8"));
-    }
-    directory = await mkdtemp(join(tmpdir(), "chorus-swarm-exec-test-"));
-    socket = new PGLiteSocketServer({ db: database, path: join(directory, ".s.PGSQL.5432") });
-    await socket.start();
-    pool = new pg.Pool({ host: directory, port: 5432, database: "postgres", user: "postgres", max: 1 });
-    db = new PrismaClient({ adapter: new PrismaPg(pool) }) as unknown as typeof db;
+    fixture = await openSwarmTestDatabase();
+    db = new PrismaClient({ adapter: new PrismaPg(fixture.pool) }) as unknown as typeof db;
     state.db = db;
     run = await import("../swarm-run.service");
     executors = await import("../swarm-executor.service");
@@ -85,11 +70,8 @@ describe("swarm executor recommendation on a real database", () => {
   afterAll(async () => {
     try {
       await db?.$disconnect();
-      await pool?.end();
-      await socket?.stop();
-      await database?.close();
+      await fixture?.close();
     } finally {
-      if (directory) await rm(directory, { recursive: true, force: true });
       vi.unstubAllEnvs();
     }
   });

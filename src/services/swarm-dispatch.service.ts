@@ -17,6 +17,7 @@
 // Every event writer here holds the run lock (`lockRun`), so `appendEvent`'s dedupe check
 // is race-free; the stale-token audit (swarm-credential.service) does the same.
 
+import { isRevokedForRun, revocationForRun, sweepRevocations, resendPendingStops, terminateWorkerForRevocation } from "./swarm-revocation.service";
 import { prisma } from "@/lib/prisma";
 import { controlEventName, eventBus, type ControlEvent } from "@/lib/event-bus";
 import logger from "@/lib/logger";
@@ -173,17 +174,28 @@ export function interruptAttempts(_scope: { companyUuid: string; runUuid: string
 /**
  * The executors REVOKED for a run: never sent `swarm_cleanup` (their unmerged branches are
  * retained revoked branches awaiting the owner, and their daemon usually cannot authenticate;
- * they clean merged trees on their next startup pass). A pluggable hook: empty until the
- * revocation predicate of harden-swarm-revocation-identity (its D1, "revoked for the run")
- * registers itself through {@link setRevokedExecutorsForRun}.
+ * they clean merged trees on their next startup pass). Backed by the
+ * revocation predicate of harden-swarm-revocation-identity (its D1, "revoked for the run");
+ * tests can override it through {@link setRevokedExecutorsForRun}.
  */
 export type RevokedExecutorsForRun = (scope: { companyUuid: string; runUuid: string }) => Promise<ReadonlySet<string>> | ReadonlySet<string>;
 
-const NO_REVOKED_EXECUTORS: RevokedExecutorsForRun = () => new Set<string>();
-let revokedExecutorsForRun: RevokedExecutorsForRun = NO_REVOKED_EXECUTORS;
+/** Default: harden-swarm-revocation-identity D1 — an executor whose agent/owner revocation covers this run. */
+const REVOKED_FOR_RUN: RevokedExecutorsForRun = async ({ companyUuid, runUuid }) => {
+  const run = await prisma.swarmRun.findFirst({ where: { uuid: runUuid, companyUuid }, select: { createdAt: true } });
+  if (!run) return new Set<string>();
+  const executors = await prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, select: { executorAgentUuid: true }, distinct: ["executorAgentUuid"] });
+  const revoked = new Set<string>();
+  for (const { executorAgentUuid } of executors) {
+    if (await isRevokedForRun({ companyUuid, agentUuid: executorAgentUuid, runCreatedAt: run.createdAt })) revoked.add(executorAgentUuid);
+  }
+  return revoked;
+};
+let revokedExecutorsForRun: RevokedExecutorsForRun = REVOKED_FOR_RUN;
 
+/** Test seam: override the predicate; `null` restores the real revocation predicate. */
 export function setRevokedExecutorsForRun(predicate: RevokedExecutorsForRun | null): void {
-  revokedExecutorsForRun = predicate ?? NO_REVOKED_EXECUTORS;
+  revokedExecutorsForRun = predicate ?? REVOKED_FOR_RUN;
 }
 
 /**
@@ -650,10 +662,19 @@ async function readyWaitReason(run: RunRow, worker: WorkerRow, blocked: Readonly
  * under the run lock.
  */
 export async function dispatchPending(companyUuid: string, runUuid: string, options: { now?: Date } = {}): Promise<DispatchResult> {
+  try { return await dispatchLiveRun(companyUuid, runUuid, options); }
+  catch (error) {
+    if (error instanceof SwarmError && error.swarmCode === "not_found") return { dispatched: [] };
+    throw error;
+  }
+}
+
+async function dispatchLiveRun(companyUuid: string, runUuid: string, options: { now?: Date }): Promise<DispatchResult> {
   const now = options.now ?? new Date();
   const result: DispatchResult = { dispatched: [] };
   const run = await prisma.swarmRun.findFirst({ where: { uuid: runUuid, companyUuid } });
   if (!run || run.status !== "running") return result;
+  if (await isRevokedForRun({ companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt })) return result;
   const budget = await budgetExceeded(run);
   if (budget.exceeded) {
     await stopForBudget(run, budget.known);
@@ -724,6 +745,7 @@ async function dispatchOneInTx(
 ): Promise<StartedAttempt | null> {
   const run = await lockRun(tx, pre.companyUuid, pre.uuid);
   if (run.status !== "running") return null;
+  if (await isRevokedForRun({ companyUuid: run.companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt }, tx)) return null;
   const active = await tx.swarmAttempt.count({
     where: { runUuid: run.uuid, companyUuid: run.companyUuid, status: { in: [...ACTIVE_ATTEMPT_STATUSES] } },
   });
@@ -733,6 +755,12 @@ async function dispatchOneInTx(
     orderBy: { index: "asc" },
   });
   for (const worker of workers) {
+    const revoked = await revocationForRun({ companyUuid: run.companyUuid, agentUuid: worker.executorAgentUuid, runCreatedAt: run.createdAt }, tx);
+    if (revoked) {
+      await terminateWorkerForRevocation(tx, { run, worker, attempt: worker.currentAttempt, source: revoked.source });
+      await maybeComplete(tx, run);
+      continue;
+    }
     const connection = places.get(worker.uuid);
     if (!connection) continue;
     if (worker.currentAttempt >= run.maxAttemptsPerWorker) continue;
@@ -871,6 +899,7 @@ async function startAttemptInTx(tx: Tx, run: RunRow, worker: WorkerRow, connecti
     baseSha: run.baseSha,
     branch,
     writeScope: worker.writeScope,
+    reportExecutionCapability: true,
     timeoutSec: run.workerTimeoutSec,
     budget: {
       workerBudgetTokens: run.workerBudgetTokens,
@@ -1103,6 +1132,7 @@ export async function receivedAttempt(
 export interface AckInput {
   connectionUuid: string;
   readonlyEnforcement?: string | null;
+  executionCapability?: string | null;
   budgetEnforcement?: string | null;
   credentialIsolation?: string | null;
   startHead?: string | null;
@@ -1173,6 +1203,7 @@ function level<T extends string>(value: string | null | undefined, allowed: read
  */
 export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: AckInput): Promise<AttemptReportResult> {
   const levels = {
+    executionCapability: level(input.executionCapability, ["none", "restricted", "unrestricted"], "executionCapability"),
     readonlyEnforcement: level(input.readonlyEnforcement, READONLY_LEVELS, "readonlyEnforcement"),
     budgetEnforcement: level(input.budgetEnforcement, BUDGET_LEVELS, "budgetEnforcement"),
     credentialIsolation: level(input.credentialIsolation, ISOLATION_LEVELS, "credentialIsolation"),
@@ -1663,6 +1694,7 @@ async function sweepAttempts(now: Date, result: SweepResult): Promise<void> {
       else result.timedOut++;
       await afterAttemptEnded(ended.run, snapshot, ended);
     } catch (error) {
+      if (error instanceof SwarmError && error.swarmCode === "not_found") continue;
       dispatchLogger.error({ err: error, attemptUuid: snapshot.uuid }, "Swarm sweep of an attempt failed");
     }
   }
@@ -1694,6 +1726,7 @@ async function sweepDispatchWaits(now: Date, result: SweepResult): Promise<void>
     try {
       if ((await failWorker(worker.companyUuid, worker.uuid, "no_capable_daemon_timeout", SYSTEM_ACTOR, { dispatchWaitExpiredAt: now })).changed) result.waitTimeouts++;
     } catch (error) {
+      if (error instanceof SwarmError && error.swarmCode === "not_found") continue;
       dispatchLogger.error({ err: error, workerUuid: worker.uuid }, "Swarm dispatch-wait timeout failed");
     }
   }
@@ -1737,6 +1770,8 @@ export async function sweepSwarm(options: { now?: Date } = {}): Promise<SweepRes
     lost: 0, timedOut: 0, waitTimeouts: 0, dispatched: 0, completions: 0, expiredRequests: 0, requestWakes: 0,
     expiredPlans: 0, autoFinalized: 0,
   };
+  await sweepRevocations(now);
+  await resendPendingStops(undefined, now);
   await sweepAttempts(now, result);
   // D1: dispatch (which classifies every undispatched worker's wait reason, resetting a queued
   // worker's clock) BEFORE the dispatch-wait timeouts, so a legacy unclassified row or a worker
@@ -1816,6 +1851,7 @@ export async function runSwarmSweepTick(
  */
 export function startSwarmSweeper(): void {
   if (schedulerState.__chorusSwarmSweeperTimer) return;
+  eventBus.on("newListener", replayStopsOnSubscribe);
   const tick = () => {
     runSwarmSweepTick().catch((err) => dispatchLogger.error({ err }, "Swarm sweeper tick failed"));
   };
@@ -1825,7 +1861,14 @@ export function startSwarmSweeper(): void {
 }
 
 /** Test helper: clear the scheduler registration. */
+function replayStopsOnSubscribe(channel: string | symbol) {
+  if (typeof channel === "string" && channel.startsWith("control:")) {
+    void resendPendingStops(channel.slice("control:".length)).catch(err => dispatchLogger.warn({ err }, "Stop request replay failed"));
+  }
+}
+
 export function stopSwarmSweeper(): void {
+  eventBus.off("newListener", replayStopsOnSubscribe);
   if (schedulerState.__chorusSwarmSweeperTimer) {
     clearInterval(schedulerState.__chorusSwarmSweeperTimer);
     schedulerState.__chorusSwarmSweeperTimer = undefined;

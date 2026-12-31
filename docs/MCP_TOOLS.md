@@ -2158,7 +2158,9 @@ Dispatch resolves each worker's place from its executor's connections. A delegat
 
 A stale token gets 401, and the reason is recorded in a metadata-only `delivery_rejected_stale` run event. The four worker tools authenticate through this check, so a worker can no longer read or deliver once access is lost.
 
-`revokeForExecutor` runs in the same transaction as the triggering change. For every non-terminal worker of a running run that it matches, it:
+Revoking even one API key revokes the agent for runs created at or before the revocation, including runs for which it is the main agent. Worker credentials and dispatch check both agents before cleanup finishes. Project access is checked live. Deleting a project (including through group deletion) queues interrupts for dispatched attempts without confirmed exits; a reconnecting daemon receives them on the original connection until acknowledged or expired. Unmerged worktrees are not deleted.
+
+The triggering transaction persists a revocation record. A separate idempotent transaction processes it after commit, and the sweeper retries on failure. For a requested run the candidate is removed; for a pending plan the assignment stays but must be replaced before confirmation. Revoking the main agent cancels both earlier stages. For each matching live worker, cleanup:
 
 1. fails the worker `executor_revoked` (non-retryable, never reassigned) and ends its live attempt;
 2. revokes and scrubs the attempt's credential;
@@ -2166,7 +2168,7 @@ A stale token gets 401, and the reason is recorded in a metadata-only `delivery_
 4. writes an `executor_revoked` run event with `{ source }`;
 5. after commit, interrupts the attempts and delivers the completion wake if that completes the run.
 
-Accepted deliveries are kept.
+Accepted deliveries are kept, including succeeded writable workers in aggregation: an unmerged branch may still need owner authorisation. If the main agent is revoked, its delegates also stop and the run is auto-finalized.
 
 **Retained revoked branches (merge path).** A `revokedBranch` worker is merged only through three server-enforced steps:
 
@@ -2343,7 +2345,9 @@ Removal from a Chorus Team is **not** a source.
 
 **Input**: none
 
-**Output**: Worker context JSON
+**Output**: Worker context JSON. The worker context (REST and MCP) includes a server-asserted `identity`: main agent and executor UUIDs and names, `delegated`, raw `kind`, `effectiveKind`, `executorSource` and `recommendReason`. The executor comes from the authenticated attempt, not from the prompt.
+
+Read-only does not guarantee code or test execution. Claude restricted and tool-denylist attempts report `none`; Codex read-only reports `restricted` (no network); credential-only reports `unrestricted`. An older daemon is `unconfirmed`. Report tests you could not execute as **not run**, never passed.
 
 ### chorus_swarm_heartbeat
 

@@ -2654,6 +2654,23 @@
     }
   },
   "swarm": {
+    "execution": {
+      "plan": "只读模式下不保证能运行代码或测试。请另行安排验证。",
+      "label": "代码执行能力",
+      "level": {
+        "none": "无法运行代码",
+        "restricted": "受限（只读沙箱）",
+        "unrestricted": "不受限制",
+        "unconfirmed": "未确认"
+      },
+      "note": {
+        "none": "此工作者无法运行代码。报告中的测试并非由它执行。",
+        "restricted": "此工作者在只读沙箱中运行，执行能力受限。Chorus 未独立验证其报告中的测试结果。",
+        "unconfirmed": "执行能力尚未确认。Chorus 未独立验证测试结果。"
+      },
+      "executorRevoked": "{name} 已失去工作者 {workers} 的执行权限。",
+      "candidateRevoked": "已从候选列表移除 {name}。"
+    },
     "useSwarm": "使用 Swarm",
     "loading": "加载中…",
     "none": "—",
@@ -2741,6 +2758,7 @@
       "attempt_timed_out": "尝试超时",
       "request_created": "已提交目标",
       "launched": "智能体已启动",
+      "candidate_revoked": "已移除候选 Agent",
       "executor_revoked": "执行 Agent 被撤销",
       "swarm_delegation_dispatched": "已委派",
       "revoked_merge_authorized": "已允许合并撤销分支",
@@ -3080,6 +3098,7 @@
     },
     "codes": {
       "reason": {
+        "main_agent_revoked": "主 Agent 已失去访问权限",
         "budget_exhausted": "预算已用完",
         "budget_exceeded": "超出预算",
         "attempts_exhausted": "重试次数已用完",
