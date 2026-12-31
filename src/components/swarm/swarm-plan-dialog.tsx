@@ -15,7 +15,7 @@
 //   confirm — an agent-proposed plan in pending_confirmation, shown through the shared
 //             PlanSummary with Confirm / Cancel plan.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { ChevronRight, Loader2, Plus, Trash2 } from "lucide-react";
@@ -53,7 +53,8 @@ import { useSwarmModalOptional, type SwarmPlanTarget } from "./swarm-modal-conte
 import { BudgetLine, PlanSummary, planSummaryFromRun } from "./plan-summary";
 import { deriveSwarmHealth, HEALTH_PILL } from "./swarm-health";
 import { AgentPoolSelect, useAgentPool } from "./agent-pool-select";
-import { executorsChangedInLatestPlan } from "./executor-chip";
+import { needsReconfirmation } from "./executor-chip";
+import { STREAM_RESET_EVENT, useDashboardEventsOptional } from "@/contexts/dashboard-event-context";
 import { BUDGET_TIERS, DEFAULT_TIER, SWARM_CALLOUT, SWARM_CONFIRM_BUTTON, tierBudgets, type BudgetTierName } from "./swarm-status";
 
 export { usdEnforcementFor } from "./plan-summary";
@@ -476,38 +477,67 @@ function ConfirmPlanDialog({
 }) {
   const t = useTranslations("swarm");
   const serverError = useServerError();
-  const [run, setRun] = useState<SwarmRunDetailDTO | null>(null);
+  // harden-swarm-dispatch-resilience D7: ONE snapshot (run + its events at one plan version).
+  // The summary, the re-confirm prompt and the confirm action all render from it, and confirm
+  // sends its planVersion. A response for an older version never replaces a newer snapshot.
+  const [snapshot, setSnapshot] = useState<{ run: SwarmRunDetailDTO; events: SwarmRunEventDTO[] } | null>(null);
+  const run = snapshot?.run ?? null;
+  const events = snapshot?.events ?? [];
   const [loadError, setLoadError] = useState<string | null>(null);
   const [eligibility, setEligibility] = useState<SwarmEligibility | null>(null);
-  const [events, setEvents] = useState<SwarmRunEventDTO[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"confirm" | "cancel" | null>(null);
   const [idempotencyKey] = useState(newIdempotencyKey);
   const inFlight = useRef(false);
+  const versionRef = useRef(-1);
+  const eligibilityLoaded = useRef(false);
+  const dashboard = useDashboardEventsOptional();
+
+  const load = useCallback(async () => {
+    const [r, e] = await Promise.all([fetchSwarmRun(runUuid), replaySwarmEvents(runUuid, 0)]);
+    if (!r.ok) {
+      if (versionRef.current < 0) setLoadError(serverError(r));
+      return;
+    }
+    // Keep the highest plan version (a later status change at the same version still applies).
+    if (r.data.planVersion < versionRef.current) return;
+    versionRef.current = r.data.planVersion;
+    setSnapshot((current) => ({
+      run: r.data,
+      // The plan history says which edits since the latest confirmation escalated.
+      events: e.ok ? e.data : current?.events ?? [],
+    }));
+    if (!eligibilityLoaded.current) {
+      eligibilityLoaded.current = true;
+      void fetchSwarmEligibility(r.data.targetType as SwarmPlanTarget["targetType"], r.data.targetUuid).then((el) => {
+        if (el.ok) setEligibility(el.data);
+      });
+    }
+    // serverError is a fresh closure per render; the loader is keyed on the run only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runUuid]);
 
   useEffect(() => {
     let cancelled = false;
-    void fetchSwarmRun(runUuid).then((r) => {
+    void load().then(() => {
       if (cancelled) return;
-      if (r.ok) {
-        setRun(r.data);
-        void fetchSwarmEligibility(r.data.targetType as SwarmPlanTarget["targetType"], r.data.targetUuid).then((e) => {
-          if (!cancelled && e.ok) setEligibility(e.data);
-        });
-        // The plan history says whether the latest version changed an executor.
-        void replaySwarmEvents(r.data.uuid, 0).then((e) => {
-          if (!cancelled && e.ok) setEvents(e.data);
-        });
-      } else setLoadError(serverError(r));
     });
     return () => {
       cancelled = true;
     };
-    // serverError is a fresh closure per render; the load runs once per run.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runUuid]);
+  }, [load]);
+
+  // Another editor (the agent via MCP, another tab) saved a newer version: refresh BOTH the run
+  // and its events, so the dialog shows and confirms that version.
+  useEffect(() => {
+    if (!dashboard) return;
+    return dashboard.subscribe((event) => {
+      if (event.type === STREAM_RESET_EVENT || (event.type === "swarm_run_changed" && event.runUuid === runUuid)) void load();
+    });
+  }, [dashboard, load, runUuid]);
 
   const pending = run?.status === "pending_confirmation";
+  const reconfirm = run && pending ? needsReconfirmation(run, events) : null;
 
   const act = async (kind: "confirm" | "cancel") => {
     if (!run || inFlight.current) return;
@@ -525,6 +555,12 @@ function ConfirmPlanDialog({
     }
     inFlight.current = false;
     setBusy(null);
+    if (result.code === "stale_plan_version") {
+      // The plan changed under the user: show the new version and ask for a fresh review.
+      await load();
+      setError(t("plan.reconfirm.stale"));
+      return;
+    }
     setError(serverError(result));
   };
 
@@ -558,7 +594,7 @@ function ConfirmPlanDialog({
                   plan={planSummaryFromRun(run)}
                   clientType={eligibility?.connection?.clientType ?? null}
                   planVersion={run.planVersion}
-                  executorsChanged={pending && executorsChangedInLatestPlan(events)}
+                  executorsChanged={reconfirm}
                 />
                 {!pending && <p className="text-xs text-muted-foreground">{t("plan.notPending")}</p>}
               </>

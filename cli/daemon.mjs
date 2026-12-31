@@ -590,6 +590,9 @@ export function buildDaemon(creds, deps = {}) {
         // writable worker delegated to this agent dispatches here only when it equals the
         // main agent's. Swarm backends only; null (omitted) outside a git repository.
         gitCommonDir: swarmEnabled ? resolveGitCommonDir(cwd ?? process.cwd()) : null,
+        // harden-swarm-dispatch-resilience D5: recomputed on EVERY (re)connect, so a repository
+        // deleted and cloned again while the daemon runs reports its new identity.
+        getConnectParams: swarmEnabled ? () => ({ gitCommonDir: resolveGitCommonDir(cwd ?? process.cwd()) }) : undefined,
         // The working directory THIS connection serves (T3). `undefined` ⇒ the listener
         // reports its process cwd (single-path / HARD-1). It is just the served path.
         cwd,

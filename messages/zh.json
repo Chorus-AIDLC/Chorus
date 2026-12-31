@@ -2693,7 +2693,10 @@
       "stalled": "已停止响应。如果没有恢复，Chorus 会自动重试。",
       "offline": "它所在的电脑已离线。重新连接后会继续工作。",
       "waiting_daemon": "正在等待一台空闲的智能体电脑接手。",
-      "retrying": "上一次尝试提前结束，正在重试。"
+      "retrying": "上一次尝试提前结束，正在重试。",
+      "executor_offline": "它的执行 Agent 的守护进程已离线。守护进程重新连接后会派发。",
+      "main_place_pending": "正在等待主 Agent 的守护进程，之后才能在同一仓库中开始。",
+      "exit_confirm": "正在等待上一次尝试退出，然后重试。"
     },
     "attemptStatus": {
       "dispatched": "已派发",
@@ -2742,7 +2745,11 @@
       "swarm_delegation_dispatched": "已委派",
       "revoked_merge_authorized": "已允许合并撤销分支",
       "revoked_branch_head": "保留分支已核实",
-      "revoked_branch_unverified": "保留分支未通过核实"
+      "revoked_branch_unverified": "保留分支未通过核实",
+      "worker_waiting": "等待中",
+      "worker_place_changed": "工作者已迁移",
+      "readonly_head_mismatch": "提交不一致",
+      "readonly_head_divergence": "工作者读取的提交不同"
     },
     "eligibility": {
       "checking": "正在检查是否可以使用 Swarm…",
@@ -2857,7 +2864,19 @@
       "close": "关闭",
       "started": "Swarm 已启动",
       "confirmed": "Swarm 计划已确认",
-      "cancelled": "Swarm 计划已取消"
+      "cancelled": "Swarm 计划已取消",
+      "reconfirm": {
+        "title": "此计划在上次确认后已更改。运行前需要重新确认。",
+        "change": "{worker}：{from} → {to}",
+        "removed": "{worker}（已移除）：{from} → {to}",
+        "poolAdded": "新增候选 Agent：{agents}",
+        "escalation": {
+          "mode": "工作者现在可以修改代码",
+          "limits": "上限已提高",
+          "budget": "预算已提高"
+        },
+        "stale": "计划已更改。请在确认前重新审阅。"
+      }
     },
     "planSummary": {
       "workerCount": "{count} 个工作者",
@@ -2895,7 +2914,10 @@
         "stalled": "{worker} 已停止响应。Chorus 会自动重试。",
         "offline": "{worker} 所在的电脑已离线。电脑重新连接后会继续。",
         "waiting_daemon": "{worker} 正在等待一台空闲的智能体电脑。",
-        "retrying": "{worker} 提前结束，正在重试。"
+        "retrying": "{worker} 提前结束，正在重试。",
+        "executor_offline": "{worker} 正在等待其执行 Agent 的守护进程重新连接。",
+        "main_place_pending": "{worker} 正在等待主 Agent 的守护进程。",
+        "exit_confirm": "{worker} 正在等待上一次尝试退出。"
       },
       "needsConfirmation": "{agent} 提出了一个包含 {count} 个工作者的计划。审阅后即可启动 Swarm。",
       "doneWithFailures": "有 {count} 个工作者未完成。其他结果见下方。",
@@ -3024,7 +3046,10 @@
       "executor_revoked": "{worker} 的执行 Agent 失去了权限",
       "revoked_merge_authorized": "所有者允许合并 {worker} 保留的分支",
       "revoked_branch_head": "守护进程已核实 {worker} 保留分支的最终提交",
-      "revoked_branch_unverified": "守护进程无法核实 {worker} 的保留分支"
+      "revoked_branch_unverified": "守护进程无法核实 {worker} 的保留分支",
+      "worker_place_changed": "{worker} 已迁移到其执行 Agent 的另一个工作目录",
+      "readonly_head_mismatch": "{worker} 读取的提交与计划的基准提交不同",
+      "readonly_head_divergence": "各工作者读取的提交不同"
     },
     "cancel": {
       "run": "取消运行",
@@ -3189,6 +3214,22 @@
       "verifiedSha": "已核实的提交：{sha}",
       "pending": "正在等待执行 Agent 的守护进程上报该分支的最终提交，核实后才能允许合并。",
       "noCommits": "该分支在运行的基准提交之后没有新提交，无需合并。"
+    },
+    "wait": {
+      "label": "等待中",
+      "queued": "排队中",
+      "executor_offline": "正在等待 {executor} 的守护进程",
+      "main_place_pending": "正在等待主 Agent",
+      "exit_confirm": "正在等待上一次尝试退出",
+      "unknown": "等待中"
+    },
+    "headDrift": {
+      "mismatch": "读取的提交为 {actual}，但计划基于 {expected}。",
+      "divergence": "各工作者读取的提交不同：{heads}",
+      "divergenceItem": "{head}（{workers}）"
+    },
+    "poolCap": {
+      "reached": "每个 Swarm 最多 {max} 个 Agent（含主 Agent）。请先取消选择一个再添加。"
     }
   },
   "ideaTeamSection": {

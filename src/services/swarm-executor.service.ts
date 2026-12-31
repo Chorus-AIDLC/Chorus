@@ -41,7 +41,8 @@ import {
 } from "@/services/notification-turn";
 import { resolveSwarmOwner } from "@/services/swarm-owner.service";
 import {
-  MAX_CANDIDATE_AGENTS,
+  MAX_CANDIDATE_INPUT,
+  assertPoolSize,
   SWARM_LIMITS,
   SWARM_TARGET_TYPES,
   SWARM_WORKER_KINDS,
@@ -235,15 +236,16 @@ async function loadExecutorFacts(input: {
   const isLiveWritable = (row: (typeof connections)[number]) =>
     isEffectivelyOnline(row.status, row.lastSeenAt, now) && !row.capabilities.includes(SWARM_READONLY_ONLY_CAPABILITY);
   // The repository a writable delegate must serve: exactly dispatch's reference — the main
-  // agent's connection at the main place (the given connection, else A's newest capable one on
-  // host + cwd, online or not). A delegate on that host reporting another `gitCommonDir` (even
+  // agent's connection at the main place (the given connection, else — harden-swarm-dispatch-
+  // resilience D5 — A's newest ONLINE capable one on host + cwd; with none online there is no
+  // fresh reference and no delegate is writable-capable, as dispatch then waits). A delegate on that host reporting another `gitCommonDir` (even
   // one A serves elsewhere on the host) would fail `executor_repo_mismatch` (design §5).
   const place = input.mainPlace;
   const atPlace = place === null ? [] : connections.filter((row) =>
     row.agentUuid === mainAgentUuid && row.host === place.host && row.cwd === place.cwd);
   const referenceRow = place?.connectionUuid
     ? connections.find((row) => row.uuid === place.connectionUuid && row.agentUuid === mainAgentUuid)
-    : atPlace[0];
+    : atPlace.find((row) => isEffectivelyOnline(row.status, row.lastSeenAt, now));
   const mainRepo = gitCommonDirOf(referenceRow?.capabilities);
 
   const candidates = new Map<string, SwarmExecutorCandidate>();
@@ -433,7 +435,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 function parsePool(pool: ListSwarmExecutorsInput["candidateAgentUuids"]): string[] | null {
   if (pool === undefined || pool === null) return null;
-  if (pool.length > MAX_CANDIDATE_AGENTS) throw new SwarmError("invalid_plan", `At most ${MAX_CANDIDATE_AGENTS} candidate agents`);
+  // A loose abuse bound on the raw list; the real cap runs after normalisation (assertPoolSize).
+  if (pool.length > MAX_CANDIDATE_INPUT) throw new SwarmError("invalid_plan", `At most ${MAX_CANDIDATE_INPUT} candidate agent UUIDs`);
   return pool.map((uuid) => {
     const value = String(uuid).toLowerCase();
     if (!UUID_RE.test(value)) throw new SwarmError("invalid_plan", `Invalid candidate agent UUID: ${uuid}`);
@@ -528,6 +531,7 @@ export async function listSwarmExecutors(auth: AuthContext, input: ListSwarmExec
   });
   const candidates = [...facts.candidates.values()].sort((a, b) => Number(b.isMainAgent) - Number(a.isMainAgent));
   let pool = suppliedPool ? withMain(mainAgentUuid, suppliedPool) : runPool;
+  if (pool) assertPoolSize(pool);
   if (pool && narrowsTo) pool = pool.filter((uuid) => narrowsTo.includes(uuid));
   const within = pool ?? candidates.map((candidate) => candidate.agentUuid);
   const select = (workers: Array<{ kind: SwarmWorkerKind | null }>) => selectExecutors({

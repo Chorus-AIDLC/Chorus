@@ -524,7 +524,8 @@ describe("SwarmPlanDialog (confirm)", () => {
     expect(within(summary).getByTestId("swarm-plan-summary-limits").textContent).toContain("30 min per try");
     fireEvent.click(screen.getByTestId("swarm-plan-confirm"));
     const alert = await screen.findByTestId("swarm-plan-error");
-    expect(alert.textContent).toBe(en.swarm.serverError.stale_plan_version);
+    // harden-swarm-dispatch-resilience D7: the dialog refreshes and asks for a fresh review.
+    expect(alert.textContent).toBe(en.swarm.plan.reconfirm.stale);
   });
 });
 

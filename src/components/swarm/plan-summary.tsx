@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { useSwarmFormat } from "./swarm-format";
 import { SWARM_CALLOUT, SWARM_PILL } from "./swarm-status";
-import { ExecutorCell, executorInfoOf, type ExecutorInfo } from "./executor-chip";
+import { ExecutorCell, executorInfoOf, resolveReconfirmation, type ExecutorInfo, type ReconfirmPrompt } from "./executor-chip";
 
 export type UsdEnforcement = "enforced" | "estimate";
 
@@ -70,7 +70,13 @@ export interface PlanSummaryData {
   goal: string;
   mode: string;
   baseSha: string | null;
-  workers: Array<{ key: string; index: number; goal: string; expectedOutput: string; writeScope: string[]; executor?: ExecutorInfo | null }>;
+  workers: Array<{
+    key: string; index: number; goal: string; expectedOutput: string; writeScope: string[]; executor?: ExecutorInfo | null;
+    /** harden-swarm-dispatch-resilience D7: the worker's stable plan key (re-confirm resolution). */
+    planKey?: string | null;
+  }>;
+  /** D8: read-only workers read different commits (run-level hint; null = none). */
+  headDivergence?: Array<{ head: string; workerIndexes: number[] }> | null;
   workerTimeoutSec: number;
   maxAttemptsPerWorker: number;
   dispatchWaitSec: number;
@@ -88,15 +94,23 @@ export function planSummaryFromRun(run: {
     executorAgentUuid?: string | null; executorName?: string | null; executorTeamRoles?: string[] | null; kind?: string | null; executorSource?: string | null;
     currentAttempt?: number;
     attempts?: Array<{ attempt: number; readonlyEnforcement: string | null; budgetEnforcement: string | null }>;
+    status?: string; waitReason?: string | null; planKey?: string | null; headMismatch?: { expected: string; actual: string } | null;
   }>;
+  headDivergence?: Array<{ head: string; workerUuids: string[] }> | null;
 }): PlanSummaryData {
+  const indexOf = new Map(run.workers.map((w) => [w.uuid, w.index]));
   return {
     goal: run.goal,
     mode: run.mode,
     baseSha: run.baseSha,
     workers: run.workers.map((w) => ({
       key: w.uuid, index: w.index, goal: w.goal, expectedOutput: w.expectedOutput, writeScope: w.writeScope, executor: executorInfoOf(w),
+      planKey: w.planKey ?? null,
     })),
+    headDivergence: run.headDivergence?.map((group) => ({
+      head: group.head,
+      workerIndexes: group.workerUuids.map((uuid) => indexOf.get(uuid)).filter((i): i is number => i !== undefined),
+    })) ?? null,
     workerTimeoutSec: run.workerTimeoutSec,
     maxAttemptsPerWorker: run.maxAttemptsPerWorker,
     dispatchWaitSec: run.dispatchWaitSec,
@@ -117,8 +131,12 @@ export function PlanSummary({
   clientType: string | null | undefined;
   showGoal?: boolean;
   planVersion?: number;
-  /** The latest version changed a worker's executor: the plan must be confirmed again. */
-  executorsChanged?: boolean;
+  /**
+   * The plan must be confirmed again: `true` (legacy boolean, shows the generic prompt) or the
+   * re-confirmation prompt (harden-swarm-dispatch-resilience I-4) listing each executor change
+   * — resolved here to this summary's workers by plan key — and the pool additions.
+   */
+  executorsChanged?: boolean | ReconfirmPrompt | null;
 }) {
   const t = useTranslations("swarm");
   const f = useSwarmFormat();
@@ -132,9 +150,20 @@ export function PlanSummary({
           <span className="text-muted-foreground">{t("plan.version", { version: planVersion })}</span>
         )}
       </div>
-      {executorsChanged && (
+      {executorsChanged === true && (
         <p className={cn(SWARM_CALLOUT.AMBER, "px-3 py-2")} role="status" data-testid="swarm-executor-reconfirm">
           {t("executor.reconfirm")}
+        </p>
+      )}
+      {executorsChanged && executorsChanged !== true && <ReconfirmNotice prompt={executorsChanged} workers={plan.workers} />}
+      {plan.headDivergence && plan.headDivergence.length > 1 && (
+        <p className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2")} data-testid="swarm-head-divergence">
+          {t("headDrift.divergence", {
+            heads: plan.headDivergence.map((group) => t("headDrift.divergenceItem", {
+              head: group.head.slice(0, 12),
+              workers: group.workerIndexes.map((index) => t("workerLabel", { index })).join(", "),
+            })).join("; "),
+          })}
         </p>
       )}
       {showGoal && <p className="min-w-0 whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]" data-testid="swarm-plan-summary-goal">{plan.goal}</p>}
@@ -177,6 +206,46 @@ export function PlanSummary({
           </p>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * harden-swarm-dispatch-resilience I-4 — the neutral re-confirmation prompt: every executor
+ * change since the latest confirmation ("Worker 2: A → B", at the worker's CURRENT position,
+ * resolved by plan key; a removed worker keeps that version's index, marked removed), the
+ * candidate agents added, and the other escalations. `unify-swarm-ux` owns the visual style.
+ */
+export function ReconfirmNotice({ prompt, workers }: {
+  prompt: ReconfirmPrompt;
+  workers: ReadonlyArray<{ planKey?: string | null; index: number; executor?: ExecutorInfo | null }>;
+}) {
+  const t = useTranslations("swarm");
+  const resolved = resolveReconfirmation(prompt, workers.map((w) => ({
+    planKey: w.planKey ?? null, index: w.index, executorAgentUuid: w.executor?.executorAgentUuid ?? null, executorName: w.executor?.executorName ?? null,
+  })));
+  const name = (uuid: string) => resolved.names[uuid] ?? t("executor.unknown");
+  const other = resolved.escalationKeys.filter((key) => key === "mode" || key === "limits" || key === "budget");
+  return (
+    <div className={cn(SWARM_CALLOUT.AMBER, "flex min-w-0 flex-col gap-1 px-3 py-2")} role="status" data-testid="swarm-executor-reconfirm">
+      <p>{t("plan.reconfirm.title")}</p>
+      {resolved.changes.length > 0 && (
+        <ul className="flex min-w-0 flex-col gap-0.5" data-testid="swarm-reconfirm-changes">
+          {resolved.changes.map((change) => (
+            <li key={change.workerKey} data-testid="swarm-reconfirm-change" data-worker-key={change.workerKey}>
+              {t(change.currentIndex === null ? "plan.reconfirm.removed" : "plan.reconfirm.change", {
+                worker: t("workerLabel", { index: change.currentIndex ?? change.workerIndex }),
+                from: name(change.from),
+                to: name(change.to),
+              })}
+            </li>
+          ))}
+        </ul>
+      )}
+      {resolved.poolAdded.length > 0 && (
+        <p data-testid="swarm-reconfirm-pool">{t("plan.reconfirm.poolAdded", { agents: resolved.poolAdded.map(name).join(", ") })}</p>
+      )}
+      {other.map((key) => <p key={key}>{t(`plan.reconfirm.escalation.${key}`)}</p>)}
     </div>
   );
 }

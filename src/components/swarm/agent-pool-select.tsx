@@ -153,6 +153,10 @@ export function AgentPoolSelect({ list, mode, selected, onChange, loading }: {
   }
   if (!list) return null;
   const chosen = new Set(selected);
+  // harden-swarm-dispatch-resilience D6: the pool holds at most POOL_CAP agents, the main agent
+  // included; at the cap every unchecked row is disabled (the server rejects, never truncates).
+  const others = [...chosen].filter((uuid) => !list.candidates.some((c) => c.isMainAgent && c.agentUuid === uuid)).length;
+  const atCap = others >= POOL_CAP - 1;
   const toggle = (uuid: string, on: boolean) => {
     onChange(on ? [...selected.filter((u) => u !== uuid), uuid] : selected.filter((u) => u !== uuid));
   };
@@ -167,6 +171,7 @@ export function AgentPoolSelect({ list, mode, selected, onChange, loading }: {
           </span>
         </div>
         <p className="text-[11px] text-muted-foreground">{t("agents.hint")}</p>
+        {atCap && <p className="text-[11px] text-muted-foreground" role="status" data-testid="swarm-agents-cap">{t("poolCap.reached", { max: POOL_CAP })}</p>}
         {list.teamState === "paused" && <p className="text-[11px] text-muted-foreground" data-testid="swarm-agents-team-paused">{t("agents.teamPaused")}</p>}
         <div
           role="group"
@@ -185,6 +190,7 @@ export function AgentPoolSelect({ list, mode, selected, onChange, loading }: {
                   mode={mode}
                   checked={candidate.isMainAgent || chosen.has(candidate.agentUuid)}
                   recommended={recommended.has(candidate.agentUuid)}
+                  capped={atCap && !candidate.isMainAgent && !chosen.has(candidate.agentUuid)}
                   onCheckedChange={(on) => toggle(candidate.agentUuid, on)}
                 />
               ))}
@@ -196,16 +202,21 @@ export function AgentPoolSelect({ list, mode, selected, onChange, loading }: {
   );
 }
 
-function AgentRow({ candidate, mode, checked, recommended, onCheckedChange }: {
+/** Mirrors MAX_CANDIDATE_AGENTS in swarm-run.types (a value import would pull zod into the client). */
+export const POOL_CAP = 50;
+
+function AgentRow({ candidate, mode, checked, recommended, capped = false, onCheckedChange }: {
   candidate: SwarmExecutorCandidate;
   mode: SwarmMode;
   checked: boolean;
   recommended: boolean;
+  /** The pool is full: this unchecked row cannot be added. */
+  capped?: boolean;
   onCheckedChange: (checked: boolean) => void;
 }) {
   const t = useTranslations("swarm");
   const reason = candidate.isMainAgent ? null : unavailableReason(candidate, mode);
-  const disabled = candidate.isMainAgent || reason !== null;
+  const disabled = candidate.isMainAgent || reason !== null || capped;
   const id = `swarm-agent-${candidate.agentUuid}`;
   const capable = mode === "writable" ? candidate.writableCapable : candidate.swarmCapable;
   const row = (
@@ -219,6 +230,7 @@ function AgentRow({ candidate, mode, checked, recommended, onCheckedChange }: {
       data-agent={candidate.agentUuid}
       data-disabled={disabled ? "true" : undefined}
       data-reason={reason ?? undefined}
+      data-capped={capped ? "true" : undefined}
     >
       <Checkbox
         id={id}

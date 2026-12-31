@@ -1478,7 +1478,9 @@ describe("swarm-run.service on a real database", () => {
       await svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, candidateAgentUuids: [] }); // back to A, pool narrowed
       await svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, candidateAgentUuids: [otherAgentUuid] }); // pool grows
       const escalations = (await events(run.uuid)).filter((e) => e.type === "plan_updated").map((e) => (e.payload as { escalated: boolean }).escalated);
-      expect(escalations).toEqual([true, false, true, true]);
+      // harden-swarm-dispatch-resilience D7: moving a worker BACK to the main agent (a new,
+      // unmatched worker on the main agent: the kind changed) with a narrowed pool widens nothing.
+      expect(escalations).toEqual([true, false, false, true]);
       await expect(svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, candidateAgentUuids: [foreignAgentUuid] }))
         .rejects.toMatchObject({ swarmCode: "executor_not_same_owner" });
 
@@ -1492,6 +1494,130 @@ describe("swarm-run.service on a real database", () => {
       const confirmed = await svc.confirmPlan(freshUser(), run.uuid, { planVersion: delegated.planVersion, idempotencyKey: key() });
       expect(confirmed.status).toBe("running");
       expect(confirmed.workers[1].attempts[0].executorAgentUuid).toBe(otherAgentUuid);
+    });
+
+    describe("harden-swarm-dispatch-resilience D6: one candidate-pool cap", () => {
+      const sameOwnerAgents = async (count: number) => {
+        const out: string[] = [];
+        for (let i = 0; i < count; i++) out.push((await db.agent.create({ data: { companyUuid, name: `Pool ${i}`, ownerUuid: userUuid } })).uuid);
+        return out;
+      };
+
+      it("duplicates do not count; the main agent pushes 50 others over the cap; oversized pools are rejected, never truncated", async () => {
+        const forty = await sameOwnerAgents(40);
+        const sixty = [...forty, ...forty.slice(0, 20)];
+        const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, candidateAgentUuids: sixty } });
+        expect(run.candidateAgentUuids).toHaveLength(41);
+        const fifty = [...forty, ...(await sameOwnerAgents(10))];
+        await expect(svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, candidateAgentUuids: fifty } }))
+          .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+        await expect(svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, candidateAgentUuids: fifty })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+        await expect(startTaskRun({ ...PLAN, candidateAgentUuids: fifty })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+        await expect(svc.requestRun(freshUser(), { targetType: "task", targetUuid: taskUuid, request: { goal: "g", candidateAgentUuids: fifty }, idempotencyKey: key() }))
+          .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+        // The raw abuse bound is 200.
+        await expect(svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, candidateAgentUuids: new Array(201).fill(forty[0]) } }))
+          .rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      });
+
+      it("the Team default pool over the cap is rejected", async () => {
+        const members = await sameOwnerAgents(50);
+        const team = await db.agentTeam.create({ data: { companyUuid, ownerUuid: userUuid, name: "Big" } });
+        await db.agentTeamMember.createMany({ data: members.map((agentUuid) => ({ teamUuid: team.uuid, agentUuid, role: "worker" })) });
+        await db.projectAgentTeam.create({ data: { companyUuid, projectUuid, ownerUuid: userUuid, templateUuid: team.uuid, templateName: "Big" } });
+        await expect(svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+      });
+
+      it("a confirm whose main-agent change pushes the pool over the cap is rejected", async () => {
+        const others = await sameOwnerAgents(49);
+        const run = await svc.proposePlan(freshAgent(), {
+          targetType: "task", targetUuid: taskUuid,
+          plan: { ...PLAN, candidateAgentUuids: others, workers: [PLAN.workers[0], { ...PLAN.workers[1], executorAgentUuid: others[0] }] },
+        });
+        expect(run.candidateAgentUuids).toHaveLength(50);
+        const newMain = (await db.agent.create({ data: { companyUuid, name: "New main", ownerUuid: userUuid } })).uuid;
+        await db.task.update({ where: { uuid: taskUuid }, data: { assigneeUuid: newMain } });
+        await expect(svc.confirmPlan(freshUser(), run.uuid, { planVersion: 1, idempotencyKey: key() })).rejects.toMatchObject({ swarmCode: "invalid_plan" });
+        expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } })).status).toBe("pending_confirmation");
+      });
+    });
+
+    describe("harden-swarm-dispatch-resilience D7: identity-based escalation and plan keys", () => {
+      const THREE = {
+        ...PLAN, maxWorkers: 3,
+        workers: [...PLAN.workers, { goal: "shard three", expectedOutput: "findings" }],
+      };
+      const planUpdates = async (runUuid: string) => (await events(runUuid)).filter((e) => e.type === "plan_updated").map((e) => e.payload as {
+        escalated: boolean; executorChanges: Array<{ workerKey: string; workerIndex: number; from: string; to: string }>;
+        poolAdded: string[]; escalationKeys: string[];
+      });
+      const keysOf = async (runUuid: string) => (await db.swarmWorker.findMany({ where: { runUuid }, orderBy: { index: "asc" } }))
+        .map((w) => ({ goal: w.goal, planKey: w.planKey, executor: w.executorAgentUuid }));
+
+      it("the changed worker keeps its plan key across a reorder + text edit, and the change resolves to it", async () => {
+        const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...THREE, candidateAgentUuids: [otherAgentUuid] } });
+        const initial = await keysOf(run.uuid);
+        expect(initial.every((w) => typeof w.planKey === "string")).toBe(true);
+        expect(new Set(initial.map((w) => w.planKey)).size).toBe(3);
+        // Move "shard two" from A to B.
+        const moved = { ...THREE, workers: [THREE.workers[0], { ...THREE.workers[1], executorAgentUuid: otherAgentUuid }, THREE.workers[2]] };
+        await svc.updatePlan(freshAgent(), run.uuid, moved);
+        const auditKey = initial[1].planKey;
+        let [first] = await planUpdates(run.uuid);
+        expect(first).toMatchObject({ escalated: true, escalationKeys: ["executor_changed"], poolAdded: [] });
+        expect(first.executorChanges).toEqual([expect.objectContaining({ workerKey: auditKey, workerIndex: 2, from: agentUuid, to: otherAgentUuid })]);
+        // Reorder (shard two first) and edit another worker's text: not an escalation; keys follow the workers.
+        await svc.updatePlan(freshAgent(), run.uuid, {
+          ...THREE,
+          workers: [moved.workers[1], { ...moved.workers[0], expectedOutput: "edited" }, moved.workers[2]],
+        });
+        const after = await keysOf(run.uuid);
+        expect(after[0]).toMatchObject({ goal: "shard two", planKey: auditKey, executor: otherAgentUuid });
+        expect(after[1].planKey).toBe(initial[0].planKey);
+        [first] = await planUpdates(run.uuid);
+        const second = (await planUpdates(run.uuid))[1];
+        expect(second).toMatchObject({ escalated: false, executorChanges: [], escalationKeys: [] });
+        // The detail exposes the key, so the prompt resolves "shard two" at its new position 1.
+        const detail = await svc.getRun(freshUser(), run.uuid);
+        expect(detail.workers.find((w) => w.planKey === auditKey)?.index).toBe(1);
+        // Confirm clears the confirmation requirement: the run starts.
+        expect((await svc.confirmPlan(freshUser(), run.uuid, { planVersion: detail.planVersion, idempotencyKey: key() })).status).toBe("running");
+      });
+
+      it("a pure reorder is not an escalation; a removed then re-added worker gets a NEW key", async () => {
+        const run = await svc.proposePlan(freshAgent(), {
+          targetType: "task", targetUuid: taskUuid,
+          plan: { ...THREE, candidateAgentUuids: [otherAgentUuid], workers: [THREE.workers[0], { ...THREE.workers[1], executorAgentUuid: otherAgentUuid }, THREE.workers[2]] },
+        });
+        const initial = await keysOf(run.uuid);
+        await svc.updatePlan(freshAgent(), run.uuid, {
+          ...THREE, workers: [{ ...THREE.workers[1], executorAgentUuid: otherAgentUuid }, THREE.workers[0], THREE.workers[2]],
+        });
+        expect((await planUpdates(run.uuid))[0]).toMatchObject({ escalated: false });
+        // Remove "shard three", then add a different worker at the same position.
+        await svc.updatePlan(freshAgent(), run.uuid, { ...THREE, workers: [{ ...THREE.workers[1], executorAgentUuid: otherAgentUuid }, THREE.workers[0]] });
+        await svc.updatePlan(freshAgent(), run.uuid, {
+          ...THREE, workers: [{ ...THREE.workers[1], executorAgentUuid: otherAgentUuid }, THREE.workers[0], { goal: "shard four", expectedOutput: "x" }],
+        });
+        const now = await keysOf(run.uuid);
+        const used = new Set(initial.map((w) => w.planKey));
+        expect(used.has(now[2].planKey)).toBe(false);
+        const changes = (await planUpdates(run.uuid)).flatMap((u) => u.executorChanges);
+        expect(changes.some((c) => c.workerKey === now[2].planKey)).toBe(false);
+      });
+
+      it("a new delegated worker and a pool-only addition escalate", async () => {
+        const run = await svc.proposePlan(freshAgent(), { targetType: "task", targetUuid: taskUuid, plan: { ...PLAN, candidateAgentUuids: [] } });
+        await svc.updatePlan(freshAgent(), run.uuid, { ...PLAN, candidateAgentUuids: [otherAgentUuid] });
+        await svc.updatePlan(freshAgent(), run.uuid, {
+          ...THREE, workers: [...PLAN.workers, { goal: "shard three", expectedOutput: "x", executorAgentUuid: otherAgentUuid }],
+        });
+        const [pool, added] = await planUpdates(run.uuid);
+        expect(pool).toMatchObject({ escalated: true, executorChanges: [], poolAdded: [otherAgentUuid], escalationKeys: ["pool_added"] });
+        expect(added.escalated).toBe(true);
+        expect(added.escalationKeys).toContain("delegate_added");
+        expect(added.executorChanges).toEqual([expect.objectContaining({ workerIndex: 3, from: agentUuid, to: otherAgentUuid })]);
+      });
     });
 
     it("a non-delegating plan stays confirmable after its target moves to another owner's agent; a delegating one does not", async () => {

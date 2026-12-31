@@ -2693,7 +2693,10 @@
       "stalled": "응답이 멈췄습니다. 회복되지 않으면 Chorus가 자동으로 다시 시도합니다.",
       "offline": "담당 컴퓨터가 오프라인입니다. 다시 연결되면 작업이 재개됩니다.",
       "waiting_daemon": "비어 있는 에이전트 컴퓨터가 맡기를 기다리고 있습니다.",
-      "retrying": "이전 시도가 일찍 끝나 다시 시도하고 있습니다."
+      "retrying": "이전 시도가 일찍 끝나 다시 시도하고 있습니다.",
+      "executor_offline": "실행 에이전트의 데몬이 오프라인입니다. 데몬이 다시 연결되면 배정됩니다.",
+      "main_place_pending": "같은 저장소에서 시작하기 전에 메인 에이전트의 데몬을 기다리고 있습니다.",
+      "exit_confirm": "재시도 전에 이전 시도가 종료되기를 기다리고 있습니다."
     },
     "attemptStatus": {
       "dispatched": "배정됨",
@@ -2742,7 +2745,11 @@
       "swarm_delegation_dispatched": "위임됨",
       "revoked_merge_authorized": "취소된 브랜치 병합 허용",
       "revoked_branch_head": "보존 브랜치 검증됨",
-      "revoked_branch_unverified": "보존 브랜치 검증 실패"
+      "revoked_branch_unverified": "보존 브랜치 검증 실패",
+      "worker_waiting": "대기 중",
+      "worker_place_changed": "워커 이동",
+      "readonly_head_mismatch": "다른 커밋",
+      "readonly_head_divergence": "워커별 커밋이 다름"
     },
     "eligibility": {
       "checking": "Swarm을 사용할 수 있는지 확인하는 중…",
@@ -2857,7 +2864,19 @@
       "close": "닫기",
       "started": "Swarm을 시작했습니다",
       "confirmed": "Swarm 계획을 확인했습니다",
-      "cancelled": "Swarm 계획을 취소했습니다"
+      "cancelled": "Swarm 계획을 취소했습니다",
+      "reconfirm": {
+        "title": "이 계획은 마지막 확인 이후 변경되었습니다. 실행 전에 다시 확인하세요.",
+        "change": "{worker}: {from} → {to}",
+        "removed": "{worker}(삭제됨): {from} → {to}",
+        "poolAdded": "후보 에이전트에 추가됨: {agents}",
+        "escalation": {
+          "mode": "이제 워커가 코드를 변경할 수 있습니다",
+          "limits": "한도가 높아졌습니다",
+          "budget": "예산이 늘었습니다"
+        },
+        "stale": "계획이 변경되었습니다. 확인하기 전에 다시 검토하세요."
+      }
     },
     "planSummary": {
       "workerCount": "워커 {count}명",
@@ -2895,7 +2914,10 @@
         "stalled": "{worker}의 응답이 멈췄습니다. Chorus가 자동으로 다시 시도합니다.",
         "offline": "{worker}의 컴퓨터가 오프라인입니다. 다시 연결되면 재개됩니다.",
         "waiting_daemon": "{worker}이(가) 비어 있는 에이전트 컴퓨터를 기다리고 있습니다.",
-        "retrying": "{worker}이(가) 일찍 끝나 다시 시도하고 있습니다."
+        "retrying": "{worker}이(가) 일찍 끝나 다시 시도하고 있습니다.",
+        "executor_offline": "{worker}이(가) 실행 에이전트 데몬의 재연결을 기다리고 있습니다.",
+        "main_place_pending": "{worker}이(가) 메인 에이전트의 데몬을 기다리고 있습니다.",
+        "exit_confirm": "{worker}이(가) 이전 시도의 종료를 기다리고 있습니다."
       },
       "needsConfirmation": "{agent}이(가) 워커 {count}명의 계획을 제안했습니다. 검토하면 Swarm이 시작됩니다.",
       "doneWithFailures": "워커 {count}명이 완료하지 못했습니다. 다른 결과는 아래에 있습니다.",
@@ -3024,7 +3046,10 @@
       "executor_revoked": "{worker}의 실행 에이전트가 권한을 잃었습니다",
       "revoked_merge_authorized": "소유자가 {worker}의 보존된 브랜치 병합을 허용했습니다",
       "revoked_branch_head": "데몬이 {worker}의 보존된 브랜치의 최종 커밋을 검증했습니다",
-      "revoked_branch_unverified": "데몬이 {worker}의 보존된 브랜치를 검증하지 못했습니다"
+      "revoked_branch_unverified": "데몬이 {worker}의 보존된 브랜치를 검증하지 못했습니다",
+      "worker_place_changed": "{worker}이(가) 실행 에이전트의 다른 작업 디렉터리로 이동했습니다",
+      "readonly_head_mismatch": "{worker}이(가) 계획의 기준 커밋과 다른 커밋을 읽었습니다",
+      "readonly_head_divergence": "워커들이 서로 다른 커밋을 읽었습니다"
     },
     "cancel": {
       "run": "실행 취소",
@@ -3189,6 +3214,22 @@
       "verifiedSha": "검증된 커밋: {sha}",
       "pending": "실행 에이전트의 데몬이 브랜치의 최종 커밋을 보고하기를 기다리는 중입니다. 검증된 후 병합을 허용할 수 있습니다.",
       "noCommits": "이 브랜치에는 실행의 기준 커밋 이후 커밋이 없으므로 병합할 내용이 없습니다."
+    },
+    "wait": {
+      "label": "대기 중",
+      "queued": "대기열",
+      "executor_offline": "{executor}의 데몬을 기다리는 중",
+      "main_place_pending": "메인 에이전트를 기다리는 중",
+      "exit_confirm": "이전 시도의 종료를 기다리는 중",
+      "unknown": "대기 중"
+    },
+    "headDrift": {
+      "mismatch": "커밋 {actual}을(를) 읽었지만 계획은 {expected}에서 시작합니다.",
+      "divergence": "워커들이 서로 다른 커밋을 읽었습니다: {heads}",
+      "divergenceItem": "{head} ({workers})"
+    },
+    "poolCap": {
+      "reached": "스웜 하나에는 메인 에이전트를 포함해 최대 {max}개 에이전트만 참여할 수 있습니다. 추가하려면 하나를 선택 해제하세요."
     }
   },
   "ideaTeamSection": {

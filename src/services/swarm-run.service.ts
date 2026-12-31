@@ -543,9 +543,15 @@ async function createWorkers(
   plan: SwarmPlan,
   started: Date | null,
   delegation: SwarmDelegation,
+  /**
+   * harden-swarm-dispatch-resilience D7: the persisted plan key per worker index — a matched
+   * stored worker's key; null / missing = a fresh random key (never index-derived, never reused).
+   */
+  planKeys: ReadonlyArray<string | null> = [],
 ) {
   await tx.swarmWorker.createMany({
     data: plan.workers.map((worker, i) => ({
+      planKey: planKeys[i] ?? crypto.randomUUID(),
       companyUuid: run.companyUuid,
       runUuid: run.uuid,
       index: i + 1,
@@ -616,6 +622,11 @@ export async function assertExecutorsValid(
   options: { allowedPool?: readonly string[] } = {},
 ): Promise<Map<string, string>> {
   const { companyUuid, mainAgentUuid } = target;
+  // harden-swarm-dispatch-resilience D6: the ONE pool cap, on the normalised pool (de-duplicated,
+  // main agent included). Every path that sets or changes a pool — propose (incl. the Team
+  // default pool), update, start, confirm (incl. a main-agent change), launch and request —
+  // validates through here.
+  assertPoolSize(pool);
   const resolved = executors.map((executor) => executor ?? mainAgentUuid);
   const others = [...new Set([...pool, ...resolved])];
   const agents = await prisma.agent.findMany({
@@ -1058,6 +1069,7 @@ interface PlanExecutor {
   recommendReason: string | null;
   goal: string;
   kind: string | null;
+  planKey: string | null;
 }
 
 /** A pending plan's stored executors by worker index. */
@@ -1069,13 +1081,91 @@ async function readPlanExecutors(
   const rows = await client.swarmWorker.findMany({
     where: { runUuid, companyUuid },
     orderBy: { index: "asc" },
-    select: { index: true, executorAgentUuid: true, executorSource: true, recommendReason: true, goal: true, kind: true },
+    select: { index: true, executorAgentUuid: true, executorSource: true, recommendReason: true, goal: true, kind: true, planKey: true },
   });
   return new Map(rows.map((row) => [row.index, { ...row, executorSource: row.executorSource as SwarmExecutorSource }]));
 }
 
 const sameExecutor = (a: PlanExecutor, b: PlanExecutor | undefined) =>
   b !== undefined && a.executorAgentUuid === b.executorAgentUuid && a.executorSource === b.executorSource && a.recommendReason === b.recommendReason;
+
+/**
+ * Worker identity across a plan edit (plans carry no worker id): a new worker is the stored one
+ * with the same goal + kind (survives reordering); else — only when the list keeps its length —
+ * the one at the same position with the same kind (an in-place text edit). A changed kind, a
+ * reordered or shortened list without a goal match, or a new worker matches nothing. Each stored
+ * worker matches at most once.
+ */
+function matchPlanWorkers(
+  stored: ReadonlyMap<number, PlanExecutor>,
+  workers: ReadonlyArray<{ goal: string; kind?: string | null }>,
+): Array<PlanExecutor | null> {
+  const rows = [...stored.values()];
+  const matched = new Array<PlanExecutor | null>(workers.length).fill(null);
+  const consumed = new Set<number>();
+  workers.forEach((worker, i) => {
+    const same = rows.find((row) => !consumed.has(row.index) && row.goal === worker.goal && row.kind === (worker.kind ?? null));
+    if (same) { matched[i] = same; consumed.add(same.index); }
+  });
+  if (workers.length === rows.length) {
+    workers.forEach((worker, i) => {
+      const row = stored.get(i + 1);
+      if (!matched[i] && row && !consumed.has(row.index) && row.kind === (worker.kind ?? null)) { matched[i] = row; consumed.add(row.index); }
+    });
+  }
+  return matched;
+}
+
+/**
+ * harden-swarm-dispatch-resilience D7 — the delegation part of an edit's escalation, by worker
+ * identity (never by position, so a pure reorder escalates nothing):
+ * - a matched worker whose executor changes (`executor_changed`);
+ * - an unmatched new worker on an executor other than the main agent (`delegate_added`,
+ *   listed as a change from the main agent);
+ * - an agent added to the pool (`pool_added`).
+ */
+function delegationChanges(
+  mainAgentUuid: string,
+  poolBefore: readonly string[],
+  identity: ReadonlyArray<PlanExecutor | null>,
+  plan: SwarmPlan,
+  delegation: SwarmDelegation,
+  workerKeys: readonly string[],
+): { keys: PlanEscalationKey[]; executorChanges: PlanExecutorChange[]; poolAdded: string[] } {
+  const keys = new Set<PlanEscalationKey>();
+  const executorChanges: PlanExecutorChange[] = [];
+  delegation.workers.forEach((worker, i) => {
+    const match = identity[i];
+    const to = worker.executorAgentUuid;
+    const from = match ? match.executorAgentUuid : mainAgentUuid;
+    if (match ? from === to : to === mainAgentUuid) return;
+    keys.add(match ? "executor_changed" : "delegate_added");
+    executorChanges.push({ workerKey: workerKeys[i], workerIndex: i + 1, goal: plan.workers[i].goal, from, to });
+  });
+  const before = new Set(normalizePool(mainAgentUuid, poolBefore));
+  const poolAdded = delegation.pool.filter((uuid) => !before.has(uuid));
+  if (poolAdded.length) keys.add("pool_added");
+  return { keys: [...keys], executorChanges, poolAdded };
+}
+
+/** The unchanged mode / limit / budget escalation rules, as `plan_updated.escalationKeys`. */
+function planEscalationKeys(run: Parameters<typeof isPlanEscalation>[0], plan: SwarmPlan): PlanEscalationKey[] {
+  const usd = run.workerBudgetUsd === null || run.workerBudgetUsd === undefined ? null : Number(run.workerBudgetUsd);
+  const keys: PlanEscalationKey[] = [];
+  if (run.mode === "readonly" && plan.mode === "writable") keys.push("mode");
+  if (plan.maxWorkers > run.maxWorkers || plan.workerTimeoutSec > run.workerTimeoutSec ||
+    plan.maxAttemptsPerWorker > run.maxAttemptsPerWorker || plan.dispatchWaitSec > run.dispatchWaitSec) keys.push("limits");
+  if (budgetRaised(run.budgetTokens, plan.budgetTokens) || budgetRaised(run.workerBudgetTokens, plan.workerBudgetTokens) ||
+    budgetRaised(usd, plan.workerBudgetUsd)) keys.push("budget");
+  return keys;
+}
+
+async function namesOf(client: Pick<Tx, "agent">, companyUuid: string, uuids: readonly string[]): Promise<Record<string, string>> {
+  const unique = [...new Set(uuids)];
+  if (unique.length === 0) return {};
+  const agents = await client.agent.findMany({ where: { companyUuid, uuid: { in: unique } }, select: { uuid: true, name: true } });
+  return Object.fromEntries(agents.map((agent) => [agent.uuid, agent.name]));
+}
 
 /** Edit a pending plan: always bumps `planVersion`; an escalation clears any confirmation. */
 export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: unknown): Promise<SwarmRunDetailDTO> {
@@ -1094,19 +1184,7 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
   // goal + kind (survives reordering); else — only when the list keeps its length — the one at
   // the same position with the same kind (an in-place text edit). A changed kind, a reordered
   // or shortened list without a goal match, or a new worker keeps nothing.
-  const stored = [...before.values()];
-  const matched = new Array<PlanExecutor | null>(edit.workers.length).fill(null);
-  const consumed = new Set<number>();
-  edit.workers.forEach((worker, i) => {
-    const same = stored.find((row) => !consumed.has(row.index) && row.goal === worker.goal && row.kind === (worker.kind ?? null));
-    if (same) { matched[i] = same; consumed.add(same.index); }
-  });
-  if (edit.workers.length === stored.length) {
-    edit.workers.forEach((worker, i) => {
-      const row = before.get(i + 1);
-      if (!matched[i] && row && !consumed.has(row.index) && row.kind === (worker.kind ?? null)) { matched[i] = row; consumed.add(row.index); }
-    });
-  }
+  const matched = matchPlanWorkers(before, edit.workers);
   // A mode change invalidates every recommendation (capability and the default kind are
   // mode-specific): only explicit `plan` executors survive it; recommended / default workers
   // go back to the main agent with no reason.
@@ -1147,12 +1225,14 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
     if (kept.some((current) => current && !sameExecutor(current, previous.get(current.index)))) {
       throw new SwarmError("stale_plan_version", "The plan changed concurrently; re-read it and retry");
     }
-    const executorsBefore: string[] = [];
-    for (const worker of previous.values()) executorsBefore[worker.index - 1] = worker.executorAgentUuid;
-    const escalated = isPlanEscalation(locked, plan, {
-      before: { mainAgentUuid: locked.mainAgentUuid, pool: storedPool(locked), executors: executorsBefore },
-      after: { pool: delegation.pool, executors: delegation.workers.map((worker) => worker.executorAgentUuid) },
-    });
+    // harden-swarm-dispatch-resilience D7: identity-based delegation escalation (the same
+    // matcher, on the locked rows) plus the unchanged mode / limit / budget rules.
+    const identity = matchPlanWorkers(previous, plan.workers);
+    const planKeys = identity.map((row) => row?.planKey ?? null);
+    const freshKeys = planKeys.map((key) => key ?? crypto.randomUUID());
+    const change = delegationChanges(locked.mainAgentUuid, storedPool(locked), identity, plan, delegation, freshKeys);
+    const escalationKeys: PlanEscalationKey[] = [...change.keys, ...planEscalationKeys(locked, plan)];
+    const escalated = escalationKeys.length > 0;
     const planVersion = locked.planVersion + 1;
     await tx.swarmRun.updateMany({
       where: { uuid: runUuid, companyUuid: auth.companyUuid, status: "pending_confirmation" },
@@ -1164,12 +1244,18 @@ export async function updatePlan(auth: AuthContext, runUuid: string, rawPlan: un
       },
     });
     await tx.swarmWorker.deleteMany({ where: { runUuid, companyUuid: auth.companyUuid } });
-    await createWorkers(tx, locked, plan, null, delegation);
+    await createWorkers(tx, locked, plan, null, delegation, freshKeys);
+    const agentNames = await namesOf(tx, auth.companyUuid, [...change.poolAdded, ...change.executorChanges.flatMap((c) => [c.from, c.to])]);
     await appendEvent(tx, locked, {
       type: "plan_updated",
       dedupeKey: `plan:${runUuid}:${planVersion}`,
       actor,
-      payload: { ...planPayload(plan, planVersion, delegation), escalated },
+      payload: {
+        ...planPayload(plan, planVersion, delegation), escalated,
+        // I-4: the re-confirm change list (workerKey = the persisted SwarmWorker.planKey).
+        executorChanges: change.executorChanges, poolAdded: change.poolAdded, escalationKeys, agentNames,
+        workerKeys: freshKeys,
+      },
     });
     return locked;
   });

@@ -28,6 +28,13 @@ export interface ExecutorInfo {
   /** The current attempt's enforcement levels (null before any attempt). */
   readonlyEnforcement?: string | null;
   budgetEnforcement?: string | null;
+  /**
+   * harden-swarm-dispatch-resilience D1: the undispatched worker's wait reason (shown as a short
+   * label naming the executor for `executor_offline`); null / absent once dispatched or ended.
+   */
+  waitReason?: string | null;
+  /** D8: the read-only attempt read a different commit than the run's baseSha. */
+  headMismatch?: { expected: string; actual: string } | null;
 }
 
 const SOURCE_KEYS = new Set(["plan", "recommended", "default"]);
@@ -53,10 +60,16 @@ export function executorInfoOf(worker: {
   executorSource?: string | null;
   currentAttempt?: number;
   attempts?: Array<{ attempt: number; readonlyEnforcement: string | null; budgetEnforcement: string | null }>;
+  status?: string;
+  waitReason?: string | null;
+  headMismatch?: { expected: string; actual: string } | null;
 }): ExecutorInfo | null {
   if (!worker.executorAgentUuid) return null;
   const current = worker.attempts?.find((a) => a.attempt === worker.currentAttempt) ?? worker.attempts?.at(-1) ?? null;
+  const undispatched = worker.status === "pending" || worker.status === "retrying";
   return {
+    waitReason: undispatched ? worker.waitReason ?? null : null,
+    headMismatch: worker.headMismatch ?? null,
     executorAgentUuid: worker.executorAgentUuid,
     executorName: worker.executorName ?? null,
     teamRoles: worker.executorTeamRoles ?? null,
@@ -78,6 +91,37 @@ export function ExecutorSourceChip({ source, className }: { source: string; clas
 }
 
 const isTeamRole = (role: string): role is AgentTeamRole => (AGENT_TEAM_ROLES as readonly string[]).includes(role);
+
+const WAIT_KEYS = new Set(["queued", "executor_offline", "main_place_pending", "exit_confirm"]);
+
+/**
+ * harden-swarm-dispatch-resilience D1 — the short wait label of an undispatched worker:
+ * queued / waiting for the named executor's daemon / waiting for the main agent / waiting for
+ * the previous attempt to exit. An unknown value reads as a neutral "Waiting". Neutral tokens
+ * only (queued is never an attention state); `unify-swarm-ux` owns the visual style.
+ */
+export function WaitReasonLabel({ reason, executorName, className }: { reason: string; executorName: string | null; className?: string }) {
+  const t = useTranslations("swarm");
+  const key = WAIT_KEYS.has(reason) ? reason : "unknown";
+  const text = key === "executor_offline"
+    ? t("wait.executor_offline", { executor: executorName ?? t("executor.unknown") })
+    : t(`wait.${key}`);
+  return (
+    <Badge variant="outline" className={cn("border-border text-[10px] font-normal text-muted-foreground", className)} data-testid="swarm-wait-reason" data-wait={key}>
+      {text}
+    </Badge>
+  );
+}
+
+/** D8 — the per-worker read-only HEAD mismatch hint (never fails the worker). */
+export function HeadMismatchHint({ mismatch, className }: { mismatch: { expected: string; actual: string }; className?: string }) {
+  const t = useTranslations("swarm");
+  return (
+    <p className={cn("min-w-0 text-[11px] text-muted-foreground [overflow-wrap:anywhere]", className)} data-testid="swarm-head-mismatch">
+      {t("headDrift.mismatch", { expected: mismatch.expected.slice(0, 12), actual: mismatch.actual.slice(0, 12) })}
+    </p>
+  );
+}
 
 /**
  * One executor cell. `compact` (list rows) shows avatar, name and source; the full cell adds
@@ -128,6 +172,8 @@ export function ExecutorCell({ executor, mode, compact = false, className }: {
         </Badge>
       )}
       <ExecutorSourceChip source={executor.executorSource} />
+      {executor.waitReason && <WaitReasonLabel reason={executor.waitReason} executorName={executor.executorName} />}
+      {!compact && executor.headMismatch && <HeadMismatchHint mismatch={executor.headMismatch} className="basis-full" />}
       {!compact && (
         <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]" data-testid="swarm-executor-enforcement">
           {!enforced
@@ -144,27 +190,113 @@ export function ExecutorCell({ executor, mode, compact = false, className }: {
   );
 }
 
-/** Executors per worker index from a plan event payload (`plan_created` / `plan_updated`). */
-function planExecutors(event: SwarmRunEventDTO): Array<string | null> {
-  const workers = (event.payload as { workers?: unknown } | null)?.workers;
-  if (!Array.isArray(workers)) return [];
-  return workers.map((w) => (w && typeof w === "object" && typeof (w as { executorAgentUuid?: unknown }).executorAgentUuid === "string"
-    ? (w as { executorAgentUuid: string }).executorAgentUuid
-    : null));
+// ===== Re-confirmation prompt (harden-swarm-dispatch-resilience D7 / I-4) =====
+
+/** One executor change of the prompt, resolved to the current worker row by its plan key. */
+export interface ReconfirmChange {
+  workerKey: string;
+  /** The worker's index at the edit (display fallback) and its current index (null = removed). */
+  workerIndex: number;
+  currentIndex: number | null;
+  goal: string;
+  from: string;
+  to: string;
+}
+
+export interface ReconfirmPrompt {
+  changes: ReconfirmChange[];
+  poolAdded: string[];
+  escalationKeys: string[];
+  /** Agent names known from the plan events and the current workers. */
+  names: Record<string, string>;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
+
+/**
+ * The prompt from the run's events alone: the ordered union of the `executorChanges`,
+ * `poolAdded` and `escalationKeys` of every escalated `plan_updated` after the latest
+ * confirmation (or the plan's creation). A worker changed twice shows its net change. Null when
+ * nothing escalated since. Workers are NOT resolved here (see {@link resolveReconfirmation}).
+ */
+export function reconfirmationFromEvents(events: readonly SwarmRunEventDTO[]): ReconfirmPrompt | null {
+  const ordered = [...events].sort((a, b) => a.seq - b.seq);
+  let from = -1;
+  ordered.forEach((event, i) => {
+    if (event.type === "confirmed" || event.type === "plan_created") from = i;
+  });
+  const names: Record<string, string> = {};
+  const byKey = new Map<string, ReconfirmChange>();
+  const poolAdded: string[] = [];
+  const escalationKeys: string[] = [];
+  let escalated = false;
+  ordered.forEach((event, i) => {
+    const payload = isRecord(event.payload) ? event.payload : {};
+    const planWorkers = Array.isArray(payload.workers) ? payload.workers : [];
+    for (const w of planWorkers) {
+      if (isRecord(w) && typeof w.executorAgentUuid === "string" && typeof w.executorName === "string") names[w.executorAgentUuid] = w.executorName;
+    }
+    if (isRecord(payload.agentNames)) {
+      for (const [uuid, name] of Object.entries(payload.agentNames)) if (typeof name === "string") names[uuid] = name;
+    }
+    if (i <= from || event.type !== "plan_updated" || payload.escalated !== true) return;
+    escalated = true;
+    for (const raw of Array.isArray(payload.executorChanges) ? payload.executorChanges : []) {
+      if (!isRecord(raw) || typeof raw.workerKey !== "string" || typeof raw.from !== "string" || typeof raw.to !== "string") continue;
+      const prior = byKey.get(raw.workerKey);
+      byKey.delete(raw.workerKey);
+      byKey.set(raw.workerKey, {
+        workerKey: raw.workerKey,
+        workerIndex: typeof raw.workerIndex === "number" ? raw.workerIndex : prior?.workerIndex ?? 0,
+        currentIndex: null,
+        goal: typeof raw.goal === "string" ? raw.goal : prior?.goal ?? "",
+        from: prior?.from ?? raw.from,
+        to: raw.to,
+      });
+    }
+    for (const uuid of strings(payload.poolAdded)) if (!poolAdded.includes(uuid)) poolAdded.push(uuid);
+    for (const key of strings(payload.escalationKeys)) if (!escalationKeys.includes(key)) escalationKeys.push(key);
+  });
+  if (!escalated) return null;
+  return { changes: [...byKey.values()].filter((c) => c.from !== c.to), poolAdded, escalationKeys, names };
+}
+
+/** Resolve each change to the current worker row by plan key (never by index). */
+export function resolveReconfirmation(
+  prompt: ReconfirmPrompt,
+  workers: ReadonlyArray<{ planKey?: string | null; index: number; executorAgentUuid?: string | null; executorName?: string | null }>,
+): ReconfirmPrompt {
+  const names = { ...prompt.names };
+  for (const w of workers) if (w.executorAgentUuid && w.executorName) names[w.executorAgentUuid] = w.executorName;
+  return {
+    ...prompt,
+    names,
+    changes: prompt.changes.map((change) => ({
+      ...change,
+      currentIndex: workers.find((w) => w.planKey === change.workerKey)?.index ?? null,
+    })),
+  };
 }
 
 /**
- * True when the latest plan version changed any worker's executor against the version before
- * it: the plan card then says it must be confirmed again (the server clears a confirmation on
- * an executor change).
+ * The plan card's re-confirmation prompt (replaces `executorsChangedInLatestPlan`'s two-version
+ * comparison): only while the plan awaits confirmation, from every escalated edit since the
+ * latest confirmation, resolved to the current rows. It stays until the plan is confirmed.
  */
-export function executorsChangedInLatestPlan(events: readonly SwarmRunEventDTO[]): boolean {
-  const plans = events.filter((e) => e.type === "plan_created" || e.type === "plan_updated");
-  const last = plans.at(-1);
-  const previous = plans.at(-2);
-  if (!last || !previous || last.type !== "plan_updated") return false;
-  const before = planExecutors(previous);
-  const after = planExecutors(last);
-  if (after.length === 0) return false;
-  return after.some((uuid, i) => i < before.length && uuid !== before[i]);
+export function needsReconfirmation(
+  run: { status: string; workers: ReadonlyArray<{ planKey?: string | null; index: number; executorAgentUuid?: string | null; executorName?: string | null }> },
+  events: readonly SwarmRunEventDTO[],
+): ReconfirmPrompt | null {
+  if (run.status !== "pending_confirmation") return null;
+  const prompt = reconfirmationFromEvents(events);
+  return prompt ? resolveReconfirmation(prompt, run.workers) : null;
+}
+
+/**
+ * @deprecated Compatibility shim for callers that only pass the events (the run modal): the
+ * unresolved prompt (truthy) or null. `PlanSummary` resolves it against its own workers.
+ */
+export function executorsChangedInLatestPlan(events: readonly SwarmRunEventDTO[]): ReconfirmPrompt | null {
+  return reconfirmationFromEvents(events);
 }
