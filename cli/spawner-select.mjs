@@ -24,6 +24,7 @@ import { KiroSpawner } from "./kiro-spawner.mjs";
 import { PiSpawner } from "./pi-spawner.mjs";
 import { AgySpawner } from "./agy-spawner.mjs";
 import { verifyKiroSessionOwnership, recordKiroSessionOwnership } from "./kiro-session-ownership.mjs";
+import { workspaceUnsupportedReason } from "./workspace-settings.mjs";
 
 /**
  * A fail-closed spawner for the `offline` agentType. It satisfies the shared
@@ -58,7 +59,7 @@ export class OfflineSpawner {
  * Construct the spawner backend for `agentType`.
  * @param {string} agentType  "claude-code" | "codex" | "trae" | "kiro" | "dsh" | "pi" | "agy" | "offline"
  *   (already validated upstream). "offline" → OfflineSpawner (fail-closed no-op).
- * @param {{ logger?: any, permissionMode?: "chorus"|"yolo", creds?: { url: string, apiKey: string } }} [opts]
+ * @param {{ logger?: any, permissionMode?: "chorus"|"workspace"|"yolo", creds?: { url: string, apiKey: string } }} [opts]
  * @returns {import("./codex-spawner.mjs").Spawner}
  */
 export function selectSpawner(agentType, opts = {}) {
@@ -69,6 +70,9 @@ export function selectSpawner(agentType, opts = {}) {
     // Claude for an agent the operator classified as offline.
     return new OfflineSpawner({ logger });
   }
+  // Never let a backend without the posture run a "workspace" wake as something else.
+  const unsupported = opts.permissionMode === "workspace" ? workspaceUnsupportedReason(agentType) : null;
+  if (unsupported) throw new Error(unsupported);
   if (agentType === "codex") {
     return new CodexSpawner(opts);
   }

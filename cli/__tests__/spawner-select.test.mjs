@@ -119,3 +119,9 @@ describe("OfflineSpawner (fail-closed no-op wake)", () => {
     expect(typeof pi.wake).toBe("function");
   });
 });
+
+describe("selectSpawner — workspace posture", () => {
+  it.each(["codex", "trae", "kiro", "dsh", "pi", "agy"])("refuses to build a %s spawner", (agentType) => {
+    expect(() => selectSpawner(agentType, { permissionMode: "workspace" })).toThrow(/not implemented/);
+  });
+});

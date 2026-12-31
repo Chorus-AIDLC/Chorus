@@ -713,3 +713,13 @@ describe("systemd lingering", () => {
     });
   });
 });
+
+describe("--workspace survives service install", () => {
+  const spec = { nodePath: "/n", scriptPath: "/x/chorus.mjs", workingDir: "/w", home: "/h", path: "/bin", logPath: "/l", workspace: true };
+
+  it("is written into the systemd unit and the launchd plist", () => {
+    expect(buildServiceArgs(spec)).toContain("--workspace");
+    expect(renderSystemdUnit(spec)).toContain("--workspace");
+    expect(renderLaunchdPlist(spec)).toContain("<string>--workspace</string>");
+  });
+});

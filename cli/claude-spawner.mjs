@@ -52,6 +52,13 @@ import { awaitChildSettled } from "./child-exit.mjs";
 import { registerProcessStopHook } from "./process-stop-hooks.mjs";
 import { killProcessTree } from "./process-killer.mjs";
 import { createWakeErrorCollector, wakeErrorText } from "./wake-error.mjs";
+import {
+  MIN_WORKSPACE_CLAUDE_VERSION,
+  buildWorkspaceSettings,
+  isSupportedClaudeVersion,
+  workspaceCwdProblem,
+  workspaceUnsupportedReason,
+} from "./workspace-settings.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 
@@ -233,6 +240,12 @@ export const CHORUS_MODE_DENIED_TOOLS = ["Edit", "Write", "NotebookEdit"];
 export const CHORUS_MODE_EXTRA_TOOLS = ["Task", "Agent"];
 
 /**
+ * Built-ins a "workspace" wake keeps. Bash is confined by the OS sandbox; the file
+ * tools by `acceptEdits` and the read block (see workspace-settings.mjs).
+ */
+export const WORKSPACE_MODE_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"];
+
+/**
  * True iff `tool` may appear in a "chorus" wake's registry. An allowlist, not a
  * deny list: a tool we have never heard of (a new built-in, another MCP server)
  * fails the wake instead of leaking — which is the failure that actually happened
@@ -249,6 +262,30 @@ function isChorusModeTool(tool) {
  * waits on it (for `taskkill /T /F` to report back); POSIX signals synchronously.
  */
 export const VIOLATION_KILL_BUDGET_MS = 5_000;
+
+/**
+ * The "workspace" counterpart of the check below. It fails CLOSED: an older CLI
+ * ignores settings keys it does not know, so an unreadable version or tool list
+ * means the confinement cannot be assumed.
+ */
+function describeWorkspaceEnforcement(initFrame) {
+  const problems = [];
+  if (!isSupportedClaudeVersion(initFrame?.claude_code_version)) {
+    problems.push(`Claude Code ${initFrame?.claude_code_version ?? "(version not reported)"} is older than ${MIN_WORKSPACE_CLAUDE_VERSION}`);
+  }
+  if (initFrame?.permissionMode !== "acceptEdits") {
+    problems.push(`permission mode is ${initFrame?.permissionMode ?? "not reported"}, expected acceptEdits`);
+  }
+  if (!Array.isArray(initFrame?.tools)) {
+    problems.push("no tool list was reported");
+  } else {
+    const extra = initFrame.tools.filter((tool) => !(typeof tool === "string"
+      && (WORKSPACE_MODE_TOOLS.includes(tool) || tool.startsWith(`mcp__${CHORUS_MCP_SERVER_NAME}__`)))).map(String);
+    if (extra.length) problems.push(`unexpected tools: ${extra.join(", ")}`);
+  }
+  if (!problems.length) return { verdict: "ok", message: null };
+  return { verdict: "violated", message: `--workspace cannot be enforced: ${problems.join("; ")}.` };
+}
 
 /**
  * Classify a "chorus" wake's tool registry from the stream-json init frame, which
@@ -274,6 +311,7 @@ export const VIOLATION_KILL_BUDGET_MS = 5_000;
  */
 export function describeToolEnforcement(initFrame, permissionMode) {
   if (permissionMode === "yolo") return { verdict: "ok", message: null };
+  if (permissionMode === "workspace") return describeWorkspaceEnforcement(initFrame);
   if (!initFrame || !Array.isArray(initFrame.tools)) {
     return {
       verdict: "unverified",
@@ -311,11 +349,13 @@ export function describeToolEnforcement(initFrame, permissionMode) {
  *   this code exists is that a single one quietly stopped working.
  *   Subagent dispatch inherits the registry, so `Task` cannot be used to reach a
  *   shell that the parent session does not have.
+ * - "workspace": `--permission-mode acceptEdits` plus inline sandbox settings; see
+ *   workspace-settings.mjs for which mechanism confines which tool.
  * - "yolo": `--dangerously-skip-permissions` — full autonomy (Bash, file writes,
  *   everything). Needed for real code-writing AI-DLC work. Dangerous: the woken
  *   agent gets a full shell under the daemon's key, with a prompt that embeds
  *   server-supplied strings. Use only in a trusted/sandboxed environment.
- * @typedef {"chorus"|"yolo"} PermissionMode
+ * @typedef {"chorus"|"workspace"|"yolo"} PermissionMode
  */
 
 /**
@@ -349,9 +389,21 @@ export function buildArgs({ sessionId, isNew, mcpConfigPath, permissionMode = "c
   }
   // Headless wakes have no human to answer AskUserQuestion — block it at the tool
   // layer in every mode (daemon-headless-interaction-guard).
-  args.push("--disallowedTools", "AskUserQuestion", ...(permissionMode === "yolo" ? [] : CHORUS_MODE_DENIED_TOOLS));
+  const writes = permissionMode === "yolo" || permissionMode === "workspace";
+  args.push("--disallowedTools", "AskUserQuestion", ...(writes ? [] : CHORUS_MODE_DENIED_TOOLS));
   if (permissionMode === "yolo") {
     args.push("--dangerously-skip-permissions");
+  } else if (permissionMode === "workspace") {
+    args.push(
+      "--settings", JSON.stringify(buildWorkspaceSettings()),
+      "--permission-mode", "acceptEdits",
+      "--tools", WORKSPACE_MODE_TOOLS.join(","),
+      "--strict-mcp-config",
+      // Deliberately no Read/Write/Edit/Glob/Grep here: that would let them leave
+      // the served directory. Bash stays because the sandbox confines it.
+      "--allowedTools", `mcp__${CHORUS_MCP_SERVER_NAME}__*`, "Bash",
+      "--permission-prompt-tool", "stdio",
+    );
   } else {
     // `--tools` is the ENFORCING allowlist: naming only this daemon's Chorus
     // server (plus subagent dispatch) empties the built-in registry outright, and
@@ -386,6 +438,12 @@ export const CHORUS_TOOL_DENY_MESSAGE =
   "This tool is blocked by the Chorus daemon's --chorus-only permission policy: this headless " +
   "wake may only use Chorus MCP tools (mcp__chorus__*). Use the Chorus MCP tools to do the work, " +
   "or ask the human for what you need in a Chorus comment.";
+
+/** The "workspace" counterpart of CHORUS_TOOL_DENY_MESSAGE. */
+export const WORKSPACE_TOOL_DENY_MESSAGE =
+  "This is blocked by the Chorus daemon's --workspace permission policy: this headless wake may only " +
+  "read and write inside its working directory and reach allowed hosts. Do not work around it; " +
+  "say what you need in a Chorus comment.";
 
 /** Error text for any control request subtype the daemon does not implement. */
 export const UNSUPPORTED_CONTROL_ERROR = "unsupported by Chorus daemon";
@@ -614,7 +672,8 @@ export class ClaudeControlChannel {
     if (subtype === "can_use_tool") {
       // Log the tool NAME only — the tool input can carry secrets.
       const toolName = typeof frame.request.tool_name === "string" ? frame.request.tool_name : "<unknown>";
-      const why = this.permissionMode === "yolo" ? "unexpected permission prompt in yolo mode" : "--chorus-only permission mode";
+      const why = this.permissionMode === "yolo" ? "unexpected permission prompt in yolo mode"
+        : this.permissionMode === "workspace" ? "--workspace permission mode" : "--chorus-only permission mode";
       if (!this.writable) {
         // One coherent line: the deny could not be delivered (child finishing/gone).
         this.logger.warn(`[Chorus] tool ${toolName} permission request arrived after claude stdin closed (${why}); no deny sent`);
@@ -624,7 +683,7 @@ export class ClaudeControlChannel {
       this.write(
         {
           type: "control_response",
-          response: { subtype: "success", request_id: requestId, response: { behavior: "deny", message: CHORUS_TOOL_DENY_MESSAGE } },
+          response: { subtype: "success", request_id: requestId, response: { behavior: "deny", message: this.permissionMode === "workspace" ? WORKSPACE_TOOL_DENY_MESSAGE : CHORUS_TOOL_DENY_MESSAGE } },
         },
         `permission deny for ${toolName}`
       );
@@ -792,6 +851,15 @@ export class ClaudeSpawner {
       this.logger.error("[Chorus] cannot locate the `claude` executable on PATH; skipping wake");
       return { sessionId: id, backendSessionId: null, exitCode: null, isNew,
         wakeError: diagnostics.build({ kind: "startup", message: "Cannot locate claude executable; check installation and PATH" }) };
+    }
+
+    if (this.permissionMode === "workspace" && !Array.isArray(swarm?.args)) {
+      const problem = workspaceUnsupportedReason("claude-code", this.platform) ?? workspaceCwdProblem(cwd ?? process.cwd());
+      if (problem) {
+        this.logger.warn(`[Chorus] ${problem}`);
+        return { sessionId: id, backendSessionId: null, exitCode: null, isNew,
+          wakeError: diagnostics.build({ kind: "startup", message: problem }) };
+      }
     }
 
     assertConfiguredShimArgs(claudePath, this.cliConfig.args, this.platform);

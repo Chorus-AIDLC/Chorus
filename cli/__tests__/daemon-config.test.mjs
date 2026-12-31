@@ -8,6 +8,7 @@ import {
   DEFAULT_SIGINT_TIMEOUT_MS,
   resolveDaemonCwds,
   resolveBrowseRoots,
+  resolveAgentConfigs,
 } from "../daemon-config.mjs";
 
 describe("resolveSigintTimeoutMs layered precedence", () => {
@@ -175,5 +176,18 @@ describe("resolveDaemonCwds layered precedence", () => {
     expect(cwds).toEqual(["/dev/repo-a"]);
     // The result is a flat array of strings — no project info threaded anywhere.
     expect(cwds.every((c) => typeof c === "string")).toBe(true);
+  });
+});
+
+describe("per-agent permissionMode: workspace", () => {
+  it("is accepted, and the --workspace flag sets the default for the others", () => {
+    const file = {
+      url: "http://x",
+      agents: [{ apiKey: "cho_a", agentType: "claude-code", permissionMode: "workspace" }, { apiKey: "cho_b", agentType: "claude-code" }],
+    };
+    const resolve = (flags) => resolveAgentConfigs(flags, { env: {}, readJson: () => file, loginPath: "/nope" })
+      .map((c) => c.permissionMode);
+    expect(resolve({})).toEqual(["workspace", "yolo"]);
+    expect(resolve({ workspace: true })).toEqual(["workspace", "workspace"]);
   });
 });

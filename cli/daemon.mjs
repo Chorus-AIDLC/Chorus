@@ -47,6 +47,7 @@ import { findAgentCli } from "./agent-cli-probe.mjs";
 import { resolveDshPath } from "./dsh-spawner.mjs";
 import { prepareManagedDshConfig } from "./dsh-managed-config.mjs";
 import { selectSpawner } from "./spawner-select.mjs";
+import { workspaceUnsupportedReason } from "./workspace-settings.mjs";
 import { overlayAgentEnv } from "./agent-cli-config.mjs";
 import {
   createExecutionUploadHooks,
@@ -994,7 +995,7 @@ export async function runDaemon(flags = {}, deps = {}) {
   // writeConfig / readJson / loginPath are optional injectable IO used by the
   // `install` config phase — default (undefined) means the real 0600 login file.
   const pfDeps = {
-    flags, env, isTTY, resolve, validate, writeCreds, askPrompt, log, errLog,
+    flags, env, isTTY, resolve, validate, writeCreds, askPrompt, log, errLog, agentType,
     writeConfig: deps.writeConfig,
     readJson: deps.readJson,
     loginPath: deps.loginPath,
@@ -1061,6 +1062,7 @@ export async function runDaemon(flags = {}, deps = {}) {
           browseRoot: flags.browseRoot,
           sigintTimeout: flags.sigintTimeout,
           chorusOnly: flags.chorusOnly,
+          workspace: flags.workspace,
           yolo: flags.yolo,
         },
         { env, readJson: deps.readJson, loginPath: deps.loginPath },
@@ -1074,6 +1076,12 @@ export async function runDaemon(flags = {}, deps = {}) {
     // (isolation) — the daemon still serves the agents that authenticated.
     const okConfigs = [];
     for (const cfg of agentConfigs) {
+      const woken = cfg.agentType !== "offline" && cfg.daemonWake !== false;
+      const unsupported = woken && cfg.permissionMode === "workspace" ? workspaceUnsupportedReason(cfg.agentType) : null;
+      if (unsupported) {
+        errLog(`[Chorus] agent ${cfg.label}: ${unsupported} (skipping this agent)`);
+        continue;
+      }
       try {
         const id = await validate({ url: cfg.url, apiKey: cfg.apiKey });
         // The validated identity is authoritative for the CHORUS_AGENT_PROFILE the
@@ -1331,8 +1339,16 @@ export async function preflight(ctx) {
   }
   log(`[Chorus] authenticated as ${identity.name} (${identity.uuid})`);
 
-  // Permission posture: default yolo. --chorus-only reclaims the restricted posture.
+  // Permission posture: default yolo. --workspace and --chorus-only tighten it.
   const decision = resolvePermissionMode(flags, env, { isTTY, hasAck: false });
+  // With agents[] the backend is per agent, and each one is checked as it is built.
+  const unsupported = decision.mode === "workspace" && !hasConfiguredAgents({ readJson: ctx.readJson, loginPath: ctx.loginPath })
+    ? workspaceUnsupportedReason(ctx.agentType ?? "claude-code")
+    : null;
+  if (unsupported) {
+    errLog(`[Chorus] ${unsupported}`);
+    return 1;
+  }
 
   return { creds, identity, permissionMode: decision.mode };
 }
@@ -1454,6 +1470,7 @@ export async function handleLifecycleAction(action, { log, errLog, lifecycle, se
       // by the daemon via resolveAgentType — mirroring how --cwd is handled. Baking
       // --agent into ExecStart too would let the two sources drift.
       chorusOnly: flags.chorusOnly === true,
+      workspace: flags.workspace === true,
       workingDir: process.cwd(),
       noLinger: flags.noLinger === true,
     };

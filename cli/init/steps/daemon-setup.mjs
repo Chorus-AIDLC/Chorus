@@ -265,6 +265,7 @@ export async function setupDaemon(ctx) {
     // cwds/agent live in daemon.json (persisted above); the unit carries neither.
     cwds: cwdList,
     chorusOnly: flags.chorusOnly === true,
+    workspace: flags.workspace === true,
     workingDir: ctx.processCwd ?? process.cwd(),
     noLinger: flags.noLinger === true,
   };

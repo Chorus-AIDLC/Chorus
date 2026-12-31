@@ -26,7 +26,7 @@ export const KNOWN_AGENTS = new Set(["claude-code", "codex", "kiro", "dsh", "pi"
  * Parse the client-subcommand flags out of an arg list. Recognizes the
  * pre-existing `--url` / `--api-key` / `--sigint-timeout` (space and `=` forms)
  * and boolean `--yolo`, plus the new `--agent <type>` (space + `=`), boolean
- * `--chorus-only`, `--verbose`, `-d`/`--detach`, `--force` (stop's forced
+ * `--chorus-only`, `--workspace`, `--verbose`, `-d`/`--detach`, `--force` (stop's forced
  * pidfile cleanup), and `--help`/`-h`.
  *
  * Only keys that appear are set, so callers can distinguish "unset" from
@@ -41,7 +41,7 @@ export const KNOWN_AGENTS = new Set(["claude-code", "codex", "kiro", "dsh", "pi"
  *
  * @returns {{
  *   url?: string, apiKey?: string, yolo?: boolean, sigintTimeout?: string,
- *   agent?: string, chorusOnly?: boolean, verbose?: boolean, detach?: boolean,
+ *   agent?: string, chorusOnly?: boolean, workspace?: boolean, verbose?: boolean, detach?: boolean,
  *   cwd?: string[], force?: boolean, yes?: boolean, noLinger?: boolean, help?: boolean,
  * }}
  */
@@ -68,6 +68,7 @@ export function parseClientFlags(argv) {
       if (typeof value === "string") (out.browseRoot ??= []).push(value);
     }
     else if (a === "--chorus-only") out.chorusOnly = true;
+    else if (a === "--workspace") out.workspace = true;
     else if (a === "--verbose") out.verbose = true;
     else if (a === "-d" || a === "--detach") out.detach = true;
     else if (a === "--force") out.force = true;
@@ -136,6 +137,9 @@ OPTIONS
   --yolo                   Full autonomy for the woken agent   (env: CHORUS_YOLO=1)
                            (--dangerously-skip-permissions: Bash, file writes, any
                            command). This is the DEFAULT permission mode.
+  --workspace              Code + tests inside the served dir   (env: CHORUS_WORKSPACE=1)
+                           only. Claude Code backend only; needs macOS, Linux or
+                           WSL2 and Claude Code 2.1.257+.
   --chorus-only            Restrict the woken agent to Chorus  (env: CHORUS_CHORUS_ONLY=1)
                            MCP tools only (no Bash / file edits) — reclaims the
                            safe posture from the default yolo.
@@ -183,7 +187,7 @@ SERVICE (install)
   claude-code default), then checks that backend's CLI is on PATH. Pass -y/--yes or
   run non-TTY to skip all prompts (credentials are still validated). The served
   cwds AND the chosen agent live in daemon.json — the unit captures only
-  --chorus-only, NOT --cwd or --agent. A --user service only keeps running after
+  --chorus-only or --workspace, NOT --cwd or --agent. A --user service only keeps running after
   you log out (and starts at boot) with systemd lingering, so install enables it
   (logind SetUserLinger with interactive auth disabled — it never waits on a
   password prompt); if that is refused it warns and prints the
@@ -194,6 +198,7 @@ SERVICE (install)
 EXAMPLES
   chorus daemon                        # Foreground, default yolo (TTY confirms once)
   chorus daemon --chorus-only          # Restrict the woken agent to Chorus tools
+  chorus daemon --workspace            # Code and test, confined to the served directory
   chorus daemon --agent trae           # Wake TRAE CLI (traecli) instead of Claude Code
   chorus daemon -d                     # Background; see 'chorus daemon logs'
   chorus daemon install --cwd ~/proj   # Install + start as a boot service (Linux)

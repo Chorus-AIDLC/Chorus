@@ -22,6 +22,7 @@ import {
   CHORUS_TOOL_DENY_MESSAGE,
   CHORUS_MODE_DENIED_TOOLS,
   CHORUS_MODE_EXTRA_TOOLS,
+  WORKSPACE_MODE_TOOLS,
   describeToolEnforcement,
   UNSUPPORTED_CONTROL_ERROR,
   ClaudeControlChannel,
@@ -64,6 +65,7 @@ function stdinPrompt(child) {
   return frame.message.content;
 }
 
+import { buildWorkspaceSettings } from "../workspace-settings.mjs";
 describe("buildArgs", () => {
   it("uses --session-id for a new session, never puts prompt in argv", () => {
     const args = buildArgs({ sessionId: "sid-1", isNew: true, mcpConfigPath: "/tmp/m.json" });
@@ -1566,5 +1568,64 @@ describe("describeToolEnforcement", () => {
     // The exact shape observed under Claude Code 2.1.295 before the fix.
     const observed = ["Task", "CronDelete", "CronList", "Edit", "Glob", "Grep", "Read", "Write", "Bash"];
     expect(describeToolEnforcement(init(observed), "chorus").verdict).toBe("violated");
+  });
+});
+
+describe("workspace posture", () => {
+  const args = buildArgs({ sessionId: SID, isNew: true, permissionMode: "workspace" });
+  const valueOf = (flag) => args[args.indexOf(flag) + 1];
+  const init = (over = {}) => ({
+    type: "system", subtype: "init", claude_code_version: "2.1.358", permissionMode: "acceptEdits",
+    tools: [...WORKSPACE_MODE_TOOLS, "mcp__chorus__chorus_checkin"], ...over,
+  });
+
+  it("auto-approves only the Chorus tools and Bash, so file tools cannot leave the directory", () => {
+    const from = args.indexOf("--allowedTools") + 1;
+    expect(args.slice(from, args.indexOf("--permission-prompt-tool"))).toEqual(["mcp__chorus__*", "Bash"]);
+    expect(args).not.toContain("--dangerously-skip-permissions");
+  });
+
+  it("runs acceptEdits with the sandbox settings inline", () => {
+    expect(valueOf("--permission-mode")).toBe("acceptEdits");
+    expect(valueOf("--tools")).toBe(WORKSPACE_MODE_TOOLS.join(","));
+    expect(JSON.parse(valueOf("--settings"))).toEqual(buildWorkspaceSettings());
+    expect(args).toContain("--strict-mcp-config");
+    for (const tool of CHORUS_MODE_DENIED_TOOLS) expect(args).not.toContain(tool);
+  });
+
+  it("accepts an init frame that matches the posture", () => {
+    expect(describeToolEnforcement(init(), "workspace")).toEqual({ verdict: "ok", message: null });
+  });
+
+  it.each([
+    ["an older CLI", { claude_code_version: "2.1.200" }, /older than/],
+    ["no version", { claude_code_version: undefined }, /not reported/],
+    ["another permission mode", { permissionMode: "bypassPermissions" }, /expected acceptEdits/],
+    ["no tool list", { tools: undefined }, /no tool list/],
+    ["an extra tool", { tools: ["Read", "WebFetch"] }, /unexpected tools: WebFetch/],
+  ])("fails closed on %s", (_name, over, message) => {
+    const result = describeToolEnforcement(init(over), "workspace");
+    expect(result.verdict).toBe("violated");
+    expect(result.message).toMatch(message);
+  });
+
+  it("refuses to wake when the served directory contains the home directory", async () => {
+    const spawnImpl = vi.fn();
+    const spawner = new ClaudeSpawner({
+      claudePath: "/usr/bin/claude", spawnImpl, logger: silent, permissionMode: "workspace", platform: "linux",
+    });
+    const res = await spawner.wake({ prompt: "P", sessionId: SID, isNew: true, cwd: "/" });
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(JSON.stringify(res.wakeError)).toMatch(/home directory/);
+  });
+
+  it("refuses to wake on native Windows", async () => {
+    const spawnImpl = vi.fn();
+    const spawner = new ClaudeSpawner({
+      claudePath: "C:\\claude.exe", spawnImpl, logger: silent, permissionMode: "workspace", platform: "win32",
+    });
+    const res = await spawner.wake({ prompt: "P", sessionId: SID, isNew: true, cwd: "/srv/project" });
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(JSON.stringify(res.wakeError)).toMatch(/WSL2/);
   });
 });

@@ -376,6 +376,7 @@ The woken agent's permission posture determines what it may do:
 | Mode | What the woken agent may do | How to select |
 |------|------------------------------|----------------|
 | **`yolo`** (default) | Full autonomy — Bash, file writes, any command, under the daemon's API key (`--dangerously-skip-permissions`) | default; `--yolo`; `CHORUS_YOLO=1` |
+| `workspace` | Write code, run tests and commit inside the served directory (Claude Code only) | `--workspace`; `CHORUS_WORKSPACE=1` |
 | `chorus-only` | Chorus MCP tools only (comment / claim / report / status) — no Bash, no file edits | `--chorus-only`; `CHORUS_CHORUS_ONLY=1` |
 
 > ⚠ **YOLO is the default** because the daemon exists to do real code-writing
@@ -392,7 +393,45 @@ credential change no longer wipes unrelated fields.
 **Unattended (non-TTY).** When YOLO starts on a non-terminal (systemd / nohup /
 CI / the detached `-d` child), it runs directly and prints one prominent `⚠`
 warning line — no confirmation is possible or required. To keep an unattended
-daemon restricted, pass `--chorus-only` (or set `CHORUS_CHORUS_ONLY=1`).
+daemon restricted, pass `--workspace` or `--chorus-only`.
+
+When several are given, `--chorus-only` wins over `--workspace`, which wins over
+`--yolo`. A `daemon.json` agent entry may set `permissionMode` to `yolo`,
+`workspace` or `chorus`, overriding the flags.
+
+### Workspace mode
+
+`--workspace` is a guard against agent mistakes. **It is not a security
+boundary**: do not rely on it against hostile repositories or prompts.
+
+| Tools | What confines them |
+|-------|--------------------|
+| Bash | Claude Code's OS sandbox: writes and reads are limited, unsandboxed retries are off, and only package registries and GitHub are reachable |
+| Read, Glob, Grep | `permissions.blockReadsOutsideWorkingDirectories` |
+| Write, Edit | `--permission-mode acceptEdits`, which approves edits in the working directory only |
+
+Requirements, checked rather than assumed:
+
+- The **Claude Code** backend. Other backends refuse the mode.
+- macOS, Linux or WSL2. Linux and WSL2 need `bubblewrap` and `socat`; if the
+  sandbox cannot start, the wake fails (`sandbox.failIfUnavailable`).
+- Claude Code **2.1.257** or newer; an older version's wake is killed.
+- A served directory that does not contain your home directory.
+
+Limits to know about:
+
+- Your own Claude Code settings and the repository's `.claude/settings*.json`
+  still load. Their allow rules, `excludedCommands`, readable or writable paths
+  and hooks can widen what a wake may do.
+- Bash can still read most files outside your home directory, and it inherits the
+  daemon's environment variables, including API keys.
+- Commands that need something outside the served directory fail. A global git
+  hook in your home directory blocks `git commit`; a package store or cache
+  outside the project blocks installs. Grant what you need in
+  `~/.claude/settings.json` (`sandbox.filesystem.allowRead` / `allowWrite`,
+  `sandbox.network.allowedDomains`).
+- `chorus mcp` from Bash cannot read `~/.chorus`; the woken agent uses the
+  Chorus MCP tools instead.
 
 ---
 

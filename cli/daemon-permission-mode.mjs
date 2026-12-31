@@ -8,9 +8,11 @@
 // decision object. Zero dependencies — ships in the npm package alongside chorus.mjs.
 
 /**
- * @typedef {"yolo"|"chorus"} PermissionMode
- *   "yolo"   → woken agent gets full autonomy (--dangerously-skip-permissions).
- *   "chorus" → restricted: only mcp__chorus__* tools (no Bash / file edits).
+ * @typedef {"yolo"|"workspace"|"chorus"} PermissionMode
+ *   "yolo"      → woken agent gets full autonomy (--dangerously-skip-permissions).
+ *   "workspace" → writes code, runs tests and commits, confined to the served
+ *                 directory (see workspace-settings.mjs for the limits).
+ *   "chorus"    → restricted: only mcp__chorus__* tools (no Bash / file edits).
  */
 
 /**
@@ -25,8 +27,9 @@
 /**
  * Resolve the permission posture from the layered inputs. Precedence:
  *   1. Explicit restricted request (`--chorus-only` / CHORUS_CHORUS_ONLY=1) wins
- *      outright → `chorus`, never needs confirmation.
- *   2. Otherwise the posture is `yolo` (the default; `--yolo` /
+ *      outright → `chorus`, never needs confirmation. It outranks `--workspace`.
+ *   2. `--workspace` / CHORUS_WORKSPACE=1 → `workspace`. Opt-in only.
+ *   3. Otherwise the posture is `yolo` (the default; `--yolo` /
  *      CHORUS_YOLO=1 select it too, but it is also the no-flag default).
  *      Yolo starts immediately with NO confirmation prompt — the warning banner
  *      tells users how to opt out.
@@ -35,7 +38,7 @@
  * `chorus`), symmetric with the `=1`/`"true"` opt-in, so the existing env knob
  * keeps working after the default flip.
  *
- * @param {{ yolo?: boolean, chorusOnly?: boolean }} flags
+ * @param {{ yolo?: boolean, chorusOnly?: boolean, workspace?: boolean }} flags
  * @param {Record<string, string|undefined>} env
  * @param {{ isTTY: boolean, hasAck: boolean }} ctx
  * @returns {PermissionDecision}
@@ -49,7 +52,12 @@ export function resolvePermissionMode(flags, env, ctx) {
     return { mode: "chorus", needConfirm: false, warnUnattended: false };
   }
 
-  // 2. Default + explicit yolo both resolve to yolo with NO confirmation needed.
+  // 2. Workspace: explicit opt-in only. It outranks `--yolo`, being the tighter ask.
+  if (flags.workspace || env.CHORUS_WORKSPACE === "1" || env.CHORUS_WORKSPACE === "true") {
+    return { mode: "workspace", needConfirm: false, warnUnattended: false };
+  }
+
+  // 3. Default + explicit yolo both resolve to yolo with NO confirmation needed.
   // Always warn (both TTY and non-TTY) so users know how to restrict.
   return { mode: "yolo", needConfirm: false, warnUnattended: true };
 }
@@ -63,6 +71,7 @@ export function yoloWarningLine() {
   return (
     "⚠ PERMISSION MODE: YOLO — the woken agent has FULL autonomy (Bash, file writes, " +
     "any command) under this daemon's API key. Run only in a trusted/sandboxed " +
-    "environment. To restrict permissions, use --chorus-only (or CHORUS_CHORUS_ONLY=1)."
+    "environment. To restrict permissions, use --workspace (Claude Code only: code and " +
+    "tests inside the served directory) or --chorus-only (Chorus MCP tools only)."
   );
 }
