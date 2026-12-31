@@ -20,8 +20,8 @@ export interface UsageTokens {
 }
 
 export const PRICE_SOURCES: Record<PriceProvider, { asOf: string; sourceUrl: string }> = {
-  anthropic: { asOf: "2026-12-27", sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing" },
-  openai: { asOf: "2026-12-27", sourceUrl: "https://developers.openai.com/api/docs/pricing" },
+  anthropic: { asOf: "2026-12-31", sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing" },
+  openai: { asOf: "2026-12-31", sourceUrl: "https://developers.openai.com/api/docs/pricing" },
 };
 
 const claude = (input: number, output: number, cacheRead?: number, cacheWrite?: number): ModelPrice => ({
@@ -34,6 +34,7 @@ const claude = (input: number, output: number, cacheRead?: number, cacheWrite?: 
 
 // Standard short-context rates. Turn totals cannot distinguish per-request context tiers.
 export const MODEL_PRICES: Record<string, ModelPrice> = {
+  "claude-fable-5-2": claude(8, 40, 0.2, 10),
   "claude-opus-5-6": claude(4, 20, 0.2, 5),
   "claude-sonnet-5-6": claude(2, 10, 0.1, 2.5),
   "claude-opus-5-5": claude(4, 20, 0.2, 5),
@@ -46,10 +47,12 @@ export const MODEL_PRICES: Record<string, ModelPrice> = {
   "gpt-6.2-sol": { provider: "openai", inputPerMTok: 2, outputPerMTok: 10, cacheReadPerMTok: 0.1, cacheWritePerMTok: 0 },
 };
 
-// Claude Code reports these short aliases for subagent turns.
+// Claude Code reports these short aliases for subagent turns. They follow the current models:
+// https://code.claude.com/docs/en/model-config
 export const MODEL_ALIASES: Record<string, string> = {
-  opus: "claude-opus-5-5",
-  sonnet: "claude-sonnet-5-5",
+  fable: "claude-fable-5-2",
+  opus: "claude-opus-5-6",
+  sonnet: "claude-sonnet-5-6",
   haiku: "claude-haiku-5-5",
 };
 

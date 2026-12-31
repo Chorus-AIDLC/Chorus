@@ -121,7 +121,7 @@ describe.skipIf(!url)("agent dashboard v2 against a real database", () => {
     // Opus 1M in + 100k out = $6; sonnet alias 1M in = $2 (7d only).
     expect(h.tokens.h24).toEqual({ in: 1_000_000, out: 100_000, cacheRead: 0, cacheWrite: 0, estUsd: 6 });
     expect(h.tokens.d7).toEqual({ in: 2_000_000, out: 100_000, cacheRead: 0, cacheWrite: 0, estUsd: 8 });
-    expect(h.tokens.byModel.map((b) => b.model)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
+    expect(h.tokens.byModel.map((b) => b.model)).toEqual(["claude-opus-5-5", "claude-sonnet-5-6"]);
     expect(h.tokens.coverage).toEqual(["daemon", "cli_session"]);
     expect(m.tokens.d7.in).toBe(0);
   });

@@ -18,7 +18,7 @@ describe("aggregateAgentTokens", () => {
   it("sums 24h and 7d windows by agent and model, with Claude and Codex prices", () => {
     const result = aggregateAgentTokens(
       [
-        { agentUuid: "a", trigger: "task_assigned", endedAt: at(1 * H), usage: claudeUsage("claude-opus-5-5", 1_000_000, 100_000, 2_000_000, 0) },
+        { agentUuid: "a", trigger: "task_assigned", endedAt: at(1 * H), usage: claudeUsage("claude-opus-5-6", 1_000_000, 100_000, 2_000_000, 0) },
         { agentUuid: "a", trigger: "cli_session", endedAt: at(3 * 24 * H), usage: claudeUsage("opus", 1_000_000, 0) },
         { agentUuid: "b", trigger: "mentioned", endedAt: at(2 * H), usage: { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadTokens: 600_000, cacheCreationTokens: null, model: "gpt-6.2-sol", source: "codex" } },
       ],
@@ -29,7 +29,7 @@ describe("aggregateAgentTokens", () => {
     // 24h: 1M×$4 + 100k×$20 + 2M×$0.20 = 4 + 2 + 0.4
     expect(a.h24).toEqual({ in: 1_000_000, out: 100_000, cacheRead: 2_000_000, cacheWrite: 0, estUsd: 6.4 });
     expect(a.d7).toEqual({ in: 2_000_000, out: 100_000, cacheRead: 2_000_000, cacheWrite: 0, estUsd: 10.4 });
-    expect(a.byModel).toEqual([{ model: "claude-opus-5-5", h24: a.h24, d7: a.d7 }]);
+    expect(a.byModel).toEqual([{ model: "claude-opus-5-6", h24: a.h24, d7: a.d7 }]);
     expect(a.coverage).toEqual(["daemon", "cli_session"]);
 
     // Codex: 400k×$2 + 600k×$0.10 + 100k×$10 = 0.8 + 0.06 + 1

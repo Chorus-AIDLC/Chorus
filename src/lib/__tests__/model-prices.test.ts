@@ -11,7 +11,7 @@ const usage = (inputTokens: number, outputTokens: number, cacheReadTokens = 0, c
 describe("model price table", () => {
   it("covers the supported Claude and Codex model IDs", () => {
     for (const model of [
-      "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+      "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
       "<synthetic>", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
     ]) {
       expect(MODEL_PRICES[model], model).toBeDefined();
@@ -19,17 +19,18 @@ describe("model price table", () => {
   });
 
   it("records asOf and an official sourceUrl per provider", () => {
-    expect(PRICE_SOURCES.anthropic).toEqual({ asOf: "2026-12-27", sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing" });
-    expect(PRICE_SOURCES.openai).toEqual({ asOf: "2026-12-27", sourceUrl: "https://developers.openai.com/api/docs/pricing" });
+    expect(PRICE_SOURCES.anthropic).toEqual({ asOf: "2026-12-31", sourceUrl: "https://platform.claude.com/docs/en/about-claude/pricing" });
+    expect(PRICE_SOURCES.openai).toEqual({ asOf: "2026-12-31", sourceUrl: "https://developers.openai.com/api/docs/pricing" });
   });
 
   it("maps the Claude Code aliases to their models", () => {
-    expect(normalizeModel("opus")).toBe("claude-opus-5-5");
-    expect(normalizeModel(" Sonnet ")).toBe("claude-sonnet-5-5");
+    expect(normalizeModel("fable")).toBe("claude-fable-5-2");
+    expect(normalizeModel("opus")).toBe("claude-opus-5-6");
+    expect(normalizeModel(" Sonnet ")).toBe("claude-sonnet-5-6");
     expect(normalizeModel("haiku")).toBe("claude-haiku-5-5");
     expect(normalizeModel("")).toBeNull();
     expect(normalizeModel(null)).toBeNull();
-    expect(priceFor("sonnet")).toBe(MODEL_PRICES["claude-sonnet-5-5"]);
+    expect(priceFor("sonnet")).toBe(MODEL_PRICES["claude-sonnet-5-6"]);
   });
 });
 
@@ -39,6 +40,18 @@ describe("estimateUsd", () => {
     expect(estimateUsd("claude-opus-5-5", usage(1_000_000, 1_000_000, 1_000_000, 1_000_000))).toBeCloseTo(29.2, 10);
     expect(estimateUsd("claude-sonnet-5-5", usage(2_000_000, 0, 10_000_000, 0))).toBeCloseTo(5, 10);
     expect(estimateUsd("haiku", usage(0, 2_000_000))).toBeCloseTo(1, 10);
+  });
+
+  it.each([
+    // [model, input, output, cache read, cache write] in USD per MTok.
+    ["claude-fable-5-2", 8, 40, 0.2, 10],
+    ["claude-opus-5-6", 4, 20, 0.2, 5],
+    ["claude-sonnet-5-6", 2, 10, 0.1, 2.5],
+  ])("prices %s at its list prices", (model, input, output, cacheRead, cacheWrite) => {
+    expect(estimateUsd(model, usage(1_000_000, 0))).toBeCloseTo(input, 10);
+    expect(estimateUsd(model, usage(0, 1_000_000))).toBeCloseTo(output, 10);
+    expect(estimateUsd(model, usage(0, 0, 1_000_000))).toBeCloseTo(cacheRead, 10);
+    expect(estimateUsd(model, usage(0, 0, 0, 1_000_000))).toBeCloseTo(cacheWrite, 10);
   });
 
   it("prices Codex cached tokens at the cached rate, out of input_tokens", () => {
