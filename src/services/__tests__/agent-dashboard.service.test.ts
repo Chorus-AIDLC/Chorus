@@ -587,7 +587,7 @@ describe("getAgentDashboard v2: tokens and plan limits", () => {
 });
 
 describe("GET /api/agents/dashboard with the real service", () => {
-  const ADMIN = "2edc1c42-0ec8-4952-9cca-ff5db4010a41";
+  const ADMIN = "3d5e7f91-2a4c-4b6d-8e0f-1a2b3c4d5e6f";
   const sample = {
     agentUuid: "agent-a", credentialKey: "Alpha:daemon", credentialKind: "daemon", source: "claude_code",
     window: "five_hour", usedPercent: 75, resetsAt: new Date("2026-12-03T15:00:00Z"), status: "allowed", observedAt: at(10 * M),
