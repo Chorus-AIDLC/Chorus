@@ -719,4 +719,22 @@ describe("swarm_cleanup control command", () => {
     expect(swarmCleanup).not.toHaveBeenCalled();
     expect(waker.markSwarmCancelPending).toHaveBeenCalledTimes(1);
   });
+
+  // I-1 merged protocol (harden-swarm-dispatch-resilience × harden-swarm-revocation-identity):
+  // a stop (interrupt + stopRequestUuid) never cleans up, and a cleanup never ACKs a stop.
+  it("an interrupt carrying stopRequestUuid ACKs the stop and never runs cleanup; swarm_cleanup never ACKs", () => {
+    const swarmCleanup = vi.fn(async () => []);
+    const ackStop = vi.fn(async () => {});
+    const waker = makeWaker();
+    waker.markSwarmCancelPending = vi.fn();
+    waker.swarm = { rest: { ackStop } };
+    const onControl = createControlHandler({ waker, getConnectionUuid: () => CONN, killer: vi.fn(async () => ({ killed: true })), swarmCleanup, logger: silent });
+    onControl({ type: "control", command: "interrupt", targetConnectionUuid: CONN, entityType: "swarm_worker", entityUuid: "w1", sessionId: "swarm:w1:1", stopRequestUuid: "stop-1" });
+    expect(swarmCleanup).not.toHaveBeenCalled();
+    expect(waker.markSwarmCancelPending).toHaveBeenCalledTimes(1);
+    ackStop.mockClear();
+    onControl(cleanupEvent({ stopRequestUuid: "stop-2" }));
+    expect(swarmCleanup).toHaveBeenCalledWith(RUN);
+    expect(ackStop).not.toHaveBeenCalled();
+  });
 });

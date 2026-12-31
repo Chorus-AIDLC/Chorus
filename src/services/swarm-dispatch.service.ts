@@ -349,8 +349,9 @@ function mainLookup(run: RunRow) {
  *   connection → `wait` (the dispatch-wait clock runs). A writable run never selects a
  *   `swarmReadonlyOnly` connection; when only such a connection is online in its place
  *   the worker fails `writable_requires_yolo`.
- * - **Delegated executor (B ≠ A)** — never waits: no online capable connection fails the
- *   worker `no_capable_daemon` in the same pass. Readonly runs have no host / cwd
+ * - **Delegated executor (B ≠ A)** — at FIRST dispatch never waits: no online capable
+ *   connection fails the worker `no_capable_daemon` in the same pass; a delegated RETRY waits
+ *   as `executor_offline` within the D1 grace (two deadlines). Readonly runs have no host / cwd
  *   constraint (B's own owner precedence picks). A writable run requires a non-readonly-only
  *   connection of B on the run's host whose reported `gitCommonDir` equals A's; a missing
  *   value on either side is a mismatch (`executor_repo_mismatch`), never silent.

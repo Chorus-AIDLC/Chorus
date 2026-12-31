@@ -1429,6 +1429,7 @@ export function TaskDetailPanel({
                 )}
                 {task.status !== "done" && task.status !== "closed" && (
                   <UseSwarmButton
+                    onAssign={() => setShowAssignModal(true)}
                     targetType="task"
                     targetUuid={task.uuid}
                     title={task.title}

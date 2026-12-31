@@ -60,6 +60,12 @@
 
 @layer base {
   :root {
+    --swarm-fg: #0E6466;
+    --swarm-surface: #E4F5F3;
+    --swarm-border: #A9DCD6;
+    --swarm-hover: #D2EEEA;
+    --swarm-ring: #0E6466;
+
     /* Chorus Design System Colors */
     --background: 40 33% 97%; /* #FAF8F4 */
     --foreground: 0 0% 17%; /* #2C2C2C */
@@ -101,6 +107,12 @@
   }
 
   .dark {
+    --swarm-fg: #83DED6;
+    --swarm-surface: #143537;
+    --swarm-border: #2A5A5C;
+    --swarm-hover: #1B4446;
+    --swarm-ring: #83DED6;
+
     /* Warm charcoal, NOT near-black. Hue 24° (warm, echoing the terracotta
        brand) at low saturation, lightness lifted well off pure black so the
        theme reads soft rather than aggressive. Surfaces step up in lightness:
@@ -270,6 +282,12 @@ span[style*="--sdm-tbg"] {
 }
 
 @theme inline {
+  --color-swarm: var(--swarm-fg);
+  --color-swarm-surface: var(--swarm-surface);
+  --color-swarm-border: var(--swarm-border);
+  --color-swarm-hover: var(--swarm-hover);
+  --color-swarm-ring: var(--swarm-ring);
+
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
   --color-card: hsl(var(--card));
@@ -312,4 +330,12 @@ span[style*="--sdm-tbg"] {
   --radius-2xl: calc(var(--radius) + 8px);
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 16px);
+}
+
+@keyframes swarm-breathe {
+  from { opacity: .6; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.8); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .swarm-breathe { animation: swarm-breathe 1.4s ease-in-out 2; }
 }

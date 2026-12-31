@@ -1198,7 +1198,20 @@ describe("listConnectionsForOwner", () => {
       disconnectedAt: null,
       // The durable instance link is now part of the projection (additive).
       agentInstanceUuid: instanceUuid,
+      // unify-swarm-ux: the row declared no `swarmWorker` capability.
+      swarmCapable: false,
     });
+  });
+
+  it("projects swarmCapable from the swarmWorker capability", async () => {
+    const base = (await import("@/services/daemon-connection.service"));
+    mockPrisma.daemonConnection.findMany.mockResolvedValue([{
+      uuid: "c-swarm", agentUuid: "a", clientType: "claude_code", clientVersion: null, host: "h", cwd: "/r", startedAt: null,
+      status: "online", connectedAt: new Date(), lastSeenAt: new Date(), disconnectedAt: null, agentInstanceUuid: null,
+      capabilities: ["swarmWorker", "gitCommonDir=/r/.git"], agent: { name: "A", ownerUuid: "o" },
+    }]);
+    const [view] = await base.listConnectionsForOwner("co", "o");
+    expect(view.swarmCapable).toBe(true);
   });
 
   it("maps null startedAt / clientVersion / disconnectedAt / cwd through as null (old daemon)", async () => {

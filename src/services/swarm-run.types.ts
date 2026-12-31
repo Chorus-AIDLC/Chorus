@@ -572,6 +572,8 @@ export interface SwarmWorkerDTO {
    * read a different commit than the run's `baseSha`. Absent when it matched or reported none.
    */
   headMismatch?: { expected: string; actual: string };
+  /** unify-swarm-ux: the executor has an effectively-online, swarm-capable connection (detail only; null = unknown). */
+  executorOnline?: boolean | null;
 }
 
 export interface SwarmDeliveryDTO {

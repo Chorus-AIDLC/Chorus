@@ -1,11 +1,10 @@
+import { swarmTone } from "../swarm-status";
 // redesign-swarm-ui §3 — the single derived health state (run) and worker state.
 import { describe, expect, it } from "vitest";
 import {
   DISPATCH_WAIT_GRACE_MS,
-  HEALTH_PILL,
   HEARTBEAT_STALL_MS,
   SWARM_HEALTH_STATES,
-  WORKER_PILL,
   WORKER_STATES,
   attemptLiveness,
   deriveSwarmHealth,
@@ -116,14 +115,12 @@ describe("deriveSwarmHealth", () => {
 
   it("a list row without workers falls back to its counts (retrying → attention)", () => {
     expect(deriveSwarmHealth({ status: "running", workerCounts: { running: 2 } }).state).toBe("running");
-    expect(deriveSwarmHealth({ status: "running", workerCounts: { running: 1, retrying: 1 } })).toEqual({
-      state: "attention", attention: { workerUuid: null, reason: "retrying" },
-    });
+    expect(deriveSwarmHealth({ status: "running", attentionCount: 1, workerCounts: { running: 1, retrying: 1 } }).state).toBe("attention");
   });
 
   it("every state has a pill colour", () => {
-    for (const state of SWARM_HEALTH_STATES) expect(HEALTH_PILL[state]).toMatch(/dark:/);
-    for (const state of WORKER_STATES) expect(WORKER_PILL[state]).toMatch(/dark:/);
+    for (const state of SWARM_HEALTH_STATES) expect(swarmTone(state).pill).toMatch(/dark:/);
+    for (const state of WORKER_STATES) expect(swarmTone(state).pill).toMatch(/dark:/);
   });
 });
 
@@ -138,7 +135,7 @@ describe("helpers", () => {
 
   it("workerStateCounts folds statuses into the five states", () => {
     expect(workerStateCounts({ pending: 1, dispatched: 1, running: 2, retrying: 1, succeeded: 3, failed: 1, cancelled: 1 })).toEqual({
-      queued: 2, running: 2, attention: 1, done: 3, failed: 1, cancelled: 1,
+      queued: 3, running: 2, attention: 0, done: 3, failed: 1, cancelled: 1,
     });
     expect(workerStateCounts(null).done).toBe(0);
   });
@@ -183,8 +180,9 @@ describe("wait reasons", () => {
     expect(deriveSwarmHealth(detail, online, NOW).state).toBe("running");
     expect(deriveSwarmHealth(listRow, null, NOW).state).toBe("running");
     expect(workerStateCounts(listRow.workerCounts, listRow.attentionCount)).toMatchObject({ queued: 1, attention: 0, running: 1 });
-    // An older server without attentionCount keeps today's fallback.
-    expect(deriveSwarmHealth({ status: "running", workerCounts: { retrying: 1 } }, null, NOW).state).toBe("attention");
+    // An older server without attentionCount: list surfaces stay neutral (unify-swarm-ux;
+    // harden-swarm-dispatch-resilience I-3 aligned) — raw counts cannot identify attention.
+    expect(deriveSwarmHealth({ status: "running", workerCounts: { retrying: 1 } }, null, NOW).state).toBe("running");
     // A list row with attention names a reason from the waiting counts.
     expect(deriveSwarmHealth({ ...listRow, waitingCounts: { executor_offline: 1 }, attentionCount: 1 }, null, NOW))
       .toEqual({ state: "attention", attention: { workerUuid: null, reason: "executor_offline" } });

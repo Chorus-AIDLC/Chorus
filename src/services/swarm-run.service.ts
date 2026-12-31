@@ -29,9 +29,9 @@ import {
   requireProjectAccess,
   resolveEntityProjectUuid,
 } from "@/services/project-access.service";
-import { STALE_THRESHOLD_MS } from "@/services/daemon-connection.service";
+import { STALE_THRESHOLD_MS, isEffectivelyOnline } from "@/services/daemon-connection.service";
 import * as notificationService from "@/services/notification.service";
-import { createTurnAndResolveTarget, resolveSwarmCapableConnection } from "@/services/notification-turn";
+import { createTurnAndResolveTarget, resolveSwarmCapableConnection, SWARM_WORKER_CAPABILITY } from "@/services/notification-turn";
 import { createWakeContext } from "@/services/daemon-wake-context";
 import {
   resolveSwarmDelegator, revokeForRun, scrubAttemptTokens, swarmWorkerAudit, swarmWorkerLabel,
@@ -3145,6 +3145,16 @@ function readonlyHeadDrift(
   return { mismatch, divergence: groups.size > 1 ? [...groups].map(([head, workerUuids]) => ({ head, workerUuids })) : null };
 }
 
+/** unify-swarm-ux: executors with an effectively-online connection that declared `swarmWorker`. */
+async function swarmCapableOnline(companyUuid: string, agentUuids: string[]): Promise<Set<string>> {
+  if (agentUuids.length === 0) return new Set();
+  const rows = await prisma.daemonConnection.findMany({
+    where: { companyUuid, agentUuid: { in: agentUuids }, capabilities: { has: SWARM_WORKER_CAPABILITY } },
+    select: { agentUuid: true, status: true, lastSeenAt: true },
+  });
+  return new Set(rows.filter((row) => isEffectivelyOnline(row.status, row.lastSeenAt)).map((row) => row.agentUuid));
+}
+
 async function getRunDetail(companyUuid: string, runUuid: string, viewer?: Pick<AuthContext, "type" | "actorUuid" | "ownerUuid">): Promise<SwarmRunDetailDTO> {
   const run = await loadRun(companyUuid, runUuid);
   const [workers, attempts, deliveries, usage] = await Promise.all([
@@ -3160,10 +3170,12 @@ async function getRunDetail(companyUuid: string, runUuid: string, viewer?: Pick<
       .map((agent) => [agent.uuid, agent.name]),
   );
   const drift = readonlyHeadDrift(run, workers, attempts);
+  const onlineExecutors = await swarmCapableOnline(companyUuid, executors);
   return {
     ...toRunDTO(run, workers),
     workers: workers.map((worker) => ({
       ...toWorkerDTO(worker, attempts, agentNames, teamRoles),
+      executorOnline: onlineExecutors.has(worker.executorAgentUuid),
       ...(drift.mismatch.has(worker.uuid) ? { headMismatch: drift.mismatch.get(worker.uuid)! } : {}),
     })),
     headDivergence: drift.divergence,

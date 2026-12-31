@@ -107,7 +107,7 @@ export function TaskActions({ taskUuid, status, currentUserUuid }: TaskActionsPr
         </Button>
       )}
       {status !== "done" && status !== "closed" && (
-        <UseSwarmButton targetType="task" targetUuid={taskUuid} refreshKey={status} className="border-border" />
+        <UseSwarmButton onAssign={status === "open" ? () => setShowAssignModal(true) : undefined} targetType="task" targetUuid={taskUuid} refreshKey={status} className="border-border" />
       )}
       <Button
         variant="outline"

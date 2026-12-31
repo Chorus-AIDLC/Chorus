@@ -5,7 +5,6 @@
 // a stalled, offline, waiting-for-a-daemon or retrying worker reads the same everywhere.
 
 import type { SwarmAttemptDTO, SwarmWorkerDTO } from "@/services/swarm-run.types";
-import { SWARM_PILL } from "./swarm-status";
 
 /** Heartbeat grace before a started attempt reads as stalled (server HEARTBEAT_GRACE). */
 export const HEARTBEAT_STALL_MS = 90_000;
@@ -183,6 +182,10 @@ export interface RunLike {
   > | null;
 }
 
+export function hasListHealth(run: RunLike) {
+  return typeof run.attentionCount === "number";
+}
+
 const RUN_STATUS_HEALTH: Record<string, SwarmHealthState> = {
   requested: "waiting_agent",
   pending_confirmation: "needs_confirmation",
@@ -196,8 +199,9 @@ const RUN_STATUS_HEALTH: Record<string, SwarmHealthState> = {
 /**
  * One health state for a run. `running` is split into `running` / `attention` from the
  * workers when the detail is loaded; a list row without workers uses the server's
- * `attentionCount` (I-3: queued workers never count), and a row from an older server without
- * it falls back to its `workerCounts` (a `retrying` worker still raises attention).
+ * `attentionCount` (I-3: queued workers never count) and names the reason from its
+ * `waitingCounts`; a row from an older server without the aggregate stays neutral `running`
+ * (raw status counts alone cannot identify attention).
  */
 export function deriveSwarmHealth(
   run: RunLike,
@@ -217,8 +221,7 @@ export function deriveSwarmHealth(
     }
     return { state: "running", attention: null };
   }
-  if (typeof run.attentionCount === "number") {
-    if (run.attentionCount <= 0) return { state: "running", attention: null };
+  if (typeof run.attentionCount === "number" && run.attentionCount > 0) {
     const counts = run.waitingCounts ?? {};
     const reason: AttentionReason = (counts.executor_offline ?? 0) > 0 ? "executor_offline"
       : (counts.main_place_pending ?? 0) > 0 ? "main_place_pending"
@@ -226,81 +229,35 @@ export function deriveSwarmHealth(
       : "retrying";
     return { state: "attention", attention: { workerUuid: null, reason } };
   }
-  if ((run.workerCounts?.retrying ?? 0) > 0) {
-    return { state: "attention", attention: { workerUuid: null, reason: "retrying" } };
-  }
   return { state: "running", attention: null };
 }
 
-/** Four calm colours plus amber when the user needs to act (design §2.6). */
-export const HEALTH_PILL: Record<SwarmHealthState, string> = {
-  waiting_agent: SWARM_PILL.GREY,
-  needs_confirmation: SWARM_PILL.AMBER,
-  running: SWARM_PILL.BLUE,
-  attention: SWARM_PILL.AMBER,
-  finishing: SWARM_PILL.BLUE,
-  done: SWARM_PILL.GREEN,
-  done_with_failures: SWARM_PILL.AMBER,
-  failed: SWARM_PILL.RED,
-  cancelled: SWARM_PILL.GREY,
-};
-
-export const WORKER_PILL: Record<WorkerState, string> = {
-  queued: SWARM_PILL.GREY,
-  running: SWARM_PILL.BLUE,
-  attention: SWARM_PILL.AMBER,
-  done: SWARM_PILL.GREEN,
-  failed: SWARM_PILL.RED,
-  cancelled: SWARM_PILL.GREY,
-};
-
-/** Solid segment colours for the drawer's worker bar (light + dark pairs). */
-export const WORKER_SEGMENT: Record<WorkerState, string> = {
-  queued: "bg-[#CFD8DC] dark:bg-[#3a4448]",
-  running: "bg-[#64B5F6] dark:bg-[#3D7FC0]",
-  attention: "bg-[#FFB74D] dark:bg-[#C68A2E]",
-  done: "bg-[#66BB6A] dark:bg-[#3F9A5C]",
-  failed: "bg-[#E57373] dark:bg-[#C0504A]",
-  cancelled: "bg-[#B0BEC5] dark:bg-[#4A555A]",
-};
-
 /**
  * Worker-status counts (a list row's `workerCounts`) folded into the worker states. With the
- * server's `attentionCount` (I-3) undispatched workers are queued except that many attention
- * ones; without it (older server) a `retrying` worker counts as attention.
+ * server's `attentionCount` (I-3) that many undispatched (non-queued) or running workers are
+ * attention; without it (older server) the counts stay neutral.
  */
 export function workerStateCounts(
   workerCounts: Record<string, number> | null | undefined,
   attentionCount?: number | null,
+  waitingCounts?: RunLike["waitingCounts"],
 ): Record<WorkerState, number> {
   const out: Record<WorkerState, number> = { queued: 0, running: 0, attention: 0, done: 0, failed: 0, cancelled: 0 };
-  const aggregated = typeof attentionCount === "number";
   for (const [status, n] of Object.entries(workerCounts ?? {})) {
     if (!n) continue;
     if (status === "succeeded") out.done += n;
     else if (status === "failed") out.failed += n;
     else if (status === "cancelled") out.cancelled += n;
-    else if (status === "retrying" && !aggregated) out.attention += n;
     else if (status === "running") out.running += n;
     else out.queued += n;
   }
-  if (aggregated) {
-    const moved = Math.min(out.queued, Math.max(0, attentionCount));
-    out.queued -= moved;
-    out.attention += moved;
+  if (attentionCount && attentionCount > 0) {
+    const queued = waitingCounts?.queued ?? 0;
+    const waitingAttention = Math.min(attentionCount, Math.max(0, out.queued - queued));
+    const runningAttention = Math.min(attentionCount - waitingAttention, out.running);
+    out.queued -= waitingAttention;
+    out.running -= runningAttention;
+    out.attention = waitingAttention + runningAttention;
   }
   return out;
 }
-
-/** Solid status dot per health state (entry button, activity rows). */
-export const HEALTH_DOT: Record<SwarmHealthState, string> = {
-  waiting_agent: WORKER_SEGMENT.queued,
-  needs_confirmation: WORKER_SEGMENT.attention,
-  running: WORKER_SEGMENT.running,
-  attention: WORKER_SEGMENT.attention,
-  finishing: WORKER_SEGMENT.running,
-  done: WORKER_SEGMENT.done,
-  done_with_failures: WORKER_SEGMENT.attention,
-  failed: WORKER_SEGMENT.failed,
-  cancelled: WORKER_SEGMENT.cancelled,
-};

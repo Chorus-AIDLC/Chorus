@@ -17,6 +17,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
+import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -26,10 +27,11 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { cn } from "@/lib/utils";
 import type { SwarmExecutorCandidate, SwarmExecutorListDTO } from "@/services/swarm-executor.service";
 import type { SwarmMode, SwarmTargetType } from "@/services/swarm-run.types";
-import { fetchSwarmExecutors } from "./swarm-client";
+import { fetchSwarmExecutors, poolLimit } from "./swarm-client";
+import { SwarmHealthDot } from "./swarm-status-badge";
 import { SWARM_PILL } from "./swarm-status";
 
-export const POOL_GROUPS = ["assignee", "worker", "development", "review", "product", "other"] as const;
+export const POOL_GROUPS = ["main", "worker", "development", "review", "product", "other"] as const;
 export type PoolGroup = (typeof POOL_GROUPS)[number];
 
 export type UnavailableReason = "ineligible" | "offline" | "not_capable";
@@ -52,7 +54,7 @@ export function hiddenInMode(candidate: SwarmExecutorCandidate, mode: SwarmMode)
 }
 
 export function groupOf(candidate: SwarmExecutorCandidate): PoolGroup {
-  if (candidate.isMainAgent) return "assignee";
+  if (candidate.isMainAgent) return "main";
   for (const role of ["worker", "development", "review", "product"] as const) {
     if (candidate.teamRoles.includes(role)) return role;
   }
@@ -89,17 +91,22 @@ export interface PoolSelection {
  */
 export function useAgentPool(targetType: SwarmTargetType, targetUuid: string, mode: SwarmMode) {
   const [list, setList] = useState<SwarmExecutorListDTO | null>(null);
-  const [state, setState] = useState<"loading" | "ready" | "hidden">("loading");
+  const [state, setState] = useState<"loading" | "ready" | "hidden" | "error">("loading");
+  const [limit, setLimit] = useState<number | null>(null);
+  const [tick, setTick] = useState(0);
   const [selected, setSelected] = useState<string[] | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    setState((s) => (s === "hidden" ? s : "loading"));
+    setState("loading");
+    setLimit(null);
+    const timer = setTimeout(() => { cancelled = true; setState("error"); }, 10_000);
     void fetchSwarmExecutors(targetType, targetUuid, mode).then((result) => {
       if (cancelled) return;
+      clearTimeout(timer);
       if (!result.ok) {
-        // forbidden / not_main_agent / anything else: no selector, the default pool applies.
-        setState("hidden");
+        setLimit(poolLimit(result));
+        setState(["forbidden", "not_main_agent"].includes(result.code) ? "hidden" : "error");
         return;
       }
       setList(result.data);
@@ -114,14 +121,15 @@ export function useAgentPool(targetType: SwarmTargetType, targetUuid: string, mo
     });
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [targetType, targetUuid, mode]);
+  }, [targetType, targetUuid, mode, tick]);
 
   const selection: PoolSelection = {
     visible: state === "ready" && !!list,
     candidateAgentUuids: state === "ready" ? (selected ?? []) : [],
   };
-  return { list, state, selected: selected ?? [], setSelected, selection };
+  return { list, state, limit, retry: () => setTick((value) => value + 1), selected: selected ?? [], setSelected, selection };
 }
 
 export function AgentPoolSelect({ list, mode, selected, onChange, loading }: {
@@ -172,6 +180,7 @@ export function AgentPoolSelect({ list, mode, selected, onChange, loading }: {
         </div>
         <p className="text-[11px] text-muted-foreground">{t("agents.hint")}</p>
         {atCap && <p className="text-[11px] text-muted-foreground" role="status" data-testid="swarm-agents-cap">{t("poolCap.reached", { max: POOL_CAP })}</p>}
+        {groups.every(({ group }) => group === "main") && <div className="space-y-1 text-xs"><p>{t("ux.emptyPool")}</p><Link className="underline" href="/settings">{t("ux.agentsSettings")}</Link>{" · "}<Link className="underline" href="/settings/teams">{t("ux.teamSettings")}</Link></div>}
         {list.teamState === "paused" && <p className="text-[11px] text-muted-foreground" data-testid="swarm-agents-team-paused">{t("agents.teamPaused")}</p>}
         <div
           role="group"
@@ -222,7 +231,7 @@ function AgentRow({ candidate, mode, checked, recommended, capped = false, onChe
   const row = (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs",
+        "flex min-w-0 flex-wrap items-center gap-2 px-3 py-1.5 text-xs",
         recommended && "bg-primary/5 dark:bg-primary/10",
         reason && "opacity-60",
       )}
@@ -244,26 +253,20 @@ function AgentRow({ candidate, mode, checked, recommended, capped = false, onChe
       <Label htmlFor={id} className={cn("min-w-0 flex-1 truncate font-normal text-foreground", disabled ? "cursor-default" : "cursor-pointer")} title={candidate.name}>
         {candidate.name}
       </Label>
-      <span
-        className={cn(
-          "h-2 w-2 shrink-0 rounded-full",
-          candidate.online ? "bg-[#4CAF50] dark:bg-[#4CB874]" : "bg-[#B0BEC5] dark:bg-[#5A666C]",
-        )}
-        role="img"
-        aria-label={t(candidate.online ? "agents.online" : "agents.offline")}
-        data-testid="swarm-agent-online"
-        data-online={candidate.online ? "true" : "false"}
-      />
+      <span className="inline-flex shrink-0 items-center gap-1 text-muted-foreground" data-testid="swarm-agent-online" data-online={candidate.online}>
+        <SwarmHealthDot health={candidate.online ? "done" : "cancelled"} />
+        {t(candidate.online ? "agents.online" : "agents.offline")}
+      </span>
       {candidate.isMainAgent && <Badge variant="outline" className="border-border text-[10px] font-normal text-muted-foreground">{t("agents.fixed")}</Badge>}
       {recommended && <Badge className={cn("text-[10px]", SWARM_PILL.PURPLE)} data-testid="swarm-agent-recommended">{t("executor.source.recommended")}</Badge>}
       <Badge
-        className={cn("text-[10px]", capable ? SWARM_PILL.GREEN : SWARM_PILL.GREY)}
+        className={cn("text-[10px]", SWARM_PILL.GREY)}
         data-testid="swarm-agent-capable"
       >
         {t(capable ? "agents.capable" : "agents.notCapable")}
       </Badge>
       <span className="shrink-0 tabular-nums text-muted-foreground" data-testid="swarm-agent-load">{t("agents.load", { count: candidate.load })}</span>
-      {reason && <span id={`${id}-reason`} className="sr-only">{t(`agents.reason.${reason}`)}</span>}
+      {reason && <span id={`${id}-reason`} className="basis-full text-muted-foreground">{t(`agents.reason.${reason}`)}</span>}
     </div>
   );
   if (!reason) return row;

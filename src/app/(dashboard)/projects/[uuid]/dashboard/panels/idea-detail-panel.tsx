@@ -751,6 +751,7 @@ function IdeaDetailPanelContent({
           <div className="flex shrink-0 items-center gap-2 ml-3">
             {idea && !isLoading && !isEditing && canEdit && (
               <IdeaActionsMenu
+                onAssign={canAssign ? () => setShowAssignModal(true) : undefined}
                 key={idea.uuid}
                 ideaUuid={idea.uuid}
                 ideaTitle={idea.title}

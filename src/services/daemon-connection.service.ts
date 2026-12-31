@@ -201,6 +201,8 @@ export interface ConnectionView {
   // resolved. A client can pin against this uuid; liveness is still read from the
   // connection's `effectiveStatus`, never from the instance row.
   agentInstanceUuid: string | null;
+  // Whether the daemon declared the `swarmWorker` capability (unify-swarm-ux presence dot).
+  swarmCapable?: boolean;
 }
 
 /**
@@ -251,6 +253,8 @@ interface DaemonConnectionRow {
   // The linked durable instance (additive). Null when unlinked (pre-migration
   // row not yet re-handshaked). Passed straight through to the view.
   agentInstanceUuid: string | null;
+  // Self-declared capabilities; only `swarmWorker` membership is projected (unify-swarm-ux).
+  capabilities?: string[] | null;
   // `name` for the display identity, `ownerUuid` for the owner gate. nullable for
   // the rare deleted-agent case (see ConnectionView.agentName / ownerUuid).
   agent: { name: string; ownerUuid: string | null } | null;
@@ -300,6 +304,8 @@ function toConnectionView(row: DaemonConnectionRow): ConnectionView {
     lastSeenAt: row.lastSeenAt.toISOString(),
     disconnectedAt: row.disconnectedAt ? row.disconnectedAt.toISOString() : null,
     agentInstanceUuid: row.agentInstanceUuid ?? null,
+    // unify-swarm-ux: "online" for swarm surfaces means an online, swarm-capable connection.
+    swarmCapable: (row.capabilities ?? []).includes("swarmWorker"),
   };
 }
 
