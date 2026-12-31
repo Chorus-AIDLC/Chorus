@@ -49,7 +49,7 @@ export const TURN_INTERRUPT_REASONS = new Set([
  *   logger?: { info(m:string):void, warn(m:string):void, error(m:string):void },
  *   fetchImpl?: typeof fetch,             Injectable for tests.
  * }} opts
- * @returns {(params: { sessionId: string, turnUuid?: string|null, status: "running"|"ended"|"interrupted", entityType?: string|null, entityUuid?: string|null, interruptedReason?: "user"|"crash"|"shutdown"|"invalid_path"|null, transcriptRelayError?: string|null, wakeError?: ReturnType<typeof import("./wake-error.mjs").createWakeError>|null, usage?: import("./upload-hooks.mjs").TokenUsage|null, coalescedCount?: number }) => Promise<import("./daemon-rest-client.mjs").DaemonRestResult|undefined>}
+ * @returns {(params: { sessionId: string, turnUuid?: string|null, status: "running"|"ended"|"interrupted", entityType?: string|null, entityUuid?: string|null, interruptedReason?: "user"|"crash"|"shutdown"|"invalid_path"|null, transcriptRelayError?: string|null, wakeError?: ReturnType<typeof import("./wake-error.mjs").createWakeError>|null, usage?: import("./upload-hooks.mjs").TokenUsage|null, rateLimits?: object[]|null, coalescedCount?: number }) => Promise<import("./daemon-rest-client.mjs").DaemonRestResult|undefined>}
  */
 export function createTurnReporter(opts) {
   const logger = opts.logger ?? NOOP_LOGGER;
@@ -75,6 +75,7 @@ export function createTurnReporter(opts) {
     transcriptRelayError,
     wakeError,
     usage,
+    rateLimits,
     backendSessionId,
     coalescedCount,
     turnUuids,
@@ -118,6 +119,7 @@ export function createTurnReporter(opts) {
       // Per-turn token usage (daemon-token-usage): the client spreads it into the body
       // only on a terminal edge. No validation here — usage is an opaque nested object.
       usage,
+      rateLimits,
       backendSessionId,
       // Coalesced-wake count (add-daemon-wake-coalescing): threaded straight through; the
       // client sends it only on the → running edge and only when > 1 (a single wake omits it).

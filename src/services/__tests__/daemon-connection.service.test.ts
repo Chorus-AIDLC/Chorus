@@ -45,12 +45,21 @@ const mockReconcileOrphanTurns = vi.hoisted(() => vi.fn(async (..._args: unknown
 vi.mock("@/services/daemon-session.service", () => ({
   reconcileOrphanTurns: (...args: unknown[]) => mockReconcileOrphanTurns(...args),
 }));
+// cli-agent-session-sync D5: registration lazily schedules unbound CLI session binding.
+const mockBindCli = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => 0));
+vi.mock("@/services/daemon-cli-session.service", () => ({
+  bindUnboundCliSessionsForConnection: (...args: unknown[]) => mockBindCli(...args),
+}));
 
 import {
   DAEMON_CLIENT_TYPES,
   STALE_THRESHOLD_MS,
   parseSelfReport,
+  parseGitCommonDir,
+  gitCommonDirOf,
+  GIT_COMMON_DIR_CAPABILITY_PREFIX,
   registerConnection as registerConnectionRaw,
+  scheduleCliSessionBinding,
   isConnectionConflict,
   markDisconnected,
   touchConnection,
@@ -112,8 +121,8 @@ beforeEach(() => {
 
 // ===== Constants =====
 describe("constants", () => {
-  it("DAEMON_CLIENT_TYPES are claude_code + openclaw + codex + kiro + dsh + pi + hermes", () => {
-    expect(DAEMON_CLIENT_TYPES).toEqual(["claude_code", "openclaw", "codex", "kiro", "dsh", "pi", "hermes"]);
+  it("DAEMON_CLIENT_TYPES are claude_code + openclaw + codex + kiro + dsh + pi + trae + hermes + agy", () => {
+    expect(DAEMON_CLIENT_TYPES).toEqual(["claude_code", "openclaw", "codex", "kiro", "dsh", "pi", "trae", "hermes", "agy"]);
   });
 
   it("STALE_THRESHOLD_MS is 90s (3x the 30s heartbeat)", () => {
@@ -175,6 +184,32 @@ describe("parseSelfReport", () => {
   it("parses an empty-string startedAt to null", () => {
     const params = new URLSearchParams({ clientType: "claude_code", startedAt: "" });
     expect(parseSelfReport(params).startedAt).toBeNull();
+  });
+});
+
+// add-swarm-cross-agent-delegation §5: the repository identity self-report.
+describe("gitCommonDir self-report", () => {
+  it("stores the reported git common dir as one gitCommonDir= capability entry", () => {
+    const params = new URLSearchParams({ clientType: "claude_code", capabilities: "swarmWorker", gitCommonDir: "/home/me/repo,x/.git" });
+    const report = parseSelfReport(params);
+    expect(report.capabilities).toEqual(["swarmWorker", `${GIT_COMMON_DIR_CAPABILITY_PREFIX}/home/me/repo,x/.git`]);
+    expect(gitCommonDirOf(report.capabilities)).toBe("/home/me/repo,x/.git");
+    // Not counted against (or dropped by) the identifier cap.
+    const many = Array.from({ length: 20 }, (_, i) => `cap${i}`).join(",");
+    expect(gitCommonDirOf(parseSelfReport(new URLSearchParams({ clientType: "codex", capabilities: many, gitCommonDir: "C:\\r\\.git" })).capabilities)).toBe("C:\\r\\.git");
+  });
+
+  it("omits a missing, relative, oversized or control-character path", () => {
+    expect(parseSelfReport(new URLSearchParams({ clientType: "codex", capabilities: "swarmWorker" })).capabilities).toEqual(["swarmWorker"]);
+    for (const bad of ["", "  ", ".git", "repo/.git", `/${"a".repeat(1100)}`, "/repo\n/.git", "/repo\u0000"]) {
+      expect(parseGitCommonDir(bad)).toBeNull();
+      expect(gitCommonDirOf(parseSelfReport(new URLSearchParams({ clientType: "codex", gitCommonDir: bad })).capabilities)).toBeNull();
+    }
+    expect(parseGitCommonDir(" /r/.git ")).toBe("/r/.git");
+    expect(parseGitCommonDir(undefined)).toBeNull();
+    expect(gitCommonDirOf(null)).toBeNull();
+    expect(gitCommonDirOf(["swarmWorker"])).toBeNull();
+    expect(gitCommonDirOf(["gitCommonDir=relative"])).toBeNull();
   });
 });
 
@@ -289,6 +324,19 @@ describe("registerConnection", () => {
       expect(mockPrisma.daemonConnection.upsert).toHaveBeenCalledTimes(1);
     });
 
+    it("registers a trae clientType (TRAE CLI daemon backend)", async () => {
+      mockPrisma.daemonConnection.upsert.mockResolvedValue({ uuid: connectionUuid, connectedAt });
+      const report = parseSelfReport(
+        new URLSearchParams({ clientType: "trae", livenessAck: "v1", host: "linux-box", cwd: "/srv/work" }),
+      );
+      expect(report.clientType).toBe("trae");
+      const result = await registerConnection(companyUuid, agentUuid, report);
+      expect(result).toEqual({ uuid: connectionUuid, connectedAt });
+      expect(mockPrisma.daemonConnection.upsert.mock.calls[0][0].where).toEqual({
+        agentUuid_clientType_host_cwd: { agentUuid, clientType: "trae", host: "linux-box", cwd: "/srv/work" },
+      });
+    });
+
     it("registers a hermes clientType (Hermes gateway plugin connection)", async () => {
       mockPrisma.daemonConnection.upsert.mockResolvedValue({ uuid: connectionUuid, connectedAt });
       const report = parseSelfReport(
@@ -335,6 +383,24 @@ describe("registerConnection", () => {
         expect(mockReconcileOrphanTurns).toHaveBeenCalledWith(companyUuid, connectionUuid, {
           force: true,
         });
+      });
+
+      it("schedules unbound CLI session binding for the registered connection", async () => {
+        mockPrisma.daemonConnection.findFirst.mockResolvedValue(null);
+        mockPrisma.daemonConnection.upsert.mockResolvedValue({ uuid: connectionUuid, connectedAt });
+        await registerConnection(companyUuid, agentUuid, report);
+        await flush();
+        expect(mockBindCli).toHaveBeenCalledWith(companyUuid, connectionUuid);
+      });
+
+      it("logs (never throws) when the CLI binding dispatch fails", async () => {
+        mockBindCli.mockRejectedValueOnce(new Error("bind boom"));
+        scheduleCliSessionBinding(companyUuid, connectionUuid);
+        await flush();
+        expect(mockLogger.error).toHaveBeenCalledWith(
+          expect.objectContaining({ connectionUuid }),
+          "CLI session binding failed to dispatch",
+        );
       });
 
       it("does NOT fire for the SAME startedAt (same process reconnecting after a transient drop)", async () => {

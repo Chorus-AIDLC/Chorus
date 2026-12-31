@@ -21,7 +21,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { UserIdentityAvatar as UserAvatar } from "@/components/user-identity-avatar";
 import { AgentAvatar } from "@/components/ui/agent-avatar";
 import {
   Tooltip,
@@ -41,11 +41,13 @@ import { AssignIdeaModal } from "./assign-idea-modal";
 import { MoveIdeaDialog } from "@/app/(dashboard)/projects/[uuid]/dashboard/panels/move-idea-dialog";
 import { ElaborationPanel } from "@/components/elaboration-panel";
 import { getElaborationAction, skipElaborationAction, verifyElaborationAction } from "./[ideaUuid]/elaboration-actions";
-import { getProposalsForIdeaAction, getTasksForProposalAction } from "@/app/(dashboard)/projects/[uuid]/dashboard/panels/actions";
+import { getProposalsForIdeaAction, getTasksForProposalAction, getTasksForIdeaAction } from "@/app/(dashboard)/projects/[uuid]/dashboard/panels/actions";
 import { clientLogger } from "@/lib/logger-client";
 import { StartDevelopmentButton } from "@/components/start-development-button";
 import { YoloButton } from "@/components/yolo-button";
 import { ReferencesSection } from "@/components/references-section";
+import { SwarmRunsSection } from "@/components/swarm/swarm-runs-section";
+import { IdeaTeamSection } from "@/components/agent-team/idea-team-section";
 import { usePinThenWake } from "@/hooks/use-pin-then-wake";
 import { WakeCwdPickerDialog } from "@/components/agent-presence/wake-cwd-picker-dialog";
 import { FixedCwdAnchor } from "@/components/agent-presence/fixed-cwd-anchor";
@@ -68,6 +70,7 @@ interface Idea {
     type: string;
     uuid: string;
     name: string;
+    avatarSeed?: string | null;
     assignedAt: string | null;
     assignedBy: { type: string; uuid: string; name: string } | null;
     // Present only when type === "agent_instance": the pinned (host, cwd) place +
@@ -199,7 +202,18 @@ export function IdeaDetailPanel({
   // approved proposal can exist, so the fetch is skipped entirely).
   const [sdProposals, setSdProposals] = useState<{ status: string }[]>([]);
   const [sdTasks, setSdTasks] = useState<{ status: string }[]>([]);
+  // Quick Tasks linked directly to the idea (Task.ideaUuid) — can exist at any
+  // native status, so they are loaded regardless of elaboration (Yolo gating).
+  const [sdLinkedTasks, setSdLinkedTasks] = useState<{ status: string }[]>([]);
   const reloadStartDevData = useCallback(async () => {
+    try {
+      const linked = await getTasksForIdeaAction(projectUuid, idea.uuid);
+      if (linked.success && linked.data) {
+        setSdLinkedTasks(linked.data.map((task) => ({ status: (task as { status: string }).status })));
+      }
+    } catch (e) {
+      clientLogger.error("Failed to load linked tasks:", e);
+    }
     if (idea.status !== "elaborated") {
       setSdProposals([]);
       setSdTasks([]);
@@ -536,11 +550,7 @@ export function IdeaDetailPanel({
                         {isAgentAssignee(idea.assignee) ? (
                           <AgentAvatar name={idea.assignee.name} size={28} className="rounded-full" />
                         ) : (
-                          <Avatar className="h-7 w-7">
-                            <AvatarFallback className="bg-border text-muted-foreground">
-                              {idea.assignee.name.charAt(0).toUpperCase()}
-                            </AvatarFallback>
-                          </Avatar>
+                          <UserAvatar userUuid={idea.assignee.uuid} name={idea.assignee.name} avatarSeed={idea.assignee.avatarSeed} size={28} decorative />
                         )}
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-foreground">
@@ -627,6 +637,10 @@ export function IdeaDetailPanel({
                     )}
                   </div>
                 </div>
+
+                <IdeaTeamSection ideaUuid={idea.uuid} />
+
+                <SwarmRunsSection ideaUuid={idea.uuid} />
 
                 {/* References Section — external evidence linked to the idea. */}
                 <div className="mt-5">
@@ -788,6 +802,8 @@ export function IdeaDetailPanel({
                     assigneeName={idea.assignee?.name}
                     proposals={sdProposals}
                     tasks={sdTasks}
+                    linkedTasks={sdLinkedTasks}
+                    elaborationStatus={idea.elaborationStatus}
                     onStarted={() => {
                       router.refresh();
                     }}

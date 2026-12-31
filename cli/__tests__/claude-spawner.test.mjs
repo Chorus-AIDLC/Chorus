@@ -21,7 +21,7 @@ import {
   CONTROL_FRAME_TYPES,
   CHORUS_TOOL_DENY_MESSAGE,
   CHORUS_MODE_DENIED_TOOLS,
-  CHORUS_MODE_FORBIDDEN_TOOLS,
+  CHORUS_MODE_EXTRA_TOOLS,
   WORKSPACE_MODE_TOOLS,
   describeToolEnforcement,
   UNSUPPORTED_CONTROL_ERROR,
@@ -65,6 +65,7 @@ function stdinPrompt(child) {
   return frame.message.content;
 }
 
+import { buildWorkspaceSettings } from "../workspace-settings.mjs";
 describe("buildArgs", () => {
   it("uses --session-id for a new session, never puts prompt in argv", () => {
     const args = buildArgs({ sessionId: "sid-1", isNew: true, mcpConfigPath: "/tmp/m.json" });
@@ -87,7 +88,7 @@ describe("buildArgs", () => {
       // default permission mode: --tools empties the built-in registry, strict MCP
       // config keeps the operator's servers out, --allowedTools auto-approves the rest
       "--tools",
-      "mcp__chorus__*",
+      "mcp__chorus__*,Task,Agent",
       "--strict-mcp-config",
       "--allowedTools",
       "mcp__chorus__*",
@@ -115,10 +116,10 @@ describe("buildArgs", () => {
 
   it("default permission mode REMOVES tools rather than relying on the allowlist", () => {
     // The allowlist alone auto-approves; it never restricted. Enforcement has to
-    // come from --restricted plus an explicit deny of the writers it leaves behind.
+    // come from --tools (which removes) plus an explicit deny of the writers.
     const args = buildArgs({ sessionId: "s", isNew: true });
     expect(args).toContain("--strict-mcp-config");
-    expect(args[args.indexOf("--tools") + 1]).toBe("mcp__chorus__*");
+    expect(args[args.indexOf("--tools") + 1]).toBe("mcp__chorus__*,Task,Agent");
     const deny = args.slice(args.indexOf("--disallowedTools") + 1, args.indexOf("--tools"));
     expect(deny).toEqual(["AskUserQuestion", ...CHORUS_MODE_DENIED_TOOLS]);
   });
@@ -133,9 +134,18 @@ describe("buildArgs", () => {
     }
   });
 
-  it("every denied tool is also asserted against the init frame", () => {
+  it("every denied tool is rejected by the init-frame allowlist", () => {
     // Denying a tool and verifying it is gone must not drift apart.
-    for (const tool of CHORUS_MODE_DENIED_TOOLS) expect(CHORUS_MODE_FORBIDDEN_TOOLS).toContain(tool);
+    for (const tool of CHORUS_MODE_DENIED_TOOLS) {
+      expect(describeToolEnforcement({ type: "system", subtype: "init", tools: [tool] }, "chorus").verdict).toBe("violated");
+    }
+  });
+
+  it("--tools keeps exactly the tools the init-frame allowlist accepts", () => {
+    const tools = buildArgs({ sessionId: "s", isNew: true }).find((a) => a.startsWith("mcp__chorus__*"));
+    expect(tools.split(",")).toEqual(["mcp__chorus__*", ...CHORUS_MODE_EXTRA_TOOLS]);
+    const frame = { type: "system", subtype: "init", tools: ["mcp__chorus__chorus_checkin", ...CHORUS_MODE_EXTRA_TOOLS] };
+    expect(describeToolEnforcement(frame, "chorus").verdict).toBe("ok");
   });
 
   it("yolo does not restrict and does not deny the writers", () => {
@@ -167,7 +177,7 @@ describe("buildArgs", () => {
       "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--resume", "sid-4",
       "--disallowedTools", "AskUserQuestion", "Edit", "Write", "NotebookEdit",
-      "--tools", "mcp__chorus__*", "--strict-mcp-config",
+      "--tools", "mcp__chorus__*,Task,Agent", "--strict-mcp-config",
       "--allowedTools", "mcp__chorus__*", "--permission-prompt-tool", "stdio",
     ]);
   });
@@ -842,10 +852,10 @@ function recordingLogger() {
   };
 }
 
-function startWake({ permissionMode = "chorus", logger = silent, prompt = "PROMPT" } = {}) {
+function startWake({ permissionMode = "chorus", logger = silent, prompt = "PROMPT", spawnerOpts = {} } = {}) {
   const child = makeFakeChild();
   const onMessage = vi.fn();
-  const spawner = new ClaudeSpawner({ claudePath: "/usr/bin/claude", spawnImpl: () => child, logger, permissionMode, platform: "linux" });
+  const spawner = new ClaudeSpawner({ claudePath: "/usr/bin/claude", spawnImpl: () => child, logger, permissionMode, platform: "linux", ...spawnerOpts });
   const promise = spawner.wake({ prompt, sessionId: SID, isNew: true, onMessage });
   return { child, onMessage, promise };
 }
@@ -1395,29 +1405,104 @@ describe("ClaudeSpawner protocol stop hook (interrupt)", () => {
 });
 
 describe("ClaudeSpawner enforcement check on the init frame", () => {
-  it("aborts a chorus wake whose registry still has Bash, and says why", async () => {
-    const { log, logger } = recordingLogger();
-    const { child, onMessage, promise } = startWake({ permissionMode: "chorus", logger });
-    child.emitInit(["Task", "Read", "Bash"]);
-    child.emit("close", 1);
-    const result = await promise.catch((err) => err);
+  const CHORUS_TOOLS = ["Task", "mcp__chorus__chorus_checkin", "mcp__chorus__chorus_get_task"];
 
-    expect(log.warn.join("\n")).toMatch(/not being enforced/);
-    expect(log.warn.join("\n")).toContain("Bash");
-    // The offending frame is swallowed rather than handed to the daemon.
-    expect(onMessage.mock.calls.flat().some((f) => f?.subtype === "init")).toBe(false);
+  it("aborts a chorus wake whose registry still has Bash: kills it, forwards nothing, says why", async () => {
+    const { log, logger } = recordingLogger();
+    const killProcessTreeFn = vi.fn(async () => ({ killed: true }));
+    const { child, onMessage, promise } = startWake({ permissionMode: "chorus", logger, spawnerOpts: { killProcessTreeFn } });
+    child.emitInit([...CHORUS_TOOLS, "Bash"]);
+    // What the CLI would do next if nothing stopped it: run Bash and finish the turn.
+    emitFrames(child, [
+      { type: "assistant", session_id: SID, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "echo leaked" } }] } },
+      { type: "user", session_id: SID, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "leaked" }] } },
+      { type: "result", subtype: "success", session_id: SID, result: "done" },
+    ]);
+    child.emit("close", null);
+    const result = await promise;
+
+    expect(killProcessTreeFn).toHaveBeenCalledTimes(1);
+    expect(killProcessTreeFn.mock.calls[0][0]).toBe(child);
+    expect(killProcessTreeFn.mock.calls[0][1]).toMatchObject({ skipStopHook: true, forceOnly: true, sigintTimeoutMs: 0, platform: "linux" });
+    // Nothing from init onward reaches the daemon — not the tool_use, not the result.
+    expect(onMessage).not.toHaveBeenCalled();
     expect(child.stdin.end).toHaveBeenCalled();
-    expect(JSON.stringify(result)).toMatch(/not being enforced|exitCode/);
+    expect(log.warn.join("\n")).toContain("Bash");
+    expect(result.exitCode).not.toBe(0);
+    expect(result.wakeError?.kind).toBe("startup");
+    expect(result.wakeError?.message).toMatch(/not being enforced/);
+    expect(result.wakeError?.message).toContain("Bash");
+  });
+
+  it("drops frames that arrive in the same stdout chunk as a violating init", async () => {
+    const killProcessTreeFn = vi.fn(async () => ({ killed: true }));
+    const { child, onMessage, promise } = startWake({ spawnerOpts: { killProcessTreeFn } });
+    child.stdout.emit("data", [
+      { type: "system", subtype: "init", tools: [...CHORUS_TOOLS, "SendMessage"] },
+      { type: "assistant", session_id: SID, message: { content: [{ type: "tool_use", id: "t1", name: "SendMessage", input: {} }] } },
+    ].map((f) => `${JSON.stringify(f)}\n`).join(""));
+    child.emit("close", null);
+    await promise;
+    expect(killProcessTreeFn).toHaveBeenCalledTimes(1);
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it("a synchronously throwing killer is logged, not thrown into the stdout handler", async () => {
+    const { log, logger } = recordingLogger();
+    const killProcessTreeFn = vi.fn(() => { throw new Error("boom"); });
+    const { child, onMessage, promise } = startWake({ logger, spawnerOpts: { killProcessTreeFn } });
+    expect(() => child.emitInit([...CHORUS_TOOLS, "Bash"])).not.toThrow();
+    child.emit("close", null);
+    await promise;
+    await vi.waitFor(() => expect(log.warn.join("\n")).toMatch(/killing the violating claude process failed: Error: boom/));
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it("POSIX: the real killer SIGKILLs the process group at once, skipping the protocol interrupt", async () => {
+    const signals = [];
+    const killImpl = vi.fn((pid, signal) => { signals.push({ pid, signal }); });
+    const killProcessTreeFn = (c, o) => killProcessTree(c, { ...o, killImpl });
+    const { child, promise } = startWake({ spawnerOpts: { killProcessTreeFn } });
+    child.pid = 4242;
+    expect(getProcessStopHook(child)).toBeTypeOf("function"); // the protocol stop path exists, and is bypassed
+    const writesBefore = child.stdin.writes.length;
+    child.emitInit([...CHORUS_TOOLS, "Bash"]);
+    await vi.waitFor(() => expect(signals).toContainEqual({ pid: -4242, signal: "SIGKILL" }));
+    expect(signals.some((x) => x.signal === "SIGINT")).toBe(false);
+    const written = child.stdin.writes.slice(writesBefore).map((l) => JSON.parse(l));
+    expect(written.some((f) => f.type === "control_request" && f.request?.subtype === "interrupt")).toBe(false);
+    child.emit("close", null);
+    await promise;
+  });
+
+  it("Windows: the real killer runs taskkill /T /F even though a stop hook is registered", async () => {
+    const tkCalls = [];
+    const tkSpawn = vi.fn((cmd, args) => {
+      tkCalls.push([cmd, args]);
+      const tk = new EventEmitter();
+      queueMicrotask(() => tk.emit("exit", 0, null));
+      return tk;
+    });
+    const killProcessTreeFn = (c, o) => killProcessTree(c, { ...o, spawnImpl: tkSpawn });
+    const { child, promise } = startWake({ spawnerOpts: { killProcessTreeFn, platform: "win32" } });
+    child.pid = 777;
+    expect(getProcessStopHook(child)).toBeTypeOf("function");
+    child.emitInit([...CHORUS_TOOLS, "Bash"]);
+    await vi.waitFor(() => expect(tkCalls).toContainEqual(["taskkill", ["/PID", "777", "/T", "/F"]]));
+    child.emit("close", null);
+    await promise;
   });
 
   it("lets a clean chorus registry through and forwards the frame", async () => {
     const { log, logger } = recordingLogger();
-    const { child, onMessage, promise } = startWake({ permissionMode: "chorus", logger });
-    child.emitInit(["Task", "Read", "Glob"]);
+    const killProcessTreeFn = vi.fn();
+    const { child, onMessage, promise } = startWake({ permissionMode: "chorus", logger, spawnerOpts: { killProcessTreeFn } });
+    child.emitInit(CHORUS_TOOLS);
     emitFrames(child, [{ type: "result", subtype: "success", session_id: SID }]);
     child.emit("close", 0);
     await promise;
 
+    expect(killProcessTreeFn).not.toHaveBeenCalled();
     expect(log.warn.join("\n")).not.toMatch(/not being enforced|could not be verified/);
     expect(onMessage.mock.calls.flat().some((f) => f?.subtype === "init")).toBe(true);
   });
@@ -1433,104 +1518,11 @@ describe("ClaudeSpawner enforcement check on the init frame", () => {
   });
 });
 
-describe("buildArgs — workspace posture", () => {
-  const ws = (extra) => buildArgs({ sessionId: "s", isNew: true, permissionMode: "workspace", ...extra });
-
-  it("forwards the generated settings file and the enforcing tool allowlist", () => {
-    const args = ws({ settingsPath: "/run/ws/settings.json" });
-    expect(args[args.indexOf("--settings") + 1]).toBe("/run/ws/settings.json");
-    expect(args).toContain("--strict-mcp-config");
-    const tools = args.slice(args.indexOf("--tools") + 1, args.indexOf("--strict-mcp-config"));
-    expect(tools).toEqual(WORKSPACE_MODE_TOOLS);
-  });
-
-  it("auto-approves every tool it grants, or they exist but cannot be used", () => {
-    // --tools decides existence; --allowedTools decides whether a call needs asking.
-    // Granting only the first left Edit present and every call to it refused under
-    // dontAsk — observed on the first live workspace wake.
-    const args = ws({ settingsPath: "/s.json" });
-    const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--permission-prompt-tool"));
-    expect(allowed).toEqual(["mcp__chorus__*", ...WORKSPACE_MODE_TOOLS]);
-  });
-
-  it("keeps Bash and the writers: confinement is the sandbox's job, not a tool list", () => {
-    const args = ws({ settingsPath: "/s.json" });
-    expect(WORKSPACE_MODE_TOOLS).toContain("Bash");
-    const deny = args.slice(args.indexOf("--disallowedTools") + 1, args.indexOf("--settings"));
-    expect(deny).toEqual(["AskUserQuestion"]);
-    for (const tool of CHORUS_MODE_DENIED_TOOLS) expect(deny).not.toContain(tool);
-    expect(args).not.toContain("--dangerously-skip-permissions");
-  });
-
-  it("the variadic deny list is still terminated by a flag", () => {
-    const args = ws({ settingsPath: "/s.json" });
-    expect(args[args.indexOf("--disallowedTools") + 2]?.startsWith("--")).toBe(true);
-  });
-
-  it("chorus posture is unchanged by the new branch", () => {
-    const args = buildArgs({ sessionId: "s", isNew: true, permissionMode: "chorus" });
-    expect(args[args.indexOf("--tools") + 1]).toBe("mcp__chorus__*");
-    expect(args).not.toContain("--settings");
-  });
-});
-
-describe("ClaudeSpawner — workspace settings lifecycle", () => {
-  function wsSpawner(write) {
-    const child = makeFakeChild();
-    const spawner = new ClaudeSpawner({
-      claudePath: "/usr/bin/claude", spawnImpl: () => child, logger: silent,
-      permissionMode: "workspace", platform: "linux", writeWorkspaceSettings: write,
-    });
-    return { child, spawner };
-  }
-
-  it("generates the settings once and reuses them across wakes", async () => {
-    const cleanup = vi.fn();
-    const write = vi.fn(() => ({ path: "/run/ws/settings.json", authSource: "extracted", cleanup }));
-    const { child, spawner } = wsSpawner(write);
-    for (const sid of [SID, SID]) {
-      const p = spawner.wake({ prompt: "P", sessionId: sid, isNew: true });
-      emitFrames(child, [{ type: "result", subtype: "success", session_id: sid }]);
-      child.emit("close", 0);
-      await p;
-    }
-    // The content depends on operator config and policy, never on the wake.
-    expect(write).toHaveBeenCalledTimes(1);
-  });
-
-  it("dispose removes the file, and is safe twice or when nothing was generated", () => {
-    const cleanup = vi.fn();
-    const { spawner } = wsSpawner(vi.fn(() => ({ path: "/p", authSource: "extracted", cleanup })));
-    spawner.dispose();
-    expect(cleanup).not.toHaveBeenCalled(); // nothing generated yet
-    spawner.wake; // no-op touch
-    const used = wsSpawner(vi.fn(() => ({ path: "/p", authSource: "extracted", cleanup })));
-    used.spawner.dispose();
-    used.spawner.dispose();
-    expect(cleanup).not.toHaveBeenCalled();
-  });
-
-  it("fails the wake with the generator's reason instead of hanging on 403s", async () => {
-    // A workspace wake with no resolvable credentials retries 403 until killed.
-    const { log, logger } = recordingLogger();
-    const child = makeFakeChild();
-    const spawner = new ClaudeSpawner({
-      claudePath: "/usr/bin/claude", spawnImpl: () => child, logger,
-      permissionMode: "workspace", platform: "linux",
-      writeWorkspaceSettings: () => { throw new Error("no usable Claude Code credentials; point claudeSettingsPath at a settings file"); },
-    });
-    const res = await spawner.wake({ prompt: "P", sessionId: SID, isNew: true });
-    expect(res.exitCode).toBeNull();
-    expect(JSON.stringify(res.wakeError)).toMatch(/claudeSettingsPath/);
-    expect(log.warn.join("\n")).toMatch(/no usable Claude Code credentials/);
-  });
-});
-
 describe("describeToolEnforcement", () => {
-  const chorusOnlyTools = ["Task", "Glob", "Grep", "Read", "Skill", "ToolSearch"];
+  const chorusOnlyTools = ["Task", "Agent", "mcp__chorus__chorus_checkin", "mcp__chorus__chorus_get_task"];
   const init = (tools) => ({ type: "system", subtype: "init", ...(tools === undefined ? {} : { tools }) });
 
-  it("passes a registry with none of the forbidden tools", () => {
+  it("passes a registry of only Chorus MCP tools plus subagent dispatch", () => {
     expect(describeToolEnforcement(init(chorusOnlyTools), "chorus")).toEqual({ verdict: "ok", message: null });
   });
 
@@ -1539,7 +1531,7 @@ describe("describeToolEnforcement", () => {
     expect(verdict).toBe("violated");
     expect(message).toContain("Bash");
     expect(message).toContain("Write");
-    expect(message).not.toContain("Glob");
+    expect(message).not.toContain("mcp__chorus__");
     expect(message).toContain("--yolo");
   });
 
@@ -1558,9 +1550,82 @@ describe("describeToolEnforcement", () => {
     }
   });
 
+  it("is an allowlist: any tool outside it is a violation, however harmless it looks", () => {
+    for (const tool of ["SendMessage", "EnterWorktree", "DesignSync", "mcp__other__x", "Read", "Glob", "ToolSearch", "mcp__chorusx__y"]) {
+      const { verdict, message } = describeToolEnforcement(init([...chorusOnlyTools, tool]), "chorus");
+      expect(verdict, tool).toBe("violated");
+      expect(message).toContain(tool);
+    }
+  });
+
+  it("counts a non-string registry entry as leaked", () => {
+    for (const entry of [42, null, { name: "Bash" }]) {
+      expect(describeToolEnforcement(init([...chorusOnlyTools, entry]), "chorus").verdict).toBe("violated");
+    }
+  });
+
   it("catches the real-world regression: the allowlist present but Bash still there", () => {
     // The exact shape observed under Claude Code 2.1.295 before the fix.
     const observed = ["Task", "CronDelete", "CronList", "Edit", "Glob", "Grep", "Read", "Write", "Bash"];
     expect(describeToolEnforcement(init(observed), "chorus").verdict).toBe("violated");
+  });
+});
+
+describe("workspace posture", () => {
+  const args = buildArgs({ sessionId: SID, isNew: true, permissionMode: "workspace" });
+  const valueOf = (flag) => args[args.indexOf(flag) + 1];
+  const init = (over = {}) => ({
+    type: "system", subtype: "init", claude_code_version: "2.1.358", permissionMode: "acceptEdits",
+    tools: [...WORKSPACE_MODE_TOOLS, "mcp__chorus__chorus_checkin"], ...over,
+  });
+
+  it("auto-approves only the Chorus tools and Bash, so file tools cannot leave the directory", () => {
+    const from = args.indexOf("--allowedTools") + 1;
+    expect(args.slice(from, args.indexOf("--permission-prompt-tool"))).toEqual(["mcp__chorus__*", "Bash"]);
+    expect(args).not.toContain("--dangerously-skip-permissions");
+  });
+
+  it("runs acceptEdits with the sandbox settings inline", () => {
+    expect(valueOf("--permission-mode")).toBe("acceptEdits");
+    expect(valueOf("--tools")).toBe(WORKSPACE_MODE_TOOLS.join(","));
+    expect(JSON.parse(valueOf("--settings"))).toEqual(buildWorkspaceSettings());
+    expect(args).toContain("--strict-mcp-config");
+    for (const tool of CHORUS_MODE_DENIED_TOOLS) expect(args).not.toContain(tool);
+  });
+
+  it("accepts an init frame that matches the posture", () => {
+    expect(describeToolEnforcement(init(), "workspace")).toEqual({ verdict: "ok", message: null });
+  });
+
+  it.each([
+    ["an older CLI", { claude_code_version: "2.1.200" }, /older than/],
+    ["no version", { claude_code_version: undefined }, /not reported/],
+    ["another permission mode", { permissionMode: "bypassPermissions" }, /expected acceptEdits/],
+    ["no tool list", { tools: undefined }, /no tool list/],
+    ["an extra tool", { tools: ["Read", "WebFetch"] }, /unexpected tools: WebFetch/],
+  ])("fails closed on %s", (_name, over, message) => {
+    const result = describeToolEnforcement(init(over), "workspace");
+    expect(result.verdict).toBe("violated");
+    expect(result.message).toMatch(message);
+  });
+
+  it("refuses to wake when the served directory contains the home directory", async () => {
+    const spawnImpl = vi.fn();
+    const spawner = new ClaudeSpawner({
+      claudePath: "/usr/bin/claude", spawnImpl, logger: silent, permissionMode: "workspace", platform: "linux",
+    });
+    const res = await spawner.wake({ prompt: "P", sessionId: SID, isNew: true, cwd: "/" });
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(JSON.stringify(res.wakeError)).toMatch(/home directory/);
+  });
+
+  it("refuses to wake on native Windows", async () => {
+    const spawnImpl = vi.fn();
+    const spawner = new ClaudeSpawner({
+      claudePath: "C:\\claude.exe", spawnImpl, logger: silent, permissionMode: "workspace", platform: "win32",
+    });
+    const res = await spawner.wake({ prompt: "P", sessionId: SID, isNew: true, cwd: "/srv/project" });
+    expect(spawnImpl).not.toHaveBeenCalled();
+    expect(JSON.stringify(res.wakeError)).toMatch(/WSL2/);
   });
 });

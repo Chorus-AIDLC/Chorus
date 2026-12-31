@@ -41,6 +41,14 @@ function fakeSpawn(type) {
         });
         return true;
       }
+      if (type === "agy") {
+        // agy stream-json: one `user` line on stdin → init … result on stdout.
+        if (JSON.parse(text).event === "user") queueMicrotask(() => {
+          child.stdout.emit("data", JSON.stringify({ event: "init", conversation_id: "conv-1", init: {} }) + "\n");
+          child.stdout.emit("data", JSON.stringify({ event: "result", result: { conversation_id: "conv-1", status: "SUCCESS", response: "ok" } }) + "\n");
+        });
+        return true;
+      }
       if (type !== "dsh") return true;
       const req = JSON.parse(text);
       const send = (data) => child.stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", ...data }) + "\n");
@@ -65,18 +73,19 @@ function backendOpts(type, overrides = {}) {
     [`${type === "claude-code" ? "claude" : type}Path`]: `/fake/${type}`,
     spawnImpl: fakeSpawn(type), getThreadIdFn: () => null, setThreadIdFn: () => {}, getUsageSnapshotFn: () => null, setUsageSnapshotFn: () => {},
     getSessionIdFn: () => null, snapshotSessionsFn: () => new Set(), reconstructTranscript: null,
+    getConversationIdFn: () => null, setConversationIdFn: () => {}, conversationExistsFn: () => true, readTranscriptFn: null,
     hasChorusMcpServerFn: () => true, prepareManagedConfigFn: async () => ({ home: "/managed" }), versionProbeFn: async () => "0.85.1\n",
     timeoutMs: 100, shutdownTimeoutMs: 100, ...overrides,
   };
 }
-const types = ["claude-code", "codex", "kiro", "pi", "dsh"];
+const types = ["claude-code", "codex", "kiro", "pi", "dsh", "agy"];
 describe("actual daemon spawn customization", () => {
   for (const type of types) {
     it.each([false, true])(`${type} fresh/resumed=%s literal argv/env and fixed controls`, async (resumed) => {
       const args = type === "codex" ? ["-c", 'model="space $HOME ; & `literal`"', "-c", 'model_reasoning_effort="high"'] : ["--custom=space $HOME ; & `literal`", "--other=literal"];
       const config = { args, env: { TOKEN: "${TOKEN} literal", PATH: "/profile", DSH_PROVIDER: "provider-x", DSH_MODEL: "model-x" } };
       const prepare = vi.fn(async () => ({ home: "/managed" }));
-      const opts = backendOpts(type, { cliConfig: config, getThreadIdFn: () => resumed ? "thread-1" : null, getSessionIdFn: () => resumed ? "session-1" : null, prepareManagedConfigFn: prepare });
+      const opts = backendOpts(type, { cliConfig: config, getThreadIdFn: () => resumed ? "thread-1" : null, getSessionIdFn: () => resumed ? "session-1" : null, getConversationIdFn: () => resumed ? "conv-1" : null, prepareManagedConfigFn: prepare });
       const spawner = selectSpawner(type, opts);
       const result = await spawner.wake({ ...wake, isNew: !resumed });
       expect(result.exitCode).toBe(0);
@@ -89,6 +98,11 @@ describe("actual daemon spawn customization", () => {
       if (type === "claude-code") { expect(options.env.CLAUDECODE).toBeUndefined(); expect(argv).toContain(resumed ? "--resume" : "--session-id"); }
       if (type === "codex") { expect(argv.slice(0, 3)).toEqual(["app-server", "--listen", "stdio://"]); expect(opts.spawnImpl.mock.results[0].value.requests[2].method).toBe(resumed ? "thread/resume" : "thread/start"); }
       if (type === "kiro") expect(argv.slice(0, 2)).toEqual(["chat", "--no-interactive"]);
+      if (type === "agy") {
+        expect(argv.slice(0, 4)).toEqual(["--input-format", "stream-json", "--output-format", "stream-json"]);
+        expect(argv.includes("--conversation")).toBe(resumed);
+        expect(argv).not.toContain("-p");
+      }
       if (type === "pi") { expect(argv.slice(0, 2)).toEqual(["--mode", "rpc"]); expect(argv).not.toContain("-p"); }
       if (type === "dsh") {
         expect(argv.slice(0, 2)).toEqual(["--profile", "sdk"]);
@@ -145,11 +159,12 @@ describe("actual daemon spawn customization", () => {
     await selectSpawner("offline", opts).wake(wake);
     expect(opts.spawnImpl).not.toHaveBeenCalled();
   });
-  it("Kiro session discovery and reconstruction use the child's home", async () => {
+  it("Kiro keeps the child's home without scanning unowned sessions", async () => {
     const snapshotSessionsFn = vi.fn(() => new Map()); const reconstructTranscript = vi.fn();
     const opts = backendOpts("kiro", { cliConfig: { env: { HOME: "/profile-home" } }, snapshotSessionsFn, reconstructTranscript });
     await selectSpawner("kiro", opts).wake(wake);
-    expect(snapshotSessionsFn.mock.calls[0][1].dir).toBe("/profile-home/.kiro/sessions/cli");
+    expect(snapshotSessionsFn).not.toHaveBeenCalled();
+    expect(reconstructTranscript.mock.calls[0][0].sessionId).toBe("");
     expect(reconstructTranscript.mock.calls[0][0].dir).toBe("/profile-home/.kiro/sessions/cli");
     expect(opts.spawnImpl.mock.calls[0][2].env.HOME).toBe("/profile-home");
   });
@@ -211,11 +226,12 @@ describe("actual daemon spawn customization", () => {
       expect(JSON.parse(child.stdin.write.mock.calls[0][0]).params).toMatchObject({ provider: "provider-x", model: "model-x" });
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
-  it.each(["home", "uSeRpRoFiLe"])("Windows Kiro discovery/reconstruction uses %s from child env", async (key) => {
+  it.each(["home", "uSeRpRoFiLe"])("Windows Kiro uses %s without scanning unowned sessions", async (key) => {
     const snapshotSessionsFn = vi.fn(() => new Map()); const reconstructTranscript = vi.fn();
     const opts = backendOpts("kiro", { platform: "win32", env: {}, cliConfig: { env: { [key]: "/profile-home" } }, snapshotSessionsFn, reconstructTranscript });
     await selectSpawner("kiro", opts).wake(wake);
-    expect(snapshotSessionsFn.mock.calls[0][1].dir).toBe(join("/profile-home", ".kiro", "sessions", "cli"));
+    expect(snapshotSessionsFn).not.toHaveBeenCalled();
+    expect(reconstructTranscript.mock.calls[0][0].sessionId).toBe("");
     expect(reconstructTranscript.mock.calls[0][0].dir).toBe(join("/profile-home", ".kiro", "sessions", "cli"));
     expect(opts.spawnImpl.mock.calls[0][2].env[key]).toBe("/profile-home");
   });
@@ -240,7 +256,7 @@ describe("actual daemon spawn customization", () => {
 
 function launchOpts(file, overrides = {}) {
   return { env: { PATH: "/base", CHORUS_DAEMON_HEADLESS: "1", CLAUDECODE: "nested" }, loginPath: "/config", settingsPath: "/settings", readJson: (p) => p === "/config" ? file : null,
-    platform: "linux", isFile: () => true, spawnImpl: fakeSpawn("foreground"), stdout: { write() {} }, stderr: { write() {} }, ...overrides };
+    platform: "linux", isFile: () => true, spawnImpl: fakeSpawn("foreground"), stdout: { write() {} }, stderr: { write() {} }, sessionSync: false, ...overrides };
 }
 describe("actual foreground launches", () => {
   it.each([
@@ -496,7 +512,7 @@ describe("safe launch diagnostics", () => {
     expect(env).toEqual(before);
   });
   it.each(["CLAUDECODE", "claudecode", "ClAuDeCoDe", "CLAUDE_CODE_ENTRYPOINT", "claude_code_entrypoint", "ClAuDe_CoDe_EnTrYpOiNt"])("rejects configured nested context %s across aliases and launch surfaces", async (key) => {
-    for (const type of ["claude", "claude-code", "codex", "kiro", "pi", "dsh", "opencode", "openclaw", "offline"]) {
+    for (const type of ["claude", "claude-code", "codex", "kiro", "pi", "dsh", "agy", "opencode", "openclaw", "offline"]) {
       expect(() => validateAgentCliConfig({ env: { [key]: secrets[0] } }, type)).toThrow(/managed nested-Claude context/);
     }
     const stderr = { write: vi.fn() };

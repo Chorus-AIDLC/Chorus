@@ -3,7 +3,7 @@
 import { Fragment, useId, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
-import { ArrowRightLeft, CheckCircle2, ChevronDown, Copy, CornerLeftUp, GitFork, Link, Pencil, Play, Rocket, Search, Trash2 } from "lucide-react";
+import { ArrowRightLeft, CheckCircle2, ChevronDown, Copy, CornerLeftUp, GitFork, Link, Network, Pencil, Play, Rocket, Search, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -13,6 +13,7 @@ import { ResearchAction } from "@/components/research-action";
 import { YoloButton } from "@/components/yolo-button";
 import type { StartDevelopmentAssignee } from "@/lib/start-development";
 import { isImeComposing } from "@/lib/ime";
+import { useSwarmAction } from "@/components/swarm/use-swarm-button";
 import { cn } from "@/lib/utils";
 
 type ActionTone = "default" | "research" | "verify" | "develop" | "yolo" | "destructive";
@@ -118,11 +119,16 @@ function MobileActionItem({ label, icon, reason, onSelect, tone = "default" }: {
 
 interface IdeaActionsMenuProps {
   ideaUuid: string;
+  /** Shown in the swarm start dialog ("On Idea …"). */
+  ideaTitle?: string;
   projectUuid: string;
   assignee: StartDevelopmentAssignee | null | undefined;
   assigneeName?: string;
   proposals: { status: string }[];
   tasks: { status: string }[];
+  // Quick Tasks linked directly to the idea — Yolo's "idea is done" rule only.
+  linkedTasks?: { status: string }[];
+  elaborationStatus?: string | null;
   triggerRef: RefObject<HTMLButtonElement | null>;
   busy: boolean;
   stageReason?: string;
@@ -145,6 +151,7 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
   const [actionsOpen, setActionsOpen] = useState(false);
   const isMobile = useIsMobile();
   const busyReason = props.busy ? ta("busy") : undefined;
+  const swarm = useSwarmAction("idea", props.ideaUuid, props.ideaTitle ?? null, props.assignee?.uuid ?? null);
   const stageReason = busyReason || props.stageReason || props.stageDataReason;
   const copy = async (link: boolean) => {
     try {
@@ -169,11 +176,11 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
     <ResearchAction ideaUuid={props.ideaUuid} assignee={props.assignee}
       disabledReason={busyReason}
       onCloseAutoFocus={props.onCloseAutoFocus}
-      refreshKey={JSON.stringify([props.proposals, props.tasks])}
+      refreshKey={JSON.stringify([props.proposals, props.tasks, props.linkedTasks ?? []])}
       onStarted={props.onStarted}
       renderAction={(research) => (
     <StartDevelopmentButton {...shared} disabledReason={stageReason || (research.busy ? ta("busy") : undefined)} renderAction={(start) => (
-      <YoloButton {...shared} disabledReason={stageReason || (start.busy ? ta("busy") : undefined)} renderAction={(yolo) => {
+      <YoloButton {...shared} linkedTasks={props.linkedTasks} elaborationStatus={props.elaborationStatus} disabledReason={stageReason || (start.busy ? ta("busy") : undefined)} renderAction={(yolo) => {
         const mutationReason = busyReason || (start.busy || yolo.busy || research.busy ? ta("busy") : undefined);
         const groups = [
           [
@@ -181,6 +188,17 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
             { label: t("elaboration.verifyButton"), icon: <CheckCircle2 />, reason: mutationReason || props.stageReason || props.verifyReason, onSelect: props.onVerify, tone: "verify" as const },
             { label: start.label, icon: <Play />, reason: mutationReason || start.disabledReason, onSelect: start.onSelect, tone: "develop" as const },
             { label: yolo.label, icon: <Rocket />, reason: mutationReason || yolo.disabledReason, onSelect: yolo.onSelect, tone: "yolo" as const },
+            ...(swarm.available
+              ? [{
+                label: swarm.label, icon: <Network />,
+                // Opening an existing run is never blocked by a busy idea or a start-eligibility reason.
+                reason: swarm.activeRun ? undefined : mutationReason || swarm.disabledReason,
+                onSelect: swarm.onSelect, tone: "default" as const,
+              }]
+              : []),
+            ...(swarm.available && swarm.startAnother
+              ? [{ label: swarm.startAnother.label, icon: <Network />, reason: mutationReason || swarm.startAnother.disabledReason, onSelect: swarm.startAnother.onSelect, tone: "default" as const }]
+              : []),
           ],
           [
             { label: t("ideaTracker.lineage.deriveIdea"), icon: <GitFork />, reason: mutationReason, onSelect: props.onDerive, tone: "default" as const },

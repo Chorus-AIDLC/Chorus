@@ -8,6 +8,7 @@ import type { AgentAuthContext } from "@/types/auth";
 import { projectExists } from "@/services/project.service";
 import * as ideaService from "@/services/idea.service";
 import * as proposalService from "@/services/proposal.service";
+import { TASK_DRAFT_KINDS, type TaskDraftKind } from "@/types/task-draft";
 import * as documentService from "@/services/document.service";
 import * as taskService from "@/services/task.service";
 import * as referenceArtifactService from "@/services/reference-artifact.service";
@@ -21,6 +22,11 @@ import { getAgentByUuid } from "@/services/agent.service";
 import { getUserByUuid } from "@/services/user.service";
 import { AlreadyClaimedError, NotClaimedError } from "@/lib/errors";
 import {
+  requireEntityAccess,
+  requireProjectAccess,
+  ProjectNotFoundError,
+} from "@/services/project-access.service";
+import {
   isAssignmentOwnedByActor,
   resolveAssigneeAgentUuid,
 } from "@/lib/uuid-resolver";
@@ -30,6 +36,20 @@ import { hasPermission } from "@/lib/auth";
 import { computeEffectivePermissions } from "@/lib/authz/permissions";
 import { enforceToolClassification } from "./collection-contract";
 import { resolveProjectAgentCwdTarget } from "@/services/project-agent-cwd.service";
+
+// chorus_move_idea error text. A move blocked by assignees names every blocked
+// assignee (and what each holds) from the structured details, not just the
+// generic message, so the agent can act without a second call.
+function moveIdeaErrorText(error: unknown): string {
+  // Duck-typed on AssigneeAccessError's details so this stays independent of
+  // the task service's class identity.
+  const blocked = (error as { details?: { blockedAssignees?: ideaService.BlockedAssignee[] } } | null)
+    ?.details?.blockedAssignees;
+  if (Array.isArray(blocked) && blocked.length > 0) {
+    return ideaService.formatBlockedAssigneesMessage(blocked);
+  }
+  return error instanceof Error ? error.message : "Unknown error";
+}
 
 export function registerPmTools(server: McpServer, auth: AgentAuthContext) {
   server = enforceToolClassification(server);
@@ -287,7 +307,8 @@ export function registerPmTools(server: McpServer, auth: AgentAuthContext) {
       try {
         const proposal = await proposalService.submitProposal(
           proposalUuid,
-          auth.companyUuid
+          auth.companyUuid,
+          { actorType: auth.type, actorUuid: auth.actorUuid }
         );
         return {
           content: [{ type: "text", text: JSON.stringify({ uuid: proposal.uuid, status: proposal.status }, null, 2) }],
@@ -558,14 +579,15 @@ export function registerPmTools(server: McpServer, auth: AgentAuthContext) {
           required: z.boolean().optional().describe("Whether this criterion is required (default: true)"),
         })).optional().describe("Structured acceptance criteria items (materialized on approval) — REQUIRED: at least one item with a non-blank description, or the call is rejected"),
         dependsOnDraftUuids: zArray(z.string()).optional().describe("Dependent taskDraft UUID list"),
+        kind: z.enum(TASK_DRAFT_KINDS).optional().describe("What this task is for: implementation | verification | docs | other. Drives the implementation-coverage check in validate."),
       }),
     },
-    async ({ proposalUuid, title, description, storyPoints, priority, acceptanceCriteriaItems, dependsOnDraftUuids }) => {
+    async ({ proposalUuid, title, description, storyPoints, priority, acceptanceCriteriaItems, dependsOnDraftUuids, kind }) => {
       try {
         const proposal = await proposalService.addTaskDraft(
           proposalUuid,
           auth.companyUuid,
-          { title, description, storyPoints, priority, acceptanceCriteriaItems, dependsOnDraftUuids }
+          { title, description, storyPoints, priority, acceptanceCriteriaItems, dependsOnDraftUuids, kind }
         );
         const taskDrafts = proposal.taskDrafts as Array<{ uuid: string; title: string }> | null;
         const newDraft = taskDrafts?.[taskDrafts.length - 1];
@@ -642,17 +664,19 @@ export function registerPmTools(server: McpServer, auth: AgentAuthContext) {
           required: z.boolean().optional().describe("Whether this criterion is required (default: true)"),
         })).optional().describe("Structured acceptance criteria items. If provided, replaces existing items and must be non-empty (at least one non-blank description); if omitted, existing items are preserved. Cannot be used to clear acceptance criteria."),
         dependsOnDraftUuids: zArray(z.string()).optional().describe("Dependent taskDraft UUID list"),
+        kind: z.enum(TASK_DRAFT_KINDS).optional().describe("What this task is for: implementation | verification | docs | other."),
       }),
     },
-    async ({ proposalUuid, draftUuid, title, description, storyPoints, priority, acceptanceCriteriaItems, dependsOnDraftUuids }) => {
+    async ({ proposalUuid, draftUuid, title, description, storyPoints, priority, acceptanceCriteriaItems, dependsOnDraftUuids, kind }) => {
       try {
-        const updates: { title?: string; description?: string; storyPoints?: number; priority?: string; acceptanceCriteriaItems?: Array<{ description: string; required?: boolean }>; dependsOnDraftUuids?: string[] } = {};
+        const updates: { title?: string; description?: string; storyPoints?: number; priority?: string; acceptanceCriteriaItems?: Array<{ description: string; required?: boolean }>; dependsOnDraftUuids?: string[]; kind?: TaskDraftKind } = {};
         if (title !== undefined) updates.title = title;
         if (description !== undefined) updates.description = description;
         if (storyPoints !== undefined) updates.storyPoints = storyPoints;
         if (priority !== undefined) updates.priority = priority;
         if (acceptanceCriteriaItems !== undefined) updates.acceptanceCriteriaItems = acceptanceCriteriaItems;
         if (dependsOnDraftUuids !== undefined) updates.dependsOnDraftUuids = dependsOnDraftUuids;
+        if (kind !== undefined) updates.kind = kind;
 
         const proposal = await proposalService.updateTaskDraft(
           proposalUuid,
@@ -1209,6 +1233,20 @@ export function registerPmTools(server: McpServer, auth: AgentAuthContext) {
     },
     async ({ ideaUuid, targetProjectUuid }) => {
       try {
+        // Caller access parity with REST/UI (design D4): Editor on the idea's
+        // current project and on the target. An agent's level is its owner's
+        // effective level. No project:* permission bit is required.
+        await requireEntityAccess(auth, "idea", ideaUuid, "editor");
+        try {
+          await requireProjectAccess(auth, targetProjectUuid, "editor");
+        } catch (e) {
+          // A hidden target reads exactly like a missing one.
+          if (e instanceof ProjectNotFoundError) {
+            return { content: [{ type: "text", text: "Target project not found" }], isError: true };
+          }
+          throw e;
+        }
+
         const updated = await ideaService.moveIdea(
           auth.companyUuid,
           ideaUuid,
@@ -1225,7 +1263,7 @@ export function registerPmTools(server: McpServer, auth: AgentAuthContext) {
         };
       } catch (error) {
         return {
-          content: [{ type: "text", text: `Failed to move Idea: ${error instanceof Error ? error.message : "Unknown error"}` }],
+          content: [{ type: "text", text: `Failed to move Idea: ${moveIdeaErrorText(error)}` }],
           isError: true,
         };
       }

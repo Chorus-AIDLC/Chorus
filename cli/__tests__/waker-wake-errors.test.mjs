@@ -88,7 +88,7 @@ function assertUnrelatedRows(h) {
 }
 
 describe("CLI wake failure reporting", () => {
-  it.each(["claude", "codex", "pi", "kiro", "dsh"])("settles %s no-child startup on its admitted UUID through the actual reporter", async (source) => {
+  it.each(["claude", "codex", "pi", "kiro", "dsh", "agy"])("settles %s no-child startup on its admitted UUID through the actual reporter", async (source) => {
     const h = harness({ spawner: failedSpawner({ source }) });
     await h.waker.wake(notification, attribution.key, attribution);
     expect(h.order).toEqual(["running", "flush", "interrupted"]);

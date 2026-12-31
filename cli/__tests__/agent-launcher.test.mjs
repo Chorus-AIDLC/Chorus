@@ -79,6 +79,8 @@ function opts({ agents = [AGENT], env = {}, spawnBehavior = {}, isFile = () => t
       spawnImpl: spawn,
       isFile,
       cwd: "/work",
+      // Historical-launch assertions run unsynced (≡ --no-sync); sync has its own tests.
+      sessionSync: false,
     },
   };
 }
@@ -127,6 +129,7 @@ describe("resolveBinaryName", () => {
     expect(resolveBinaryName(undefined, "codex")).toEqual({ type: "codex", binary: "codex" });
     expect(resolveBinaryName(undefined, "kiro")).toEqual({ type: "kiro", binary: "kiro-cli" });
     expect(resolveBinaryName(undefined, "pi")).toEqual({ type: "pi", binary: "pi" });
+    expect(resolveBinaryName(undefined, "agy")).toEqual({ type: "agy", binary: "agy" });
     expect(resolveBinaryName(undefined, "opencode")).toEqual({ type: "opencode", binary: "opencode" });
     expect(resolveBinaryName(undefined, "openclaw")).toEqual({ type: "openclaw", binary: "openclaw" });
     expect(resolveBinaryName(undefined, "dsh")).toEqual({ type: "dsh", binary: "dsh" });

@@ -191,3 +191,80 @@ describe("NotificationPopup — report_created deep link", () => {
     expect(label).toBeTruthy();
   });
 });
+
+describe("NotificationPopup — pending staleness + digest (D8/D9)", () => {
+  beforeEach(async () => {
+    const { authFetch } = await import("@/lib/auth-client");
+    (authFetch as unknown as { mockClear: () => void }).mockClear();
+    pushSpy.mockReset();
+    fixtureQueue.length = 0;
+    currentLocale = "en";
+  });
+
+  function waitNotification(uuid: string, stillPending: boolean | undefined) {
+    return {
+      ...reportNotification(),
+      uuid,
+      entityType: "task",
+      entityUuid: `task-${uuid}`,
+      entityTitle: `Task ${uuid}`,
+      action: "task_submitted_for_verify",
+      ...(stillPending === undefined ? {} : { stillPending }),
+    };
+  }
+
+  it.each([
+    ["en", "No longer pending"], ["zh", "已不再待处理"],
+    ["ja", "保留中ではなくなりました"], ["ko", "더 이상 대기 중 아님"],
+  ])("%s shows the badge only when stillPending === false and keeps the row unread", async (locale, badgeText) => {
+    currentLocale = locale;
+    const notifications = [
+      waitNotification("stale", false),
+      waitNotification("open", true),
+      waitNotification("plain", undefined),
+    ];
+    fixtureQueue.push({ notifications, unreadCount: 3 }, { notifications, unreadCount: 3 });
+    render(<NotificationPopup onClose={vi.fn()} />);
+
+    const badges = await screen.findAllByTestId("notification-no-longer-pending");
+    expect(badges).toHaveLength(1);
+    expect(badges[0].textContent).toBe(badgeText);
+    expect(badges[0].closest("button")?.textContent).toContain("Task stale");
+    // Badge uses semantic tokens so it adapts to both themes.
+    expect(badges[0].className).toContain("text-muted-foreground");
+    expect(badges[0].className).toContain("bg-muted");
+    // Read state unchanged: rendering never PATCHes a notification as read.
+    const { authFetch } = await import("@/lib/auth-client");
+    const calls = (authFetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    expect(calls.some(([url]) => String(url).includes("/read"))).toBe(false);
+  });
+
+  it("renders pending_digest and links to /pending?project=<uuid>", async () => {
+    const digest = {
+      ...reportNotification(),
+      uuid: "digest",
+      entityType: "project",
+      entityUuid: PROJECT_UUID,
+      entityTitle: "Test Project",
+      action: "pending_digest",
+      actorType: "system",
+      actorName: "Chorus",
+    };
+    fixtureQueue.push({ notifications: [digest], unreadCount: 1 }, { notifications: [digest], unreadCount: 1 });
+    render(<NotificationPopup onClose={vi.fn()} />);
+
+    const label = await screen.findByText("Daily pending digest");
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    await user.click(label.closest("button")!);
+    await waitFor(() => expect(pushSpy).toHaveBeenCalledTimes(1));
+    expect(pushSpy).toHaveBeenCalledWith(`/pending?project=${PROJECT_UUID}`);
+  });
+
+  it("renders the Chinese pending_digest label", async () => {
+    currentLocale = "zh";
+    const digest = { ...reportNotification(), uuid: "d", entityType: "project", action: "pending_digest" };
+    fixtureQueue.push({ notifications: [digest], unreadCount: 1 }, { notifications: [digest], unreadCount: 1 });
+    render(<NotificationPopup onClose={vi.fn()} />);
+    expect(await screen.findByText("每日待处理摘要")).toBeTruthy();
+  });
+});

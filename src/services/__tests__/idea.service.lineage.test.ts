@@ -67,6 +67,7 @@ import {
   getDescendantUuids,
   moveIdea,
   deleteIdea,
+  detachIdeaLineageForProjects,
   rollupThemeDerivedStatus,
 } from "@/services/idea.service";
 
@@ -270,6 +271,26 @@ describe("getDescendantUuids", () => {
   });
 });
 
+describe("detachIdeaLineageForProjects", () => {
+  it("nulls parentUuid on every company-scoped child whose parent is in the given projects", async () => {
+    mockPrisma.idea.updateMany.mockResolvedValueOnce({ count: 4 });
+
+    expect(await detachIdeaLineageForProjects(mockPrisma as never, COMPANY, [PROJECT, "project-3333"])).toBe(4);
+
+    // Filtered by the parent's project, not the child's — a child in another
+    // project that points into a deleted project is detached too.
+    expect(mockPrisma.idea.updateMany).toHaveBeenCalledWith({
+      where: { companyUuid: COMPANY, parentUuid: { not: null }, parent: { projectUuid: { in: [PROJECT, "project-3333"] } } },
+      data: { parentUuid: null },
+    });
+  });
+
+  it("is a no-op without queries for an empty project list", async () => {
+    expect(await detachIdeaLineageForProjects(mockPrisma as never, COMPANY, [])).toBe(0);
+    expect(mockPrisma.idea.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe("deleteIdea orphans children", () => {
   it("nulls children parentUuid (company-scoped) before deleting the parent", async () => {
     mockPrisma.idea.findUnique.mockResolvedValueOnce({ companyUuid: COMPANY });
@@ -277,6 +298,9 @@ describe("deleteIdea orphans children", () => {
     mockPrisma.idea.delete.mockResolvedValueOnce(
       ideaRow({ uuid: "parent", companyUuid: COMPANY, projectUuid: PROJECT }),
     );
+
+    mockPrisma.task.updateMany.mockResolvedValueOnce({ count: 0 });
+    mockPrisma.$transaction.mockImplementation(async (fn: (tx: typeof mockPrisma) => Promise<unknown>) => fn(mockPrisma));
 
     await deleteIdea("parent");
 
@@ -638,6 +662,7 @@ describe("moveIdea lineage cascade", () => {
     mockPrisma.idea.updateMany.mockResolvedValueOnce({ count: 3 }); // R + C1 + C2
     mockPrisma.idea.update.mockResolvedValueOnce(ideaRow({ uuid: "R", parentUuid: null }));
     mockPrisma.proposal.findMany.mockResolvedValueOnce([]); // no proposals
+    mockPrisma.task.findMany.mockResolvedValueOnce([]); // no linked Quick Tasks
     mockPrisma.activity.updateMany.mockResolvedValueOnce({ count: 0 });
     wireTransaction();
 
@@ -696,8 +721,14 @@ describe("moveIdea lineage cascade", () => {
     expect(mockPrisma.document.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { companyUuid: COMPANY, proposalUuid: { in: ["PC1"] } }, data: { projectUuid: TARGET } }),
     );
+    // Tasks = the proposal's tasks ∪ Quick Tasks linked to any moved idea; the
+    // resolved set then moves by uuid.
+    expect(mockPrisma.task.findMany.mock.calls[0][0].where).toEqual({
+      companyUuid: COMPANY,
+      OR: [{ proposalUuid: { in: ["PC1"] } }, { projectUuid: PROJECT, ideaUuid: { in: ["R", "C1"] } }],
+    });
     expect(mockPrisma.task.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { companyUuid: COMPANY, proposalUuid: { in: ["PC1"] } }, data: { projectUuid: TARGET } }),
+      expect.objectContaining({ where: { companyUuid: COMPANY, uuid: { in: ["TC1"] } }, data: { projectUuid: TARGET } }),
     );
     expect(res.moved).toEqual({ ideas: 2, proposals: 1, documents: 1, tasks: 1, activities: 0 });
   });
@@ -709,6 +740,7 @@ describe("moveIdea lineage cascade", () => {
     mockPrisma.idea.findMany.mockResolvedValueOnce([]); // no descendants
     mockPrisma.idea.updateMany.mockResolvedValueOnce({ count: 1 });
     mockPrisma.proposal.findMany.mockResolvedValueOnce([]);
+    mockPrisma.task.findMany.mockResolvedValueOnce([]); // no linked Quick Tasks
     mockPrisma.activity.updateMany.mockResolvedValueOnce({ count: 0 });
     wireTransaction();
 

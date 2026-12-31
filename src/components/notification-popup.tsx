@@ -15,6 +15,8 @@ import {
   Flag,
   Lightbulb,
   Search,
+  Inbox,
+  Clock,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { staggerItem } from "@/lib/animation";
@@ -24,6 +26,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { authFetch } from "@/lib/auth-client";
 import { useNotification } from "@/contexts/notification-context";
+import { useSwarmModalOptional } from "@/components/swarm/swarm-modal-context";
+import { fetchSwarmRun } from "@/components/swarm/swarm-client";
 
 // ===== Types =====
 
@@ -41,6 +45,8 @@ interface Notification {
   actorName: string;
   readAt: string | null;
   createdAt: string;
+  // Derived on list (D8): present only for wait-type actions; false = wait resolved.
+  stillPending?: boolean;
 }
 
 // ===== Utility: hash-based color for project badges =====
@@ -77,10 +83,15 @@ function getTypeIcon(action: string) {
       return { Icon: UserCheck, color: "text-primary" }; // terracotta
     case "proposal_approved":
     case "task_verified":
-      return { Icon: CheckCircle2, color: "text-green-600" };
+    case "swarm_run_completed":
+      return { Icon: CheckCircle2, color: "text-green-600 dark:text-[#6FD19A]" };
     case "proposal_rejected":
     case "task_reopened":
-      return { Icon: XCircle, color: "text-red-500" };
+    case "swarm_request_cancelled":
+      return { Icon: XCircle, color: "text-red-500 dark:text-[#F08078]" };
+    case "swarm_run_auto_finalized":
+      // A normal end of a run the main agent never finalized: neutral, not a failure.
+      return { Icon: Clock, color: "text-muted-foreground" };
     case "comment_added":
       return { Icon: MessageSquare, color: "text-orange-500" };
     case "mentioned":
@@ -91,6 +102,8 @@ function getTypeIcon(action: string) {
       return { Icon: RefreshCw, color: "text-blue-500" };
     case "report_created":
       return { Icon: Flag, color: "text-emerald-600" };
+    case "pending_digest":
+      return { Icon: Inbox, color: "text-primary" };
     default:
       return { Icon: Send, color: "text-muted-foreground" };
   }
@@ -122,6 +135,11 @@ function useRelativeTime(t: ReturnType<typeof useTranslations>) {
 function getEntityPath(notification: Notification): string {
   const { action, entityType, entityUuid, projectUuid } = notification;
   const base = `/projects/${projectUuid}`;
+  // Daily pending digest (entityType "project") opens the Pending page filtered
+  // to the digest's project.
+  if (action === "pending_digest") {
+    return `/pending?project=${encodeURIComponent(projectUuid)}`;
+  }
   // Reports notify on the parent Idea (entityType: "idea"). Deep-link to the
   // dashboard's Idea panel — `panel=<ideaUuid>` selects which Idea to open and
   // `tab=overview` opens the overview tab where ReportsList renders inline
@@ -144,6 +162,22 @@ function getEntityPath(notification: Notification): string {
   }
 }
 
+// Swarm notifications carry their run's uuid in the message (the entity is the run's
+// TARGET, which can carry several runs). The uuid is found without relying on the
+// wording: the first uuid after the literal token "Swarm run", else any uuid in the
+// message. The click validates it by reading the run before opening the run view.
+const SWARM_RUN_ACTIONS = new Set(["swarm_run_completed", "swarm_run_auto_finalized", "swarm_request_cancelled"]);
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const AFTER_SWARM_RUN_RE = new RegExp(`Swarm run\\b[\\s\\S]*?(${UUID})`, "i");
+const ANY_UUID_RE = new RegExp(`(${UUID})`, "i");
+
+export function swarmRunUuidOf(notification: Pick<Notification, "action" | "message">): string | null {
+  if (!SWARM_RUN_ACTIONS.has(notification.action)) return null;
+  const message = notification.message ?? "";
+  const match = AFTER_SWARM_RUN_RE.exec(message) ?? ANY_UUID_RE.exec(message);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
 // Internal notification actions that should not be displayed in the popup
 const HIDDEN_ACTIONS = new Set(["agent_checkin"]);
 
@@ -160,6 +194,7 @@ interface NotificationPopupProps {
 export function NotificationPopup({ onClose }: NotificationPopupProps) {
   const t = useTranslations("notifications");
   const router = useRouter();
+  const swarmModal = useSwarmModalOptional();
   const { refreshNotifications } = useNotification();
   const relativeTime = useRelativeTime(t);
 
@@ -234,6 +269,13 @@ export function NotificationPopup({ onClose }: NotificationPopupProps) {
     }
     onClose();
     router.push(getEntityPath(notification));
+    const swarmRunUuid = swarmRunUuidOf(notification);
+    // Open the run view only for a uuid that really is a readable run.
+    if (swarmRunUuid && swarmModal) {
+      void fetchSwarmRun(swarmRunUuid).then((run) => {
+        if (run.ok) swarmModal.openSwarmRun(swarmRunUuid);
+      });
+    }
   };
 
   const loadMore = async (unreadOnly: boolean) => {
@@ -293,6 +335,15 @@ export function NotificationPopup({ onClose }: NotificationPopupProps) {
           <div className="text-[12px] text-muted-foreground break-words">
             {t(`types.${notification.action}` as Parameters<typeof t>[0])}
           </div>
+          {notification.stillPending === false && (
+            <Badge
+              variant="outline"
+              data-testid="notification-no-longer-pending"
+              className="mt-1 h-auto px-1.5 py-0 text-[10px] font-normal text-muted-foreground border-border bg-muted"
+            >
+              {t("noLongerPending")}
+            </Badge>
+          )}
 
           {/* Actor + time — wrap so a long actor name does not overflow
               the dropdown horizontally */}

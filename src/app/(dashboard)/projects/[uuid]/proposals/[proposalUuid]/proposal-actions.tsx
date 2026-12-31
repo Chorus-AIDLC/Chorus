@@ -3,7 +3,7 @@
 import { useRouter } from "@/hooks/use-progress-router";
 import { useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
-import { MoreHorizontal, Send, Check, X, Archive, Trash2, Undo2, FileText, ListChecks } from "lucide-react";
+import { MoreHorizontal, Send, Check, X, Archive, Trash2, Undo2, FileText, ListChecks, Network } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -21,6 +21,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { ApprovalScope } from "@/components/approval-scope";
+import { useSwarmAction } from "@/components/swarm/use-swarm-button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import type { ApprovalScopeData } from "@/lib/approval-scope";
 import { approveProposalAction, rejectProposalAction, closeProposalAction, revokeProposalAction, submitProposalAction, deleteProposalAction } from "./actions";
 
 interface MaterializedEntities {
@@ -33,9 +37,11 @@ interface ProposalActionsProps {
   projectUuid: string;
   status: string;
   materializedEntities?: MaterializedEntities | null;
+  /** What approval will materialize (D7) — shown in the approve dialog. */
+  approvalScope?: ApprovalScopeData | null;
 }
 
-export function ProposalActions({ proposalUuid, projectUuid, status, materializedEntities }: ProposalActionsProps) {
+export function ProposalActions({ proposalUuid, projectUuid, status, materializedEntities, approvalScope }: ProposalActionsProps) {
   const t = useTranslations();
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -49,6 +55,7 @@ export function ProposalActions({ proposalUuid, projectUuid, status, materialize
   const [revokeReason, setRevokeReason] = useState("");
   const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const swarm = useSwarmAction("proposal", proposalUuid, undefined, status);
 
   const handleSubmit = () => {
     startTransition(async () => {
@@ -168,7 +175,47 @@ export function ProposalActions({ proposalUuid, projectUuid, status, materialize
               {t("proposals.revokeProposal")}
             </DropdownMenuItem>
           )}
-          {(status === "draft" || status === "pending" || status === "approved") && <DropdownMenuSeparator />}
+          {swarm.available && swarm.activeRun && (
+            <>
+              <DropdownMenuItem onSelect={swarm.onSelect} data-testid="proposal-use-swarm">
+                <Network className="h-4 w-4" />
+                {swarm.label}
+              </DropdownMenuItem>
+              {swarm.startAnother && status !== "closed" && (
+                <DropdownMenuItem
+                  disabled={!!swarm.startAnother.disabledReason}
+                  onSelect={swarm.startAnother.onSelect}
+                  data-testid="proposal-swarm-start-another"
+                >
+                  <Network className="h-4 w-4" />
+                  {swarm.startAnother.label}
+                </DropdownMenuItem>
+              )}
+            </>
+          )}
+          {swarm.available && !swarm.activeRun && status !== "closed" && (
+            <TooltipProvider delayDuration={200}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuItem
+                    aria-disabled={!!swarm.disabledReason}
+                    className={swarm.disabledReason ? "cursor-default text-muted-foreground focus:text-muted-foreground" : undefined}
+                    onSelect={(event) => {
+                      if (swarm.disabledReason) event.preventDefault();
+                      else swarm.onSelect();
+                    }}
+                    data-testid="proposal-use-swarm"
+                  >
+                    <Network className="h-4 w-4" />
+                    {swarm.label}
+                    {swarm.disabledReason && <span className="sr-only">{swarm.disabledReason}</span>}
+                  </DropdownMenuItem>
+                </TooltipTrigger>
+                {swarm.disabledReason && <TooltipContent side="left" className="max-w-64">{swarm.disabledReason}</TooltipContent>}
+              </Tooltip>
+            </TooltipProvider>
+          )}
+          {(status === "draft" || status === "pending" || status === "approved" || (swarm.available && status !== "closed")) && <DropdownMenuSeparator />}
           <DropdownMenuItem
             variant="destructive"
             onClick={() => setDeleteDialogOpen(true)}
@@ -210,6 +257,7 @@ export function ProposalActions({ proposalUuid, projectUuid, status, materialize
             <DialogTitle>{t("proposals.approveProposal")}</DialogTitle>
             <DialogDescription>{t("proposals.approveProposalDesc")}</DialogDescription>
           </DialogHeader>
+          {approvalScope && <ApprovalScope scope={approvalScope} />}
           <Textarea
             value={approveNote}
             onChange={(e) => setApproveNote(e.target.value)}

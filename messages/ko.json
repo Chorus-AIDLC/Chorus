@@ -1,4 +1,62 @@
 {
+  "projectTeam": {
+    "tab": "팀",
+    "handoffAction": "인계…",
+    "roleActions": "{role} 작업",
+    "discardTitle": "팀 변경 사항을 취소할까요?",
+    "discardDescription": "저장하지 않은 팀 변경 사항이 사라집니다.",
+    "discard": "변경 사항 취소",
+    "keepEditing": "계속 편집",
+    "title": "내 프로젝트 팀",
+    "description": "이 프로젝트의 개인 팀입니다. 저장해도 작업은 배정되지 않습니다.",
+    "privacy": "본인과 본인의 에이전트만 이 설정을 볼 수 있습니다. 팀 역할은 권한이나 프로젝트 접근 권한을 부여하지 않습니다.",
+    "template": "개인 템플릿",
+    "manageTemplates": "템플릿 관리",
+    "chooseTemplate": "내 템플릿 선택…",
+    "noTemplates": "아직 개인 템플릿이 없습니다.",
+    "frozen": "‘{name}’ 템플릿이 삭제되었습니다. 멤버는 고정 스냅샷입니다. 여기에서 편집하거나 새 템플릿을 선택하세요.",
+    "empty": "연결된 팀이 없습니다. 작업은 수동으로 배정할 수 있습니다.",
+    "inherited": "상속됨",
+    "overridden": "재정의됨",
+    "snapshot": "고정 스냅샷",
+    "emptyRole": "멤버 없음 — 이 작업은 수동으로 배정하세요.",
+    "clearRole": "역할 비우기",
+    "reset": "상속 복원",
+    "online": "온라인 · 실행 중 / 대기 {count}개",
+    "offline": "오프라인 · 실행 중 / 대기 {count}개",
+    "checkOnSave": "저장 후 자격과 접속 상태를 갱신합니다.",
+    "noAccess": "협업하려면 프로젝트 편집자 권한이 필요합니다.",
+    "ineligible": "인계 자격 없음",
+    "unbind": "연결 해제",
+    "unbindDescription": "내 개인 프로젝트 팀만 해제할까요? 기존 Idea 담당과 모든 Task는 변경되지 않습니다. 템플릿은 삭제되지 않습니다.",
+    "confirmUnbind": "연결 해제 확인",
+    "unbound": "개인 팀 연결이 해제되었습니다. 담당은 변경되지 않았습니다.",
+    "saved": "개인 팀을 저장했습니다. 작업은 배정되지 않았습니다.",
+    "loadFailed": "개인 팀을 불러오지 못했습니다.",
+    "failed": "요청에 실패했습니다. 입력은 유지됩니다. 다시 시도하세요.",
+    "invalid": "멤버 권한과 프로젝트 접근 권한을 확인하세요. 입력은 유지됩니다.",
+    "denied": "이 작업을 수행할 권한이 없습니다. 입력은 유지됩니다.",
+    "stale": "미리보기가 오래되었거나 만료되었습니다. 담당은 변경되지 않았습니다. 새 미리보기를 요청한 후 확인하세요.",
+    "warning": "이전 인계 대상: {name}. 기존 담당은 유지됩니다. 복구하려면 리드를 명시적으로 선택하고 새 미리보기를 확인하세요.",
+    "deletedAgent": "삭제된 에이전트",
+    "warningReasons": {
+      "removed_from_lead": "이 에이전트는 더 이상 리드가 아닙니다. 다른 적격 리드가 있어도 자동 인계하지 않습니다.",
+      "ineligible": "이 리드는 필요한 권한이나 프로젝트 접근 권한을 잃었습니다.",
+      "deleted": "이전 리드가 삭제되었습니다."
+    },
+    "handoff": "명시적 Idea 인계",
+    "handoffDescription": "적격 리드 한 명을 선택하세요(오프라인 허용). 본인 또는 본인의 에이전트가 담당하는 미완료 Idea를 미리 봅니다. 미배정 및 다른 사람의 Idea는 제외됩니다. Task, 세션, 진행 중인 작업은 유지됩니다.",
+    "viewer": "뷰어는 개인 팀을 설정할 수 있지만 Idea 인계에는 프로젝트 편집자 권한이 필요합니다.",
+    "chooseLead": "리드를 명시적으로 선택…",
+    "noLead": "리드가 없습니다. 수동 배정하거나 팀을 업데이트하세요.",
+    "saveFirst": "인계를 미리 보기 전에 팀 변경 사항을 저장하세요.",
+    "preview": "인계 미리보기",
+    "refreshPreview": "미리보기 새로고침",
+    "previewCount": "미리보기 대상 Idea {count}개",
+    "expires": "미리보기 만료: {time}",
+    "confirmHandoff": "Idea 인계 확인",
+    "handedOff": "Idea 인계를 확인했습니다. Task 담당은 변경되지 않았습니다."
+  },
   "common": {
     "appName": "Chorus",
     "loading": "로딩 중...",
@@ -172,7 +230,8 @@
     "logout": "로그아웃",
     "newProject": "새 프로젝트",
     "backToProjects": "프로젝트",
-    "openMenu": "메뉴 열기"
+    "openMenu": "메뉴 열기",
+    "pending": "대기 중"
   },
   "priority": {
     "low": "낮음",
@@ -280,7 +339,45 @@
     "companyNamePlaceholder": "예: Acme Corporation",
     "emailDomainPlaceholder": "예: acme.com",
     "invalidCredentials": "잘못된 인증 정보입니다",
-    "createCompanyFailed": "회사를 만들지 못했습니다"
+    "createCompanyFailed": "회사를 만들지 못했습니다",
+    "localBootstrap": {
+      "authMode": "인증 방식",
+      "oidcMode": "OIDC / 싱글 사인온",
+      "localMode": "로컬 사용자 이름과 비밀번호",
+      "oidcHelp": "ID 공급자를 통해 워크스페이스에 로그인합니다.",
+      "localHelp": "로컬 워크스페이스를 만들고 첫 워크스페이스 관리자를 초대합니다. ID 공급자가 필요하지 않습니다.",
+      "initialAdmin": "초기 워크스페이스 관리자",
+      "initialAdminHelp": "관리자는 초대 링크를 통해 직접 비밀번호를 설정합니다. 생성 후 해당 관리자에게 링크를 공유해야 합니다.",
+      "username": "관리자 사용자 이름",
+      "usernameHelp": "@가 없는 사용자 이름을 사용하세요. 이 워크스페이스 내에서 고유해야 합니다.",
+      "email": "관리자 이메일",
+      "name": "관리자 표시 이름 (선택 사항)",
+      "created": "로컬 워크스페이스 {name}을(를) 만들었습니다",
+      "shareHelp": "이 초대 링크를 복사하여 신뢰할 수 있는 경로로 초기 관리자에게 보내세요. 이메일은 자동으로 발송되지 않았습니다. 이 페이지를 떠나기 전에 링크를 저장하세요.",
+      "invitationLink": "관리자 초대 링크",
+      "expiresAt": "링크 만료 시간: {expiresAt}",
+      "copyLink": "초대 링크 복사",
+      "copied": "초대 링크를 복사했습니다. 지정된 관리자에게만 공유하세요.",
+      "copyFailed": "링크를 복사하지 못했습니다. 페이지를 떠나기 전에 위의 링크를 선택하여 직접 복사하세요.",
+      "continue": "워크스페이스로 이동"
+    },
+    "initialAdminInvitation": {
+      "title": "첫 관리자 초대",
+      "description": "활성화 전에 첫 관리자 초대를 관리합니다. 링크에는 브라우저에서 현재 접속한 주소가 사용됩니다.",
+      "loadFailed": "첫 관리자 초대를 불러오지 못했습니다.",
+      "noInvitation": "대기 중인 초대가 없습니다. 새 관리자를 초대하여 워크스페이스 설정을 완료하세요.",
+      "activated": "설정이 완료되었거나 이 초대를 더 이상 관리할 수 없습니다. 이후 사용자 관리는 워크스페이스의 활성 관리자가 담당합니다.",
+      "reinvite": "초대 다시 발급",
+      "revoke": "초대 취소",
+      "replace": "관리자 교체",
+      "invite": "첫 관리자 초대",
+      "reinviteHelp": "새 일회용 초대 링크를 발급할까요? 이전 링크는 무효화됩니다. 이메일은 자동으로 발송되지 않습니다.",
+      "revokeHelp": "초대를 취소하고 미활성 계정을 삭제할까요? 이전 링크는 무효화됩니다. 이후 새 관리자를 초대하여 설정을 완료하세요.",
+      "replaceHelp": "대기 계정을 삭제하고 새 관리자를 원자적으로 초대합니다. 이전 링크는 무효화됩니다. 같은 사용자 이름과 이메일을 재사용해도 새 UUID가 발급되며 기존 기록과 권한은 상속되지 않습니다.",
+      "stateChanged": "초대가 변경되었거나 활성화되었습니다. 대화 상자를 닫고 새로 고침 후 다시 시도하세요.",
+      "revoked": "초대를 취소했습니다. 새 관리자를 초대할 수 있습니다.",
+      "issued": "초대를 발급했습니다. 링크를 복사하여 지정된 관리자에게만 공유하세요."
+    }
   },
   "dashboard": {
     "title": "대시보드",
@@ -319,11 +416,23 @@
     "deleteTitle": "이 프로젝트 삭제",
     "deleteDescription": "이 프로젝트와 모든 데이터를 영구적으로 제거합니다. 이 작업은 되돌릴 수 없습니다.",
     "agentCwds": {
-      "title": "Agent 작업 디렉터리", "description": "이 프로젝트의 Agent마다 호스트와 디렉터리를 고정합니다.",
-      "loading": "작업 디렉터리를 불러오는 중...", "loadFailed": "작업 디렉터리를 불러올 수 없습니다.", "empty": "사용 가능한 Agent가 없습니다.", "emptyOnline": "온라인 Agent가 없습니다.",
-      "notConfigured": "작업마다 임시 디렉터리 사용", "configure": "작업 디렉터리 설정", "replace": "작업 디렉터리 변경",
-      "clear": "고정 작업 디렉터리 해제", "select": "디렉터리 선택", "createFailed": "Agent 작업 디렉터리를 저장할 수 없어 프로젝트가 생성되지 않았습니다.",
-      "status": { "valid": "사용 가능", "offline": "호스트 오프라인", "invalid": "디렉터리 사용 불가" }
+      "title": "Agent 작업 디렉터리",
+      "description": "이 프로젝트의 Agent마다 호스트와 디렉터리를 고정합니다.",
+      "loading": "작업 디렉터리를 불러오는 중...",
+      "loadFailed": "작업 디렉터리를 불러올 수 없습니다.",
+      "empty": "사용 가능한 Agent가 없습니다.",
+      "emptyOnline": "온라인 Agent가 없습니다.",
+      "notConfigured": "작업마다 임시 디렉터리 사용",
+      "configure": "작업 디렉터리 설정",
+      "replace": "작업 디렉터리 변경",
+      "clear": "고정 작업 디렉터리 해제",
+      "select": "디렉터리 선택",
+      "createFailed": "Agent 작업 디렉터리를 저장할 수 없어 프로젝트가 생성되지 않았습니다.",
+      "status": {
+        "valid": "사용 가능",
+        "offline": "호스트 오프라인",
+        "invalid": "디렉터리 사용 불가"
+      }
     }
   },
   "fixedCwdAnchor": {
@@ -468,7 +577,13 @@
       "cancel": "취소",
       "error": "이동 실패: {message}",
       "successToast": "아이디어 {ideas}개를 이동했습니다 — 제안 {proposals}개, 문서 {documents}개, 작업 {tasks}개, 활동 {activities}개가 업데이트되었습니다.",
-      "viewMovedIdea": "보기"
+      "viewMovedIdea": "보기",
+      "blockedTitle": "일부 담당자는 대상 프로젝트에 접근할 수 없습니다",
+      "blockedCounts": "(Idea {ideas}개, 작업 {tasks}개)",
+      "blockedUnknownAssignee": "알 수 없는 담당자",
+      "blockedEntityIdea": "Idea",
+      "blockedEntityTask": "작업",
+      "blockedHint": "먼저 이 항목들을 재할당하거나 해제한 다음 다시 이동해 보세요."
     }
   },
   "tasks": {
@@ -540,6 +655,18 @@
       "filtered": "{total}개 중 {filtered}개 제안",
       "noResults": "제안을 찾을 수 없습니다",
       "filteredSubtitle": "{total}개 중 {filtered}개 작업 (필터링됨)"
+    },
+    "ideaLink": {
+      "label": "Idea (선택 사항)",
+      "none": "연결된 Idea 없음",
+      "current": "현재 연결된 Idea",
+      "hint": "이 빠른 작업을 Idea에 연결하면 해당 Idea의 진행률에 반영됩니다.",
+      "sourceLabel": "Idea"
+    },
+    "ideaFilter": {
+      "label": "Idea: {title}",
+      "fallbackTitle": "연결된 Idea",
+      "clear": "Idea 필터 지우기"
     }
   },
   "proposals": {
@@ -678,7 +805,12 @@
     "W4": "여러 작업이 있지만 의존성이 정의되지 않았습니다",
     "W5": "제안에 설명이 없습니다",
     "I1": "작업 \"{title}\"에 우선순위가 설정되지 않았습니다",
-    "I2": "작업 \"{title}\"에 스토리 포인트가 산정되지 않았습니다"
+    "I2": "작업 \"{title}\"에 스토리 포인트가 산정되지 않았습니다",
+    "E-DEP-UNKNOWN": "작업 \"{title}\"이(가) 이 제안에 없는 초안에 의존합니다",
+    "E-DEP-SELF": "작업 \"{title}\"이(가) 자기 자신에 의존합니다",
+    "E-DEP-CYCLE": "작업 초안에 순환 의존성이 있습니다: {cycle}",
+    "W-IMPL": "구현 작업으로 표시된 작업이 없습니다. 제출 전에 기존 작업이 구현을 포함하는지 확인하세요.",
+    "I-KIND": "종류(kind)가 지정된 작업이 없어 구현 작업의 포함 여부를 확인할 수 없습니다. 각 작업의 kind를 implementation, verification, docs 또는 other로 설정하세요."
   },
   "documents": {
     "title": "문서",
@@ -767,6 +899,108 @@
     "fetchingContent": "문서를 불러오는 중..."
   },
   "settings": {
+    "teams": {
+      "title": "에이전트 팀",
+      "subtitle": "내 에이전트를 재사용 가능한 역할별 템플릿으로 구성합니다.",
+      "manage": "에이전트 팀 관리",
+      "backToSettings": "설정으로 돌아가기",
+      "privacy": "나에게만 공개되며, 내가 소유한 에이전트만 선택할 수 있습니다. 템플릿은 권한이나 프로젝트 접근 권한을 부여하거나 작업을 배정하지 않으며, 에이전트의 온라인 상태를 나타내지도 않습니다. 이후 프로젝트 작업에도 적절한 접근 권한이 필요하며, 리뷰 댓글에는 프로젝트 편집자 권한이 필요합니다.",
+      "create": "팀 만들기",
+      "edit": "팀 편집",
+      "delete": "팀 삭제",
+      "editNamed": "{name} 팀 편집",
+      "deleteNamed": "{name} 팀 삭제",
+      "actionsNamed": "{name} 팀 작업",
+      "editorDescription": "역할별로 팀을 구성하세요. 같은 에이전트가 여러 역할을 맡을 수 있습니다.",
+      "roleAssignments": "역할 배정",
+      "optionalRoles": "모든 역할은 선택 사항입니다",
+      "addAgent": "에이전트 추가…",
+      "addAgentToRole": "{role}에 에이전트 추가",
+      "allAgentsAdded": "추가할 에이전트가 없습니다.",
+      "removeMember": "{name} 제거",
+      "permissionDetails": "필요한 권한 보기",
+      "name": "팀 이름",
+      "description": "설명(선택 사항)",
+      "requiredPermissions": "필요한 권한: {permissions}",
+      "missingPermissions": "부족한 권한: {permissions}",
+      "retainedMember": "기존 멤버이므로 유지하거나 제외할 수 있습니다. 제외한 후에는 권한 요건을 충족할 때까지 다시 선택할 수 없습니다.",
+      "selectedCount": "{count}개 선택됨",
+      "emptyRole": "멤버 없음",
+      "cancel": "취소",
+      "save": "팀 저장",
+      "saving": "저장 중…",
+      "saved": "팀이 저장되었습니다.",
+      "deleted": "팀이 삭제되었습니다. 에이전트는 변경되지 않았습니다.",
+      "loading": "내 팀을 불러오는 중…",
+      "loadingEditor": "멤버와 내 에이전트 정보를 새로고침하는 중…",
+      "retry": "다시 시도",
+      "emptyTitle": "아직 팀이 없습니다",
+      "emptyDescription": "제품, 개발, 리뷰, 리드 역할을 담은 개인 템플릿을 만들어 보세요. 멤버가 없는 역할이 있어도 괜찮습니다.",
+      "noAgents": "아직 에이전트가 없습니다. 빈 팀을 저장하거나 설정에서 에이전트를 먼저 만들 수 있습니다.",
+      "manageAgents": "설정에서 내 에이전트 관리",
+      "confirmDeleteTitle": "이 팀을 삭제할까요?",
+      "confirmDeleteDescription": "‘{name}’ 템플릿을 삭제할까요? 되돌릴 수 없습니다. 연결된 프로젝트 팀은 역할 재정의를 포함한 최신 유효 멤버를 고정 스냅샷으로 유지하며 더 이상 템플릿 변경을 상속하지 않습니다. 에이전트, Idea 담당, Task는 변경되지 않습니다.",
+      "confirmDelete": "삭제 확인",
+      "deleting": "삭제 중…",
+      "errors": {
+        "request": "요청에 실패했습니다. 입력 내용은 유지됩니다. 다시 시도해 주세요.",
+        "denied": "개인 팀을 관리하려면 본인의 사용자 계정으로 로그인해 주세요.",
+        "notFound": "이 팀은 더 이상 사용할 수 없습니다. 입력 내용은 유지됩니다. 편집 창을 닫고 페이지를 새로고침하여 목록을 갱신해 주세요.",
+        "invalid": "팀을 저장하지 못했습니다. 이름, 설명, 멤버 권한을 확인한 후 다시 시도해 주세요. 입력 내용은 유지됩니다."
+      },
+      "roles": {
+        "product": {
+          "name": "제품",
+          "description": "아이디어를 구체화하고 제안서와 문서를 작성합니다. 관리자 확인은 리드가 담당합니다."
+        },
+        "development": {
+          "name": "개발",
+          "description": "태스크를 실행하고 검증을 위해 제출합니다."
+        },
+        "review": {
+          "name": "리뷰",
+          "description": "독립적인 리뷰 결과를 댓글로 제공합니다. 실제 댓글 작성에는 프로젝트 편집자 권한이 필요합니다."
+        },
+        "lead": {
+          "name": "리드",
+          "description": "아이디어를 배정하고 확정하며, 태스크 위임, 제안서와 태스크의 승인 판단, 완료 보고서 작성을 담당합니다."
+        },
+        "worker": {
+          "name": "워커",
+          "description": "메인 에이전트를 위해 swarm 워커를 실행합니다. 오케스트레이션, 프로덕트, 리뷰, 핸드오프에는 배정되지 않습니다. 다섯 가지 읽기 권한만 필요합니다."
+        }
+      }
+    },
+    "displayName": {
+      "title": "표시 이름",
+      "description": "Chorus에서 표시할 이름을 설정합니다. 로그인 정보는 변경되지 않습니다.",
+      "label": "표시 이름",
+      "hint": "앞뒤 공백은 제거됩니다. 여러 Unicode 코드 포인트로 구성된 이모지는 여러 개로 계산됩니다.",
+      "count": "{count} / {max} 코드 포인트",
+      "invalid": "잘못된 문자 없이 1–{max}개의 Unicode 코드 포인트를 입력하세요. 이름은 비워 둘 수 없습니다.",
+      "save": "표시 이름 저장",
+      "saving": "저장 중…",
+      "cancel": "취소",
+      "loading": "표시 이름을 불러오는 중…",
+      "saved": "표시 이름이 저장되었습니다.",
+      "failed": "표시 이름을 저장하지 못했습니다. 입력 내용은 유지됩니다. 다시 시도해 주세요.",
+      "unsaved": "저장하지 않은 변경 사항이 있습니다."
+    },
+    "avatar": {
+      "title": "내 아바타",
+      "description": "아바타를 여러 번 무작위로 미리 보고 마음에 드는 모습을 저장하세요.",
+      "preview": "아바타 미리보기",
+      "randomize": "무작위 아바타 생성",
+      "save": "아바타 저장",
+      "cancel": "취소",
+      "saving": "저장 중…",
+      "loading": "아바타 불러오는 중…",
+      "saved": "아바타가 저장되었습니다.",
+      "failed": "저장하지 못했습니다. 미리보기는 유지됩니다. 다시 시도해 주세요.",
+      "unsaved": "저장되지 않은 미리보기입니다. 저장하기 전까지 현재 아바타는 바뀌지 않습니다.",
+      "hint": "무작위 생성은 미리보기만 변경합니다. 취소하거나 페이지를 떠나면 변경사항이 삭제됩니다.",
+      "attribution": "Personas 제작: <author>Draftbit</author> / 출처: <source>DiceBear</source> — <license>CC BY 4.0</license>"
+    },
     "title": "설정",
     "subtitle": "계정 및 에이전트 구성을 관리하세요",
     "breadcrumb": "Chorus / 설정",
@@ -818,11 +1052,37 @@
   "login": {
     "title": "Chorus",
     "subtitle": "AI-인간 협업 플랫폼",
-    "email": "이메일",
+    "email": "사용자 이름 또는 이메일",
     "emailPlaceholder": "you@company.com",
     "continue": "계속",
     "checking": "확인 중...",
-    "helpText": "이메일을 입력해 로그인하거나 계정을 만드세요",
+    "helpText": "사용자 이름 또는 이메일을 입력하세요. SSO로 로그인하려면 업무용 이메일을 사용하세요.",
+    "local": {
+      "workspace": "{company}에 로그인",
+      "acceptTitle": "비밀번호 설정",
+      "password": "새 비밀번호",
+      "confirmation": "비밀번호 확인",
+      "passwordPolicy": "8자 이상이어야 하며 UTF-8 인코딩 기준 72바이트를 넘지 않아야 합니다.",
+      "minimumLength": "8자 이상",
+      "maximumBytes": "UTF-8 인코딩 기준 72바이트 이하",
+      "requirementsMet": "{total}개 요구 사항 중 {count}개 충족",
+      "requirementMet": "충족:",
+      "requirementUnmet": "미충족:",
+      "showPassword": "비밀번호 표시",
+      "hidePassword": "비밀번호 숨기기",
+      "showConfirmation": "확인 비밀번호 표시",
+      "hideConfirmation": "확인 비밀번호 숨기기",
+      "passwordSignIn": "비밀번호 로그인",
+      "ssoSignIn": "SSO 로그인",
+      "mismatch": "비밀번호가 일치하지 않습니다.",
+      "invalidLink": "이 링크는 유효하지 않거나 만료되었거나 이미 사용되었습니다. 워크스페이스 관리자에게 새 링크를 요청하세요.",
+      "networkError": "네트워크 오류입니다. 다시 시도해 주세요.",
+      "saving": "저장 중...",
+      "acceptSubmit": "비밀번호 저장 후 로그인",
+      "back": "로그인으로 돌아가기",
+      "invalidCredentials": "사용자 이름 또는 비밀번호가 올바르지 않습니다.",
+      "rateLimited": "시도 횟수가 너무 많습니다. 1분 후 다시 시도해 주세요."
+    },
     "networkError": "네트워크 오류입니다. 다시 시도해 주세요.",
     "processingLogin": "로그인 처리 중...",
     "sessionExpired": "세션이 만료되었습니다. 다시 로그인해 주세요.",
@@ -831,31 +1091,32 @@
     "loginSuccess": "로그인에 성공했습니다! 이동 중...",
     "authFailed": "인증에 실패했습니다",
     "backToLogin": "로그인으로 돌아가기",
-    "noOrganizationFound": "이 이메일에 해당하는 조직을 찾을 수 없습니다",
+    "noOrganizationFound": "이 사용자 이름 또는 이메일에 해당하는 워크스페이스를 찾을 수 없습니다. SSO에는 업무용 이메일을 사용하세요.",
     "defaultAuth": {
       "title": "로그인",
       "email": "이메일",
       "password": "비밀번호",
       "submit": "로그인",
       "error": "이메일 또는 비밀번호가 올바르지 않습니다",
-      "ssoLink": "SSO로 로그인",
+      "ssoLink": "SSO 또는 로컬 계정으로 로그인",
       "orDivider": "또는"
     },
     "pickWorkspace": {
       "title": "워크스페이스 선택",
       "subtitle": "회원님의 이메일은 {count}개의 워크스페이스에 등록되어 있습니다. 로그인할 워크스페이스를 선택하세요.",
-      "differentEmail": "다른 이메일 사용",
+      "differentEmail": "다른 사용자 이름 또는 이메일 사용",
       "loading": "워크스페이스를 불러오는 중...",
       "noCandidates": "이 이메일에 대한 워크스페이스를 찾을 수 없습니다.",
       "errorLoading": "워크스페이스를 불러오지 못했습니다. 다시 시도해 주세요."
     },
     "rolePicker": {
-      "title": "이 이메일은 여러 방법으로 로그인할 수 있습니다. 계속할 방법을 선택하세요.",
+      "title": "이 사용자 이름 또는 이메일로 여러 방법으로 로그인할 수 있습니다. 계속할 방법을 선택하세요.",
+      "subtitle": "이 사용자 이름 또는 이메일에는 {count}개의 로그인 옵션이 있습니다. 하나를 선택하세요.",
       "superAdmin": "슈퍼 관리자로 로그인",
       "regularUser": "비밀번호로 로그인",
       "oidcCompany": "{company}(으)로 로그인",
       "oidcCompanyFallback": "SSO로 로그인",
-      "back": "다른 이메일 사용"
+      "back": "다른 사용자 이름 또는 이메일 사용"
     }
   },
   "projectOverview": {
@@ -927,6 +1188,7 @@
     "notificationPreferences": "알림 설정",
     "loadMore": "더 보기",
     "viewDetail": "보기",
+    "noLongerPending": "더 이상 대기 중 아님",
     "types": {
       "proposal_approved": "제안이 승인됨",
       "proposal_rejected": "제안이 거부됨",
@@ -944,7 +1206,11 @@
       "elaboration_answered": "구체화에 답변함",
       "mentioned": "회원님이 멘션되었습니다",
       "agent_checkin": "에이전트가 성공적으로 연결됨",
-      "report_created": "새 리포트"
+      "report_created": "새 리포트",
+      "pending_digest": "일일 대기 항목 요약",
+      "swarm_run_completed": "Swarm 실행 종료",
+      "swarm_request_cancelled": "스웜 요청이 취소됨",
+      "swarm_run_auto_finalized": "스웜 실행이 자동으로 종료됨"
     },
     "preferences": {
       "title": "알림 설정",
@@ -966,7 +1232,9 @@
       "elaborationRequested": "구체화 요청됨",
       "elaborationAnswered": "구체화 답변됨",
       "mentionEvents": "멘션 이벤트",
-      "mentioned": "댓글이나 콘텐츠에서 멘션됨"
+      "mentioned": "댓글이나 콘텐츠에서 멘션됨",
+      "digestEvents": "일일 요약",
+      "pendingDigest": "나를 기다리는 항목의 일일 요약"
     }
   },
   "elaboration": {
@@ -1240,7 +1508,9 @@
       "tabs": {
         "claudeCode": "Claude Code",
         "codex": "Codex",
+        "trae": "TRAE CLI",
         "kiro": "Kiro",
+        "agy": "Antigravity CLI",
         "pi": "Pi",
         "dsh": "DeepSeek Harness",
         "opencode": "OpenCode",
@@ -1264,11 +1534,32 @@
         "step2Title": "2단계: chorus agents add 실행",
         "step2Tip": "chorus agents add은 Chorus 플러그인을 설치하고 CHORUS_URL, CHORUS_API_KEY, CHORUS_AGENT_PROFILE를 ~/.codex/.env에 기록합니다. 따라서 대화형 Codex는 수동 export가 필요 없습니다."
       },
+      "trae": {
+        "step1Title": "1단계: 환경 변수 설정",
+        "step1Tip": "영구 저장할 필요가 없습니다. 2단계의 chorus agents add이 ~/.trae/.env(또는 $TRAE_HOME/.env)에 기록합니다.",
+        "step2Title": "2단계: chorus agents add 실행",
+        "step2Tip": "traecli 0.209.1 이상이 설치되어 있고 로그인되어 있어야 합니다. chorus agents add은 traecli 플러그인 CLI로 Chorus Codex 플러그인 패키지를 설치하고, 키가 없는 [mcp_servers.chorus] 항목을 traecli.toml에 기록하며, CHORUS_URL, CHORUS_API_KEY, CHORUS_AGENT_PROFILE를 ~/.trae/.env에 기록합니다. 따라서 대화형 TRAE CLI는 수동 export가 필요 없습니다.",
+        "step3Title": "3단계: Chorus 훅 신뢰",
+        "step3Desc": "traecli는 신뢰한 플러그인 훅만 실행합니다. traecli를 열고 chorus@chorus-plugins 훅 신뢰 검토를 승인해야 세션 체크인과 리뷰어 알림이 동작합니다.",
+        "step4Title": "4단계(선택): 데몬이 TRAE CLI를 깨우도록 설정",
+        "step4Tip": "깨울 때마다 독립된 traecli app-server가 시작됩니다. ~/.trae/.env가 데몬이 내보내는 자격 증명보다 우선하므로 TRAE 에이전트마다 별도의 TRAE_HOME을 사용하세요."
+      },
       "kiro": {
         "step1Title": "1단계: 환경 변수 설정",
         "step1Tip": "팁: Kiro CLI가 시작 시 읽을 수 있도록 ~/.bashrc 또는 ~/.zshrc에 추가하세요.",
         "step2Title": "2단계: chorus agents add 실행",
         "step2Tip": "chorus agents add은 Chorus의 skills, agents, steering 및 chorus MCP 서버를 ~/.kiro에 전역으로 설치하여 모든 디렉터리에서 Chorus를 사용할 수 있게 합니다. CHORUS_URL과 CHORUS_API_KEY는 환경 변수(1단계)에서 읽습니다. 다른 디렉터리에 설치하려면 실행 전에 KIRO_DIR을 설정하세요. 첫 번째 명령은 최신 Chorus CLI를 전역으로 설치합니다."
+      },
+      "agy": {
+        "step1Title": "1단계: Antigravity CLI 설치",
+        "step1Tip": "agy를 ~/.local/bin에 설치합니다. Chorus는 agy 1.5.25에서 테스트되었습니다. agy가 PATH에 있는지 확인하세요.",
+        "step2Title": "2단계: 모델 구성",
+        "step2Desc": "Chorus에서 사용하기 전에 agy가 모델을 호출할 수 있어야 합니다. agy를 처음 실행할 때 Google 계정으로 로그인하면 기본 Gemini 모델을 사용할 수 있습니다 — 자세한 내용은",
+        "step2Link": "Antigravity CLI 연결 가이드(CONNECT_AGY.md)",
+        "step3Title": "3단계: chorus agents add 실행",
+        "step3Tip": "chorus agents add --agents agy는 agy plugin install로 Chorus 플러그인(skills, 읽기 전용 리뷰어, 세션 hooks)을 설치한 뒤 agy mcp add로 Chorus MCP 서버를 전역 등록합니다. agy는 MCP 설정의 환경 변수를 확장하지 않으므로 키는 ~/.gemini/config/mcp_config.json에 저장되며, 설치 프로그램이 이 파일의 권한을 0600으로 설정합니다. 모델 설정(config.json)은 수정하지 않습니다.",
+        "step4Title": "4단계(선택): 데몬이 agy를 깨우도록 설정",
+        "step4Tip": "매 웨이크마다 agy를 stream-json 입출력으로 헤드리스 실행하고, idea별로 같은 대화를 이어갑니다. Chorus MCP 등록은 전역이므로 한 머신에는 하나의 agy Chorus ID만 사용할 수 있습니다."
       },
       "hermes": {
         "step1Title": "1단계: Hermes Agent 설치",
@@ -1623,7 +1914,9 @@
     "clientKiro": "Kiro",
     "clientDsh": "DeepSeek Harness",
     "clientPi": "Pi",
+    "clientTrae": "TRAE CLI",
     "clientHermes": "Hermes",
+    "clientAgy": "Antigravity CLI",
     "clientUnknown": "알 수 없는 클라이언트",
     "uptimeMonoDays": "{days}일 {time}",
     "mobileBack": "연결",
@@ -1711,6 +2004,13 @@
     "mobileBack": "대화",
     "conversationAdHoc": "대화 {id}",
     "conversationIdea": "아이디어 {id}",
+    "childSession": {
+      "task": "작업: {title}",
+      "review": "검토: {title}",
+      "swarm": "워커 {worker} · 시도 {attempt}",
+      "instructionNote": "아이디어 대화에서 지시를 보내세요. 이 하위 대화는 작업 또는 검토용입니다.",
+      "swarmNoIndex": "워커 · 시도 {attempt}"
+    },
     "badgeIdea": "아이디어",
     "running": "실행 중",
     "runningElapsedLabel": "이번 실행 시작 후 경과 시간",
@@ -1733,6 +2033,9 @@
     "triggerElaborationVerified": "확인됨",
     "triggerStartDevelopment": "개발",
     "triggerYoloRequested": "Yolo",
+    "triggerSwarmWorker": "Swarm 워커",
+    "triggerSwarmRunCompleted": "Swarm 완료",
+    "triggerSwarmRequested": "Swarm 요청",
     "triggerUnknown": "턴",
     "turnLabel": "{seq}번째 턴",
     "usageBadgeLabel": "{total} tok",
@@ -1789,7 +2092,17 @@
     "detailHost": "호스트",
     "detailStarted": "시작 시각",
     "copySessionId": "세션 ID 복사",
-    "sessionIdCopied": "복사됨!"
+    "sessionIdCopied": "복사됨!",
+    "triggerCliSession": "터미널",
+    "runningInTerminal": "터미널에서 실행 중",
+    "statusInTerminal": "터미널",
+    "turnStatusInTerminal": "터미널",
+    "turnCliSessionNote": "터미널에서 실행 중입니다. 출력은 동기화되는 대로 여기에 표시됩니다.",
+    "turnQueuedForTerminal": "대기 중 — 터미널 세션이 끝나면 전달됩니다",
+    "turnNotContinuableNote": "전달되지 않음 — 이 대화는 Chorus에서 이어갈 수 없습니다.",
+    "sendQueuedNote": "터미널에서 실행 중 — 지금 보내는 메시지는 대기열에 들어가 터미널 세션이 끝나면 전달됩니다.",
+    "sendUnboundNote": "이 대화의 원래 머신과 디렉터리에서 이 에이전트의 Chorus 데몬이 실행되고 있지 않습니다. 이어가려면 그곳에서 데몬을 시작하세요.",
+    "sendNotContinuableNote": "이 대화는 Chorus에서 이어갈 수 없습니다 — 터미널에서 시작할 때 에이전트 세션을 식별하지 못했습니다."
   },
   "agentPresence": {
     "online": "온라인",
@@ -1862,16 +2175,38 @@
     "title": "실행할 작업 디렉터리를 선택하세요",
     "subtitle": "{name}은(는) 호스트 {hosts}대에서 인스턴스 {count}개로 온라인 상태입니다. 고정하고 깨울 인스턴스를 선택하세요.",
     "confirm": "고정하고 계속",
-    "cancel": "취소", "browseAnother": "다른 디렉터리 찾아보기", "registeredDirectories": "등록된 디렉터리", "useOnce": "이 작업에만 사용"
+    "cancel": "취소",
+    "browseAnother": "다른 디렉터리 찾아보기",
+    "registeredDirectories": "등록된 디렉터리",
+    "useOnce": "이 작업에만 사용"
   },
   "directoryBrowser": {
-    "chooseHost": "호스트 선택", "unknownHost": "알 수 없는 호스트", "chooseDirectorySource": "작업 디렉터리 소스 선택", "daemonCwd": "Daemon 작업 디렉터리", "configuredCwd": "Daemon 구성 디렉터리", "customCwd": "이 호스트의 다른 디렉터리", "pathPrefix": "디렉터리 경로 접두사", "pathPlaceholder": "/home/user/project",
-    "browseRoot": "탐색 루트", "loadingRoots": "허용된 루트를 불러오는 중…", "loadingCandidates": "디렉터리 제안을 불러오는 중", "parent": "상위 디렉터리로 이동",
-    "browse": "디렉터리 찾아보기", "noHosts": "이 Agent에 온라인 호스트가 없습니다.", "empty": "일치하는 디렉터리가 없습니다.", "selection": "선택한 디렉터리",
+    "chooseHost": "호스트 선택",
+    "unknownHost": "알 수 없는 호스트",
+    "chooseDirectorySource": "작업 디렉터리 소스 선택",
+    "daemonCwd": "Daemon 작업 디렉터리",
+    "configuredCwd": "Daemon 구성 디렉터리",
+    "customCwd": "이 호스트의 다른 디렉터리",
+    "pathPrefix": "디렉터리 경로 접두사",
+    "pathPlaceholder": "/home/user/project",
+    "browseRoot": "탐색 루트",
+    "loadingRoots": "허용된 루트를 불러오는 중…",
+    "loadingCandidates": "디렉터리 제안을 불러오는 중",
+    "parent": "상위 디렉터리로 이동",
+    "browse": "디렉터리 찾아보기",
+    "noHosts": "이 Agent에 온라인 호스트가 없습니다.",
+    "empty": "일치하는 디렉터리가 없습니다.",
+    "selection": "선택한 디렉터리",
     "errors": {
-      "HOST_OFFLINE": "선택한 호스트가 오프라인입니다. 다른 호스트를 선택하세요.", "TIMEOUT": "호스트가 응답하지 않았습니다. 다시 시도하세요.", "INVALID_PATH": "유효한 절대 경로를 입력하세요.",
-      "OUTSIDE_ROOT": "이 경로는 호스트에서 허용한 탐색 루트 밖에 있습니다.", "NOT_DIRECTORY": "선택한 경로가 디렉터리가 아닙니다.", "ACCESS_DENIED": "Daemon이 이 디렉터리에 접근할 수 없습니다.",
-      "STALE_TARGET": "선택이 만료되었습니다. 다시 찾아 선택하세요.", "LIMIT_EXCEEDED": "일치 항목이 너무 많습니다. 더 구체적인 접두사를 입력하세요.", "INTERNAL_ERROR": "디렉터리를 불러올 수 없습니다. 다시 시도하세요."
+      "HOST_OFFLINE": "선택한 호스트가 오프라인입니다. 다른 호스트를 선택하세요.",
+      "TIMEOUT": "호스트가 응답하지 않았습니다. 다시 시도하세요.",
+      "INVALID_PATH": "유효한 절대 경로를 입력하세요.",
+      "OUTSIDE_ROOT": "이 경로는 호스트에서 허용한 탐색 루트 밖에 있습니다.",
+      "NOT_DIRECTORY": "선택한 경로가 디렉터리가 아닙니다.",
+      "ACCESS_DENIED": "Daemon이 이 디렉터리에 접근할 수 없습니다.",
+      "STALE_TARGET": "선택이 만료되었습니다. 다시 찾아 선택하세요.",
+      "LIMIT_EXCEEDED": "일치 항목이 너무 많습니다. 더 구체적인 접두사를 입력하세요.",
+      "INTERNAL_ERROR": "디렉터리를 불러올 수 없습니다. 다시 시도하세요."
     }
   },
   "graph": {
@@ -2089,5 +2424,791 @@
       "closed": "그룹 표시는 명시적 구성원과 프로젝트 접근 권한이 있는 방문자로 제한됩니다.",
       "unchanged": "그룹 표시 범위는 변경되지 않습니다."
     }
+  },
+  "workspaceUsers": {
+    "title": "워크스페이스 사용자",
+    "description": "로컬 계정과 워크스페이스 관리자 권한을 관리합니다. 사용자를 삭제해도 과거 소유자 정보는 유지됩니다.",
+    "deniedTitle": "사용자 관리를 사용할 수 없습니다",
+    "deniedDescription": "로컬 인증 워크스페이스에서는 활성 로컬 계정을 가진 워크스페이스 관리자만 사용자를 관리할 수 있습니다. 접근 권한이 필요하면 워크스페이스 관리자에게 문의하세요.",
+    "backToSettings": "설정으로 돌아가기",
+    "loading": "사용자 로딩 중…",
+    "retry": "다시 시도",
+    "empty": "이 워크스페이스에 사용자가 없습니다.",
+    "noName": "미설정",
+    "operationSucceeded": "사용자가 업데이트되었습니다.",
+    "actionsFor": "{username} 사용자 작업",
+    "fields": {
+      "username": "사용자 이름",
+      "name": "표시 이름",
+      "email": "이메일",
+      "role": "역할",
+      "status": "상태",
+      "actions": "작업"
+    },
+    "roles": {
+      "admin": "워크스페이스 관리자",
+      "member": "구성원"
+    },
+    "statuses": {
+      "invited": "초대됨",
+      "active": "활성",
+      "disabled": "비활성",
+      "deleted": "삭제됨"
+    },
+    "actions": {
+      "invite": "사용자 초대",
+      "edit": "사용자 수정",
+      "grant": "워크스페이스 관리자 권한 부여",
+      "revoke": "워크스페이스 관리자 권한 회수",
+      "disable": "사용자 비활성화",
+      "enable": "사용자 활성화",
+      "reset": "비밀번호 재설정",
+      "reinvite": "초대 재발급",
+      "remove": "사용자 삭제"
+    },
+    "confirmations": {
+      "grant": "{username} 사용자에게 워크스페이스의 모든 로컬 사용자를 관리할 권한을 부여하시겠습니까? 이 변경으로 해당 사용자의 기존 세션이 무효화됩니다.",
+      "revoke": "{username} 사용자의 워크스페이스 관리자 권한을 회수하시겠습니까? 이 변경으로 해당 사용자의 기존 세션이 무효화됩니다. 관리 권한을 행사할 수 있는 마지막 관리자의 권한은 회수할 수 없습니다.",
+      "disable": "{username} 사용자를 비활성화하시겠습니까? 해당 사용자의 세션, 인증 링크 및 소유한 에이전트 API 키를 통한 접근이 차단됩니다. 관리 권한을 행사할 수 있는 마지막 관리자는 비활성화할 수 없습니다.",
+      "enable": "{username} 사용자를 활성화하시겠습니까? 설정된 비밀번호로 로그인할 수 있지만, 이전에 무효화된 세션은 계속 유효하지 않습니다.",
+      "reset": "{username} 사용자의 비밀번호 재설정 링크를 발급하시겠습니까? 이전 링크와 세션은 무효화됩니다. 새 링크를 신뢰할 수 있는 경로로 전달하세요.",
+      "reinvite": "{username} 사용자에게 새 초대를 발급하시겠습니까? 이전 초대 링크는 더 이상 사용할 수 없습니다.",
+      "remove": "{username} 사용자를 삭제하시겠습니까? 로그인, 인증 링크 및 소유한 에이전트 API 키를 통한 접근이 차단됩니다. 과거 배정 내역과 활동은 유지됩니다. 이 작업은 되돌릴 수 없으며, 관리 권한을 행사할 수 있는 마지막 관리자는 삭제할 수 없습니다."
+    },
+    "inviteDescription": "초대 상태의 계정과 만료 기한이 있는 링크를 만듭니다. 링크는 직접 전달해야 하며 이메일은 자동으로 발송되지 않습니다.",
+    "editDescription": "계정 정보를 업데이트합니다. 초대된 사용자의 사용자 이름이나 이메일을 수정하면 초대 링크가 교체됩니다. 새 링크를 초대 대상자에게 공유하세요.",
+    "usernameHint": "ASCII 영문자, 숫자, 마침표, 밑줄 또는 하이픈으로 3~64자. @는 사용할 수 없습니다. 사용자 이름과 이메일은 이 워크스페이스 내에서 고유해야 합니다.",
+    "nameHint": "선택 사항입니다. 수정 시 비워 두면 기존 표시 이름이 유지됩니다.",
+    "pageSize": "페이지당 행 수",
+    "pagination": "{page} / {pages}페이지 · 사용자 {total}명",
+    "previous": "이전",
+    "next": "다음",
+    "cancel": "취소",
+    "saving": "저장 중…",
+    "save": "저장",
+    "confirm": "확인",
+    "close": "닫기",
+    "inviteLinkTitle": "초대 링크가 발급되었습니다",
+    "resetLinkTitle": "비밀번호 재설정 링크가 발급되었습니다",
+    "linkDescription": "이 일회용 링크를 복사하여 신뢰할 수 있는 경로로 전달하세요. 이메일은 발송되지 않았습니다. 링크를 재발급하면 이전 링크는 무효화됩니다.",
+    "issuedLink": "인증 링크",
+    "expiresAt": "만료: {date}",
+    "copyLink": "링크 복사",
+    "copied": "링크가 복사되었습니다.",
+    "copyFailed": "링크를 복사하지 못했습니다. 위의 링크를 선택하여 직접 복사하세요.",
+    "errors": {
+      "lastAdmin": "관리 권한을 행사할 수 있는 마지막 워크스페이스 관리자는 권한을 회수하거나 비활성화 또는 삭제할 수 없습니다. 먼저 다른 관리자를 활성화하세요.",
+      "duplicate": "해당 사용자 이름이나 이메일은 이 워크스페이스에서 이미 사용 중입니다. 다른 정보를 입력하세요.",
+      "acceptFirst": "이 사용자를 활성화하려면 먼저 초대를 수락하고 비밀번호를 설정해야 합니다.",
+      "notFound": "이 사용자는 더 이상 존재하지 않거나 사용할 수 없습니다. 목록을 새로 고친 후 다시 시도하세요.",
+      "invalidInput": "사용자 이름, 유효한 이메일 및 표시 이름(최대 200자)을 확인한 후 다시 시도하세요. 작업은 사용자의 현재 상태에 맞아야 합니다.",
+      "operationFailed": "작업을 완료하지 못했습니다. 연결을 확인하고 사용자 목록을 새로 고친 후 다시 시도하세요.",
+      "loadFailed": "사용자를 불러오지 못했습니다. 연결을 확인한 후 다시 시도하세요.",
+      "accessFailed": "사용자 관리 접근 권한을 확인하지 못했습니다. 연결을 확인한 후 다시 시도하세요."
+    }
+  },
+  "pending": {
+    "title": "대기 중",
+    "subtitle": "프로젝트 전체에서 현재 처리를 기다리고 있는 항목입니다. 처리되면 자동으로 사라집니다.",
+    "tabs": {
+      "all": "전체",
+      "approvals": "승인",
+      "elaboration": "요구사항 정리",
+      "execution": "실행 예외"
+    },
+    "filter": {
+      "project": "프로젝트로 필터",
+      "allProjects": "모든 프로젝트",
+      "unknownProject": "기타 프로젝트"
+    },
+    "empty": {
+      "title": "기다리고 있는 항목이 없습니다",
+      "description": "승인, 검수, 요구사항 정리 질문, 에이전트 실행 예외가 여기에 표시됩니다.",
+      "filtered": "현재 필터와 일치하는 대기 항목이 없습니다."
+    },
+    "type": {
+      "proposal_pending": "제안 승인",
+      "task_to_verify": "작업 검수",
+      "elaboration_pending": "요구사항 정리",
+      "exec_interrupted": "실행 중단",
+      "exec_failed_turn": "깨우기 실패",
+      "agent_offline": "에이전트 오프라인",
+      "swarm_plan_pending": "Swarm 계획"
+    },
+    "waiting": {
+      "justNow": "대기 1분 미만",
+      "minutes": "{count}분 대기 중",
+      "hours": "{count}시간 대기 중",
+      "days": "{count}일 대기 중"
+    },
+    "reason": {
+      "proposalPending": "제안이 제출되어 승인을 기다리고 있습니다",
+      "taskToVerify": "{acTotal, plural, =0 {검수 요청됨} other {검수 요청됨 · 인수 기준 {acPassed}/{acTotal} 통과}}",
+      "elaborationPending": "{roundNumber}차 요구사항 정리 질문이 답변을 기다리고 있습니다",
+      "execInterrupted": "{agentName}의 실행이 중단되었습니다 ({interruptedReason, select, user {사용자가 중지} crash {에이전트 충돌} other {원인 불명}})",
+      "execFailedTurn": "{agentName} 깨우기에 실패했습니다{errorCode, select, none {} other { ({errorCode})}}",
+      "agentOffline": "{agentName}이(가) 오프라인 상태이며 할당된 미완료 작업이 {stalledItems}개 있습니다",
+      "swarmPlanPending": "{agentName}이(가) {mode, select, writable {쓰기 가능} other {읽기 전용}} Swarm(워커 {workers}개)을 제안했습니다: {goal}"
+    },
+    "evidence": {
+      "drafts": "초안",
+      "sourceIdea": "원본 아이디어",
+      "acceptanceCriteria": "인수 기준",
+      "proposal": "제안",
+      "elaboration": "요구사항 정리",
+      "execution": "실행",
+      "session": "세션",
+      "agent": "에이전트",
+      "swarmPlan": "Swarm 계획"
+    },
+    "actor": "{name} 님으로부터",
+    "unknownActor": "알 수 없음",
+    "untitled": "제목 없음",
+    "evidenceLabel": "근거:",
+    "impact": {
+      "tasks": "작업 {count}개",
+      "documents": "문서 {count}개",
+      "unblockedTasks": "작업 {count}개 차단 해제",
+      "stalledItems": "정체 항목 {count}개",
+      "ideaCanProceed": "아이디어 진행 가능",
+      "workers": "워커 {count}개"
+    },
+    "actions": {
+      "approve": "승인",
+      "reject": "거절",
+      "verify": "검수",
+      "reopen": "다시 열기",
+      "answerElaboration": "질문에 답변",
+      "openSession": "세션 열기",
+      "open": "열기",
+      "confirmSwarm": "Swarm 확인",
+      "cancelSwarm": "계획 취소",
+      "openSwarm": "Swarm 열기"
+    },
+    "dialog": {
+      "approveTitle": "제안 승인",
+      "approveDescription": "\"{title}\"을(를) 승인하시겠습니까? 초안이 실제 문서와 작업으로 생성됩니다.",
+      "rejectTitle": "제안 거절",
+      "rejectDescription": "\"{title}\"을(를) 거절하고 초안으로 되돌립니다.",
+      "verifyTitle": "작업 검수",
+      "verifyDescription": "\"{title}\"을(를) 완료로 표시합니다. 필수 인수 기준이 모두 통과되어야 합니다.",
+      "verifyDescriptionGeneric": "이 작업을 완료로 표시합니다. 필수 인수 기준이 모두 통과되어야 합니다.",
+      "reopenTitle": "작업 다시 열기",
+      "reopenDescription": "\"{title}\"을(를) 진행 중으로 되돌립니다.",
+      "reasonLabel": "사유 (필수)",
+      "noteLabel": "메모 (선택)",
+      "reasonPlaceholder": "변경이 필요한 부분을 설명하세요…",
+      "notePlaceholder": "메모 추가…",
+      "cancel": "취소",
+      "processing": "처리 중…",
+      "swarmConfirmTitle": "Swarm 계획 확인",
+      "swarmConfirmDescription": "“{title}”에 제안된 Swarm을 시작할까요? 시작 전에 서버가 계획 버전과 대상을 다시 확인합니다.",
+      "swarmCancelTitle": "Swarm 계획 취소",
+      "swarmCancelDescription": "“{title}”에 제안된 Swarm을 취소할까요? 워커는 실행되지 않습니다."
+    },
+    "toast": {
+      "approve_proposal": "제안이 승인되었습니다",
+      "reject_proposal": "제안이 거절되었습니다",
+      "verify_task": "작업이 검수되었습니다",
+      "reopen_task": "작업이 다시 열렸습니다",
+      "noteFailed": "작업은 다시 열렸지만 메모를 게시하지 못했습니다.",
+      "confirm_swarm_plan": "Swarm 계획이 확인되어 실행을 시작합니다",
+      "cancel_swarm_plan": "Swarm 계획이 취소되었습니다"
+    },
+    "stale": "이 항목은 연 이후에 변경되었습니다. 목록을 새로 고쳤으니 다시 확인해 주세요.",
+    "actionFailed": "작업에 실패했습니다. 다시 시도해 주세요.",
+    "scope": {
+      "documents": "문서 초안 {count}개",
+      "tasks": "작업 초안 {count}개",
+      "noDocuments": "문서 초안 없음",
+      "noTasks": "작업 초안 없음",
+      "acCount": "기준 {count}개",
+      "updated": {
+        "justNow": "방금 업데이트됨",
+        "minutes": "{count}분 전 업데이트",
+        "hours": "{count}시간 전 업데이트",
+        "days": "{count}일 전 업데이트"
+      },
+      "noCriteria": "인수 기준 없음",
+      "acPassed": "인수 기준 {passed}/{total} 통과",
+      "requiredUnmet": "필수 기준 {count}개가 아직 통과되지 않았습니다",
+      "requiredMet": "모든 필수 기준이 통과되었습니다",
+      "loading": "범위 불러오는 중…",
+      "loadFailed": "범위 세부 정보를 불러올 수 없습니다."
+    },
+    "docType": {
+      "prd": "PRD",
+      "spec": "명세",
+      "design": "디자인",
+      "tech_design": "기술 설계",
+      "adr": "ADR",
+      "guide": "가이드",
+      "note": "노트",
+      "report": "보고서",
+      "other": "기타"
+    },
+    "priority": {
+      "low": "낮음",
+      "medium": "보통",
+      "high": "높음"
+    }
+  },
+  "swarm": {
+    "useSwarm": "Swarm 사용",
+    "loading": "불러오는 중…",
+    "none": "—",
+    "sep": " · ",
+    "theAgent": "에이전트",
+    "aWorker": "한 워커",
+    "workerLabel": "워커 {index}",
+    "targetType": {
+      "task": "태스크",
+      "proposal": "제안",
+      "idea": "아이디어"
+    },
+    "mode": {
+      "readonly": "읽기 전용",
+      "writable": "쓰기 가능"
+    },
+    "health": {
+      "waiting_agent": "에이전트 대기 중",
+      "needs_confirmation": "확인이 필요합니다",
+      "running": "실행 중",
+      "attention": "조치 필요",
+      "finishing": "마무리 중",
+      "done": "완료",
+      "done_with_failures": "일부 실패로 완료",
+      "failed": "실패",
+      "cancelled": "취소됨"
+    },
+    "workerState": {
+      "queued": "대기 중",
+      "running": "실행 중",
+      "attention": "조치 필요",
+      "done": "완료",
+      "failed": "실패",
+      "cancelled": "취소됨"
+    },
+    "attention": {
+      "stalled": "응답이 멈췄습니다. 회복되지 않으면 Chorus가 자동으로 다시 시도합니다.",
+      "offline": "담당 컴퓨터가 오프라인입니다. 다시 연결되면 작업이 재개됩니다.",
+      "waiting_daemon": "비어 있는 에이전트 컴퓨터가 맡기를 기다리고 있습니다.",
+      "retrying": "이전 시도가 일찍 끝나 다시 시도하고 있습니다."
+    },
+    "attemptStatus": {
+      "dispatched": "배정됨",
+      "received": "데몬 대기열에 있음",
+      "running": "실행 중",
+      "succeeded": "성공",
+      "failed": "실패",
+      "timed_out": "시간 초과",
+      "lost": "유실",
+      "cancelled": "취소됨",
+      "superseded": "대체됨"
+    },
+    "eventType": {
+      "plan_created": "계획 생성",
+      "plan_updated": "계획 수정",
+      "confirmed": "확인됨",
+      "dispatched": "배정",
+      "received": "데몬 수신",
+      "ack": "실행 시작",
+      "heartbeat_stalled": "하트비트 중단",
+      "progress": "진행",
+      "delivery_accepted": "결과물 수락",
+      "delivery_late": "늦은 결과물",
+      "delivery_verified": "커밋 검증됨",
+      "delivery_unverified": "커밋 검증 실패",
+      "worker_failed": "워커 실패",
+      "worker_cancelled": "워커 취소",
+      "retry": "재시도",
+      "no_capable_daemon": "사용 가능한 데몬 없음",
+      "budget_warning": "예산 경고",
+      "conflict": "충돌",
+      "delivery_rejected_stale": "만료된 토큰 거부",
+      "late_exit": "늦은 종료",
+      "worktree_busy": "워크트리 사용 중",
+      "completed": "모든 워커 종료",
+      "finalized": "최종 확정",
+      "worktree_retained": "워크트리 보존",
+      "cancelled": "실행 취소",
+      "worker_succeeded": "워커 성공",
+      "attempt_exited": "시도 종료",
+      "attempt_lost": "시도 유실",
+      "attempt_timed_out": "시도 시간 초과",
+      "request_created": "목표 요청됨",
+      "launched": "에이전트가 시작함",
+      "executor_revoked": "실행 에이전트 취소",
+      "swarm_delegation_dispatched": "위임됨",
+      "revoked_merge_authorized": "취소된 브랜치 병합 허용",
+      "revoked_branch_head": "보존 브랜치 검증됨",
+      "revoked_branch_unverified": "보존 브랜치 검증 실패"
+    },
+    "eligibility": {
+      "checking": "Swarm을 사용할 수 있는지 확인하는 중…",
+      "unavailable": "Swarm 사용 가능 여부를 확인할 수 없습니다",
+      "not_found": "이 항목을 사용할 수 없습니다",
+      "forbidden": "Swarm을 시작하려면 편집 권한이 필요합니다",
+      "no_agent_owner": "먼저 이 항목을 에이전트에게 배정하세요 — Swarm은 메인 에이전트에서 실행됩니다",
+      "no_root_idea": "이 항목은 아이디어에 연결되어 있지 않습니다",
+      "not_main_agent": "배정된 메인 에이전트만 여기서 Swarm을 제안할 수 있습니다",
+      "target_not_actionable": "이 항목은 닫혔거나 완료되었습니다"
+    },
+    "serverError": {
+      "generic": "Swarm 요청이 실패했습니다",
+      "stale_plan_version": "연 이후 계획이 변경되었습니다",
+      "target_not_actionable": "대상이 닫혔거나 완료되었습니다",
+      "no_agent_owner": "대상에 에이전트 소유자가 없습니다",
+      "invalid_plan": "계획이 유효하지 않습니다",
+      "idempotency_conflict": "이 요청은 이미 다른 실행에 사용되었습니다",
+      "forbidden": "이 작업을 할 권한이 없습니다",
+      "user_only": "사람 사용자만 이 작업을 할 수 있습니다",
+      "invalid_transition": "실행이 더 이상 이 작업을 허용하지 않는 상태입니다",
+      "writable_requires_yolo": "쓰기 가능 실행을 사용할 수 없습니다: 메인 에이전트의 데몬이 chorus 모드(읽기 전용 워커만)로 실행 중입니다. 읽기 전용을 사용하거나 데몬을 yolo 모드로 다시 시작하세요.",
+      "not_found": "Swarm 실행 또는 대상을 찾을 수 없습니다",
+      "not_main_agent": "메인 에이전트만 이 작업을 할 수 있습니다",
+      "no_capable_daemon": "메인 에이전트에 온라인 상태의 Swarm 지원 데몬이 없습니다",
+      "no_root_idea": "대상이 Idea에 연결되어 있지 않습니다",
+      "unauthorized": "세션이 만료되었습니다. 다시 로그인하세요",
+      "executor_not_same_owner": "워커는 메인 에이전트와 소유자가 같은 에이전트에서만 실행할 수 있습니다.",
+      "executor_not_in_pool": "해당 에이전트는 이 실행의 에이전트 풀에 없습니다.",
+      "executor_ineligible": "해당 에이전트는 여기서 실행할 수 없습니다(프로젝트 권한이 없거나 소유자가 비활성 상태).",
+      "revoked_merge_unconfirmed": "이 워커의 실행 에이전트가 취소되었습니다. 보존된 브랜치는 소유자가 허용한 후에만 병합할 수 있습니다.",
+      "revoked_branch_unverified": "보존된 브랜치에 아직 검증된 커밋이 없습니다(또는 변경되었습니다). 실행 에이전트의 데몬이 보고할 때까지 기다린 후 다시 검토하세요.",
+      "revoked_merge_unauthorized": "소유자가 검증된 커밋으로 이 보존된 브랜치를 병합하도록 허용하지 않았습니다."
+    },
+    "entry": {
+      "active": "Swarm · {health}",
+      "activeProgress": "Swarm · {health} {done}/{total}",
+      "startAnother": "다른 Swarm 시작",
+      "more": "Swarm 작업 더 보기",
+      "disabledSuffix": " — {reason}"
+    },
+    "section": {
+      "title": "Swarm",
+      "done": "{done}/{total}",
+      "tokens": "{tokens} 토큰",
+      "more": "Swarm 작업",
+      "showAll": "모두 보기 ({count})",
+      "showFewer": "접기"
+    },
+    "request": {
+      "goal": "Swarm이 무엇을 해야 하나요?",
+      "goalLabel": "목표",
+      "goalPlaceholder": "원하는 결과를 설명하세요. 에이전트가 병렬 작업으로 나눕니다.",
+      "tier": "예산",
+      "usd": "${usd}",
+      "noCap": "상한 없음",
+      "tierWithAmount": "{tier} · {amount}",
+      "hint": "작업을 나누는 방법, 워커 수(최대 {maxWorkers}명), 코드 수정 여부는 에이전트가 정합니다. 언제든지 취소할 수 있습니다.",
+      "planYourself": "직접 계획하기",
+      "submitted": "Swarm 요청을 에이전트에게 보냈습니다",
+      "waitingHint": "에이전트가 목표를 병렬 작업으로 나누고 예산 안에서 시작합니다.",
+      "tiers": {
+        "small": "소",
+        "medium": "중",
+        "large": "대",
+        "unlimited": "무제한"
+      }
+    },
+    "plan": {
+      "title": "Swarm 시작",
+      "description": "{target} “{title}”",
+      "confirmTitle": "Swarm 계획 검토",
+      "confirmDescription": "에이전트가 이 계획을 제안했습니다. 확인하면 시작됩니다.",
+      "noCapableDaemon": "지금은 Swarm을 실행할 수 있는 에이전트 컴퓨터가 온라인이 아닙니다. 그래도 시작할 수 있으며, 워커는 컴퓨터가 연결될 때까지 기다립니다.",
+      "writableUnavailable": "지금은 읽기 전용 Swarm만 가능합니다. 에이전트 컴퓨터가 워커의 코드 변경을 허용하지 않습니다.",
+      "mode": "워커 권한",
+      "modeHint": {
+        "readonly": "워커는 저장소를 읽고 결과를 보고합니다. 파일은 변경하지 않습니다.",
+        "writable": "각 워커는 자신의 브랜치에서 허용된 파일 범위 안에서 코드를 수정합니다."
+      },
+      "workers": "워커 {count}명",
+      "addWorker": "워커 추가",
+      "removeWorker": "워커 {index} 제거",
+      "workerGoal": "이 워커가 할 일",
+      "expectedOutput": "돌려받을 결과",
+      "writeScope": "변경할 수 있는 파일",
+      "writeScopePlaceholder": "한 줄에 경로 또는 glob 하나 (예: src/lib/**)",
+      "baseSha": "시작 커밋",
+      "baseShaPlaceholder": "예: 3f2c9ab",
+      "baseShaHint": "7~40자의 소문자 16진수.",
+      "limits": "제한",
+      "limitsSummary": "시도당 {timeout}분 · {attempts}회 시도 · 컴퓨터를 {wait}분 대기",
+      "timeoutMin": "시도당 시간(분)",
+      "maxAttempts": "워커당 시도 횟수",
+      "daemonWaitMin": "컴퓨터 대기(분)",
+      "problem": {
+        "goal": "Swarm이 할 일을 설명하세요.",
+        "workers": "워커를 한 명 이상 추가하세요.",
+        "tooManyWorkers": "Swarm의 워커는 최대 8명입니다.",
+        "workerFields": "모든 워커에는 할 일과 돌려받을 결과가 필요합니다.",
+        "timeout": "시도당 시간은 1~240분이어야 합니다.",
+        "attempts": "워커당 시도 횟수는 1~5회여야 합니다.",
+        "wait": "컴퓨터 대기 시간은 1~1440분이어야 합니다.",
+        "baseSha": "시작 커밋을 입력하세요(7~40자의 소문자 16진수).",
+        "writeScope": "코드를 변경하는 모든 워커에는 변경할 수 있는 파일이 필요합니다."
+      },
+      "version": "계획 v{version}",
+      "notPending": "이 계획은 더 이상 확인을 기다리지 않습니다.",
+      "start": "Swarm 시작",
+      "confirm": "확인 후 시작",
+      "cancelPlan": "계획 취소",
+      "close": "닫기",
+      "started": "Swarm을 시작했습니다",
+      "confirmed": "Swarm 계획을 확인했습니다",
+      "cancelled": "Swarm 계획을 취소했습니다"
+    },
+    "planSummary": {
+      "workerCount": "워커 {count}명",
+      "expects": "돌려줄 결과: {output}",
+      "scope": "변경 가능: {scope}",
+      "estimateBoth": "최대 {usd} · {tokens} 토큰",
+      "estimateUsd": "최대 {usd}",
+      "estimateTokens": "최대 {tokens} 토큰",
+      "estimateUnbounded": "예산 상한 없음 — 시간과 시도 횟수 제한만 적용됩니다",
+      "usdEnforced": "강제 적용",
+      "usdEstimate": "추정",
+      "usdEnforcedHint": "비용 상한이 강제됩니다. 시도마다 최대 한 번의 모델 호출만큼 초과할 수 있습니다.",
+      "usdEstimateHint": "이 에이전트는 비용 상한을 강제할 수 없으므로 금액은 추정치입니다.",
+      "limits": "시도당 {timeout} · 워커당 {attempts}회 시도 · 컴퓨터를 최대 {wait} 대기",
+      "baseSha": "시작 커밋"
+    },
+    "modal": {
+      "title": "Swarm",
+      "subtitle": "Swarm의 결과, 워커와 활동",
+      "refresh": "새로고침",
+      "back": "뒤로",
+      "listLabel": "Swarm 결과와 워커",
+      "reviewPlan": "계획 검토",
+      "openAgentSession": "{agent}의 세션 열기"
+    },
+    "header": {
+      "progress": "{total}개 중 {done}개 완료",
+      "waitingFor": "{duration} 대기 중",
+      "budgetPct": "예산의 {pct}%",
+      "tokens": "{tokens} 토큰",
+      "openTarget": "대상 열기"
+    },
+    "callout": {
+      "attention": {
+        "stalled": "{worker}의 응답이 멈췄습니다. Chorus가 자동으로 다시 시도합니다.",
+        "offline": "{worker}의 컴퓨터가 오프라인입니다. 다시 연결되면 재개됩니다.",
+        "waiting_daemon": "{worker}이(가) 비어 있는 에이전트 컴퓨터를 기다리고 있습니다.",
+        "retrying": "{worker}이(가) 일찍 끝나 다시 시도하고 있습니다."
+      },
+      "needsConfirmation": "{agent}이(가) 워커 {count}명의 계획을 제안했습니다. 검토하면 Swarm이 시작됩니다.",
+      "doneWithFailures": "워커 {count}명이 완료하지 못했습니다. 다른 결과는 아래에 있습니다.",
+      "showWorker": "워커 보기",
+      "showFailed": "실패한 워커 보기"
+    },
+    "nav": {
+      "result": "결과",
+      "progress": "진행 상황",
+      "workers": "워커 ({count})"
+    },
+    "result": {
+      "summary": "요약",
+      "noSummary": "에이전트가 이 Swarm의 요약을 작성하지 않았습니다.",
+      "copy": "요약 복사",
+      "copied": "요약을 복사했습니다",
+      "copyFailed": "요약을 복사할 수 없습니다",
+      "fromWorker": "워커 {index}에서",
+      "changes": "코드 변경",
+      "merged": "병합됨",
+      "conflict": "{worker}을(를) 병합할 수 없습니다",
+      "retained": "검토용으로 워커 브랜치 {count}개를 남겨 두었습니다",
+      "outputs": "워커 출력",
+      "cancelled": "이 Swarm은 취소되었습니다.",
+      "cancelledBecause": "취소됨: {reason}"
+    },
+    "progress": {
+      "waiting": "{agent}의 계획을 기다리는 중",
+      "expires": "만료",
+      "expiresIn": "{duration} 후",
+      "planExpiresIn": "아무도 확인하지 않으면 계획은 {duration} 후 만료됩니다.",
+      "finishing": "{agent}이(가) 결과를 검토하고 있습니다",
+      "autoFinalizeIn": "{duration} 후 자동으로 완료됩니다",
+      "latest": "워커별 최신 소식",
+      "queued": "시작을 기다리는 중입니다.",
+      "working": "작업 중…",
+      "plan": "계획"
+    },
+    "worker": {
+      "output": "출력",
+      "openSession": "세션 열기",
+      "noSession": "아직 세션이 없습니다",
+      "stillWorking": "아직 작업 중입니다. 워커가 결과를 돌려주면 여기에 표시됩니다.",
+      "noOutput": "출력이 없습니다.",
+      "reportedFailure": "실패 보고",
+      "failedBecause": "완료하지 못함: {reason}",
+      "retried": "{count}회 재시도",
+      "noAttempts": "아직 시작하지 않았습니다.",
+      "attempt": "시도 {attempt}",
+      "current": "현재",
+      "latestProgress": "최신 ({ago}): {text}"
+    },
+    "details": {
+      "title": "세부 정보",
+      "tokens": "토큰",
+      "budgetCounted": "예산에 반영된 토큰: {tokens}",
+      "usageBreakdown": "입력 {input} · 출력 {output} · 캐시 읽기 {cacheRead} · 캐시 쓰기 {cacheWrite}",
+      "unreportedNote": "{count}개 턴의 사용량이 아직 보고되지 않았습니다",
+      "noUsage": "아직 보고된 사용량이 없습니다.",
+      "caps": "시도당 상한: {tokens} 토큰 · {usd}",
+      "git": "브랜치와 커밋",
+      "branch": "브랜치",
+      "commit": "커밋",
+      "shaCheck": "커밋 검증",
+      "worktree": "워크트리",
+      "path": "경로",
+      "receivedAt": "수신",
+      "startedAt": "시작(ack)",
+      "lastHeartbeatAt": "마지막 하트비트",
+      "deadlineAt": "마감",
+      "endedAt": "종료",
+      "readonlyEnforcement": "읽기 전용 강제",
+      "budgetEnforcement": "예산 강제",
+      "credentialIsolation": "자격 증명 격리"
+    },
+    "signal": {
+      "connection": "데몬 연결",
+      "connectionNone": "아직 배정되지 않음",
+      "connectionUnknown": "이 상태를 볼 수 없습니다",
+      "online": "온라인",
+      "offline": "연결 오프라인",
+      "lastSeen": "마지막 확인 {ago}",
+      "liveness": "시도 활성 상태",
+      "lastHeartbeat": "하트비트 {ago}",
+      "delivery": "결과물"
+    },
+    "liveness": {
+      "awaiting_receipt": "아직 수신되지 않음",
+      "awaiting_ack": "수신됨, 시작 전",
+      "alive": "활성",
+      "stalled": "중단됨",
+      "ended": "종료됨"
+    },
+    "delivery": {
+      "none": "수락된 결과물 없음",
+      "accepted_succeeded": "수락됨 · 성공",
+      "accepted_failed": "수락됨 · 실패",
+      "late": "늦은 결과물 {count}개",
+      "lateOne": "늦음(수락되지 않음)"
+    },
+    "activityPanel": {
+      "title": "활동 ({count})",
+      "showAll": "모든 이벤트 보기",
+      "empty": "아직 아무 일도 없습니다.",
+      "workerAttempt": "워커 {index} · 시도 {attempt}"
+    },
+    "activity": {
+      "request_created": "Swarm이 요청되었습니다",
+      "launched": "에이전트가 작업을 계획하고 Swarm을 시작했습니다",
+      "confirmed": "계획이 확인되었습니다",
+      "retry": "{worker}을(를) 다시 시도하고 있습니다",
+      "heartbeat_stalled": "{worker}의 응답이 멈췄습니다",
+      "no_capable_daemon": "아직 작업을 맡을 에이전트 컴퓨터가 없습니다",
+      "budget_warning": "Swarm이 예산 한도에 가까워졌습니다",
+      "worker_succeeded": "{worker}이(가) 완료했습니다",
+      "worker_failed": "{worker}이(가) 완료하지 못했습니다",
+      "worker_cancelled": "{worker}이(가) 취소되었습니다",
+      "attempt_lost": "{worker}의 컴퓨터 연결이 끊겼습니다",
+      "attempt_timed_out": "{worker}의 시간이 초과되었습니다",
+      "conflict": "{worker}의 변경을 병합할 수 없습니다",
+      "worktree_retained": "{worker}의 브랜치를 검토용으로 남겨 두었습니다",
+      "completed": "모든 워커가 끝났고 에이전트가 결과를 검토하고 있습니다",
+      "finalized": "에이전트가 최종 결과를 작성했습니다",
+      "cancelled": "Swarm이 취소되었습니다",
+      "withReason": "{text}: {reason}",
+      "executor_revoked": "{worker}의 실행 에이전트가 권한을 잃었습니다",
+      "revoked_merge_authorized": "소유자가 {worker}의 보존된 브랜치 병합을 허용했습니다",
+      "revoked_branch_head": "데몬이 {worker}의 보존된 브랜치의 최종 커밋을 검증했습니다",
+      "revoked_branch_unverified": "데몬이 {worker}의 보존된 브랜치를 검증하지 못했습니다"
+    },
+    "cancel": {
+      "run": "실행 취소",
+      "worker": "이 워커 취소",
+      "runTitle": "이 Swarm 실행을 취소할까요?",
+      "runDescription": "완료되지 않은 모든 워커가 중지되고 자격 증명이 폐기됩니다.",
+      "workerTitle": "이 워커를 취소할까요?",
+      "workerDescription": "워커의 진행 중인 시도가 중단되고 자격 증명이 폐기됩니다.",
+      "keep": "계속 실행",
+      "confirm": "취소",
+      "runDone": "Swarm 실행이 취소되었습니다",
+      "workerDone": "워커가 취소되었습니다",
+      "request": "요청 취소",
+      "requestTitle": "이 스웜 요청을 취소할까요?",
+      "requestDescription": "메인 에이전트는 이를 계획하거나 시작하지 않습니다. 아직 아무것도 실행되지 않았습니다.",
+      "requestDone": "스웜 요청이 취소되었습니다"
+    },
+    "time": {
+      "never": "없음",
+      "secondsAgo": "{count}초 전",
+      "minutesAgo": "{count}분 전",
+      "hoursAgo": "{count}시간 전",
+      "seconds": "{count}초",
+      "minutes": "{count}분",
+      "hoursMinutes": "{hours}시간 {minutes}분",
+      "daysAgo": "{count}일 전",
+      "daysHours": "{days}일 {hours}시간"
+    },
+    "codes": {
+      "reason": {
+        "budget_exhausted": "예산을 모두 사용했습니다",
+        "budget_exceeded": "예산을 초과했습니다",
+        "attempts_exhausted": "시도 횟수를 모두 사용했습니다",
+        "no_capable_daemon_timeout": "제한 시간 안에 사용 가능한 daemon이 온라인되지 않았습니다",
+        "run_cancelled": "run이 취소되었습니다",
+        "worker_cancelled": "worker가 취소되었습니다",
+        "cancelled_from_pending": "확인 전에 취소되었습니다",
+        "target_not_actionable": "대상을 더 이상 처리할 수 없습니다",
+        "deadline_exceeded": "마감 시간이 지났습니다",
+        "heartbeat_stalled": "하트비트가 끊겼습니다",
+        "not_received": "daemon이 받지 못했습니다",
+        "other": "기타",
+        "connection_unreachable": "daemon 연결이 끊겼습니다",
+        "daemon_restart": "daemon이 재시작되었습니다",
+        "superseded": "새 attempt로 대체되었습니다",
+        "worktree_busy": "worktree가 사용 중입니다",
+        "not_a_git_repo": "작업 디렉터리가 git 저장소가 아닙니다",
+        "worktree_conflict": "worktree가 기존 것과 충돌합니다",
+        "base_sha_unavailable": "기준 커밋을 사용할 수 없습니다",
+        "sha_not_verified": "전달된 커밋을 검증할 수 없습니다",
+        "user": "사용자가 중지했습니다",
+        "crash": "프로세스가 중단되었습니다",
+        "user_cancelled": "사용자가 취소함",
+        "agent_cancelled": "에이전트가 취소함",
+        "declined_by_agent": "에이전트가 요청을 거절함",
+        "request_expired": "24시간 안에 시작되지 않음",
+        "plan_expired": "계획이 7일 이내에 확인되지 않음",
+        "queue_stalled": "데몬이 받았지만 시작하지 않음",
+        "aggregation_timeout": "메인 에이전트가 24시간 이내에 마무리하지 않음",
+        "worktree_dirty": "워크트리에 커밋되지 않은 변경 사항이 있음",
+        "start_head_diverged": "워크트리 HEAD가 더 이상 기준 커밋에서 파생되지 않음",
+        "writable_requires_yolo": "데몬이 chorus 모드(읽기 전용)로 실행 중입니다. 쓰기 가능 실행에는 yolo 모드 데몬이 필요합니다",
+        "executor_revoked": "실행 에이전트의 권한이 취소되었습니다",
+        "executor_repo_mismatch": "실행 에이전트가 메인 에이전트의 저장소에 없습니다",
+        "no_capable_daemon": "사용 가능한 에이전트 컴퓨터가 없습니다",
+        "project_access_lost": "프로젝트 권한을 잃었습니다"
+      },
+      "worktree": {
+        "active": "사용 중",
+        "merged": "병합됨",
+        "retained": "보존됨",
+        "removed": "삭제됨"
+      },
+      "readonly": {
+        "harness_sandbox": "하네스 샌드박스",
+        "tool_denylist": "도구 차단 목록",
+        "credential_only": "자격 증명만"
+      },
+      "budget": {
+        "harness_native": "기본 상한",
+        "probe": "사용량 프로브",
+        "advisory": "경고만"
+      },
+      "isolation": {
+        "full": "완전",
+        "best_effort": "최선 노력"
+      },
+      "unknown": "코드 {code}",
+      "shaVerification": {
+        "pending": "검증 대기",
+        "verified": "검증됨",
+        "unverified": "검증되지 않음"
+      }
+    },
+    "sessionLink": {
+      "partOf": "소속 Swarm: {goal}"
+    },
+    "theAgentSubject": "에이전트",
+    "executor": {
+      "label": "실행 에이전트",
+      "unknown": "알 수 없는 에이전트",
+      "kind": {
+        "research": "조사",
+        "development": "개발",
+        "review": "리뷰"
+      },
+      "source": {
+        "plan": "지정",
+        "recommended": "추천",
+        "default": "기본"
+      },
+      "enforcement": "읽기 전용: {readonly} · 예산: {budget}",
+      "enforcementPending": "시작 후 제약 수준 표시",
+      "reconfirm": "이 계획 버전에서 실행 에이전트가 변경되었습니다. 실행 전에 다시 확인하세요.",
+      "enforcementWritable": "쓰기 가능 · 예산: {budget}",
+      "teamRole": "Team 역할",
+      "kindLabel": "Worker 유형"
+    },
+    "agents": {
+      "title": "에이전트",
+      "hint": "워커는 선택한 에이전트에서 실행될 수 있습니다. 담당자는 항상 포함됩니다.",
+      "selected": "에이전트 {count}개 선택됨",
+      "loading": "에이전트를 불러오는 중…",
+      "teamPaused": "이 아이디어의 Team이 일시 중지되어 모든 워커를 담당자가 실행합니다.",
+      "group": {
+        "assignee": "담당자",
+        "worker": "Team · 워커",
+        "development": "Team · 개발",
+        "review": "Team · 리뷰",
+        "product": "Team · 프로덕트",
+        "other": "내 다른 에이전트"
+      },
+      "online": "온라인",
+      "offline": "오프라인",
+      "fixed": "항상 포함",
+      "capable": "swarm 지원",
+      "notCapable": "swarm 미지원",
+      "load": "{count, plural, =0 {대기 중} other {#개 실행 중}}",
+      "reason": {
+        "ineligible": "여기서 실행할 수 없음: 프로젝트 권한이 없거나 소유자가 비활성 상태입니다",
+        "offline": "오프라인: 이 에이전트의 데몬을 시작해야 선택할 수 있습니다",
+        "not_capable": "데몬이 이 모드의 swarm 워커를 실행할 수 없습니다"
+      }
+    },
+    "diagnostic": {
+      "title": "종료 진단",
+      "exitCode": "종료 코드 {code}",
+      "signal": "시그널 {signal}"
+    },
+    "revoked": {
+      "title": "실행 에이전트 권한 취소 후 보존된 브랜치",
+      "description": "실행 에이전트가 {branch}에서 작업을 시작한 뒤 권한을 잃었습니다. 브랜치와 워크트리는 보존되며 소유자가 허용하지 않으면 병합되지 않습니다.",
+      "merge": "병합 허용",
+      "confirmTitle": "이 브랜치 병합을 허용할까요?",
+      "confirmDescription": "메인 에이전트가 실행을 마무리할 때 {worker}의 {branch}에서 커밋 {sha}를 병합할 수 있게 됩니다. 이 커밋만 병합할 수 있습니다. 이 작업은 나중에 권한이 취소된 실행 에이전트가 한 것이므로 먼저 검토하세요.",
+      "keep": "병합하지 않음",
+      "confirmed": "병합을 허용했습니다. 메인 에이전트가 실행을 마무리할 때 이 커밋을 병합합니다.",
+      "confirmedBadge": "병합 허용됨",
+      "ownerOnly": "메인 에이전트의 소유자만 이 병합을 허용할 수 있습니다.",
+      "closed": "이 실행은 더 이상 브랜치를 병합할 수 없습니다.",
+      "finalizeNote": "병합을 허용해도 지금 바로 병합되지는 않습니다. 메인 에이전트가 실행을 마무리할 때 허용된 커밋을 직접 병합합니다.",
+      "verifiedSha": "검증된 커밋: {sha}",
+      "pending": "실행 에이전트의 데몬이 브랜치의 최종 커밋을 보고하기를 기다리는 중입니다. 검증된 후 병합을 허용할 수 있습니다.",
+      "noCommits": "이 브랜치에는 실행의 기준 커밋 이후 커밋이 없으므로 병합할 내용이 없습니다."
+    }
+  },
+  "ideaTeamSection": {
+    "title": "Team",
+    "state": {
+      "active": "활성",
+      "paused": "일시 중지",
+      "unmanaged": "관리 안 됨"
+    },
+    "pausedBecause": "일시 중지: {reason}",
+    "reason": {
+      "orchestrator_ineligible": "오케스트레이터가 더 이상 이 프로젝트의 아이디어를 편집할 수 없습니다",
+      "unknown": "알 수 없는 이유"
+    },
+    "orchestrator": "오케스트레이터",
+    "productDelegate": "프로덕트 위임",
+    "noProductDelegate": "위임 안 됨",
+    "none": "없음",
+    "onlinePerRole": "역할별 온라인 에이전트",
+    "onlineCount": "{online}/{total} 온라인",
+    "unmanagedHint": "이 아이디어는 Team이 관리하지 않습니다. swarm 실행 에이전트 추천은 여전히 이 프로젝트의 내 Team에서 가져옵니다."
   }
 }

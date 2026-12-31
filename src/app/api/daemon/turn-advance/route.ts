@@ -30,6 +30,9 @@ import {
   DAEMON_REPORTABLE_INTERRUPT_REASONS,
   advanceTurnForWake,
 } from "@/services/daemon-session.service";
+import { normalizeTokenUsage, tokenUsageBodySchema } from "@/lib/token-usage-schema";
+import { retryOnWriteConflict } from "@/lib/prisma-retry";
+import { emitSwarmSessionUsageChanged } from "@/services/swarm-run.service";
 
 // Body: the connection reporting the advance, the session business key, the target
 // status, and the OPTIONAL wake-triggering entity (for the weak executionUuid link).
@@ -72,18 +75,7 @@ const bodySchema = z
     // non-negative ints (nullable — a backend fills only what it can report); `model` is a
     // bounded string; `source` names the producing backend. Meaningful only on a terminal
     // edge — the service persists it on → ended/interrupted and ignores it on → running.
-    // `.strict()` rejects unknown keys so a malformed/oversized blob can't ride through.
-    usage: z
-      .object({
-        inputTokens: z.number().int().nonnegative().nullish(),
-        outputTokens: z.number().int().nonnegative().nullish(),
-        cacheCreationTokens: z.number().int().nonnegative().nullish(),
-        cacheReadTokens: z.number().int().nonnegative().nullish(),
-        model: z.string().max(200).nullish(),
-        source: z.string().min(1).max(60),
-      })
-      .strict()
-      .nullish(),
+    usage: tokenUsageBodySchema.nullish(),
   })
   .refine((b) => b.status === "interrupted" || b.interruptedReason == null, {
     message: "interruptedReason is only valid with status=interrupted",
@@ -152,7 +144,13 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     return errors.notFound("Connection");
   }
 
-  const result = await advanceTurnForWake({
+  // Workers and the main turn of a swarm run advance concurrently, so the Serializable
+  // exact-wake advance can lose a write conflict (P2034). It rolled back, and a repeated
+  // report for the SAME turnUuid is idempotent, so retry it (bounded, with backoff)
+  // instead of surfacing a 500. Only retry when the report names its turn: the legacy
+  // no-turnUuid path picks "the next pending turn", so a retry after a partial commit
+  // there could advance a different turn.
+  const advance = () => advanceTurnForWake({
     companyUuid: auth.companyUuid,
     agentUuid: auth.actorUuid,
     connectionUuid,
@@ -171,20 +169,9 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     interruptedReason: interruptedReason ?? undefined,
     relayError: transcriptRelayError ?? undefined,
     wakeError: wakeError ?? undefined,
-    // Normalize the Zod-parsed usage (optional fields are number|null|undefined) into the
-    // clean TokenUsage shape (number|null) the service persists — undefined → null so the
-    // stored JSON has an explicit null for a field the backend didn't report.
-    usage: usage
-      ? {
-          inputTokens: usage.inputTokens ?? null,
-          outputTokens: usage.outputTokens ?? null,
-          cacheCreationTokens: usage.cacheCreationTokens ?? null,
-          cacheReadTokens: usage.cacheReadTokens ?? null,
-          model: usage.model ?? null,
-          source: usage.source,
-        }
-      : undefined,
+    usage: usage ? normalizeTokenUsage(usage) : undefined,
   });
+  const result = turnUuid ? await retryOnWriteConflict(advance) : await advance();
 
   if (!result.ok) {
     if (result.reason === "invalid_operation_payload") {
@@ -203,6 +190,10 @@ export const POST = withErrorHandler(async (request: NextRequest) => {
     // 404 (not 403) — non-disclosure, indistinguishable from a non-existent session/turn.
     return errors.notFound("Turn");
   }
+
+  // A swarm worker's usage lands here, usually after the run already completed: tell the
+  // run's drawer / modal to re-read it.
+  if (status !== "running") await emitSwarmSessionUsageChanged(auth.companyUuid, sessionId);
 
   return success({ turn: result.turn });
 });

@@ -19,6 +19,7 @@ import {
   LogOut,
   Menu,
   Network,
+  Inbox,
 } from "lucide-react";
 import { authFetch, logout as authLogout, clearUserManager } from "@/lib/auth-client";
 import { PixelCanvasWidget } from "@/components/pixel-canvas-widget";
@@ -26,10 +27,17 @@ import { RealtimeProvider } from "@/contexts/realtime-context";
 import { AgentPresenceProvider } from "@/contexts/agent-presence-context";
 import { PixelActivityProvider } from "@/contexts/pixel-activity-context";
 import { AuthProvider } from "@/contexts/auth-context";
+import { UserIdentityAvatar } from "@/components/user-identity-avatar";
+import { UserIdentityName } from "@/components/user-identity-name";
 import { DaemonPresenceEntry } from "@/components/daemon-presence-entry";
 import { SidebarPreferences } from "@/components/sidebar-preferences";
+import { WorkspaceUsersNavigation } from "@/components/workspace-users-navigation";
 import { AgentConnectionsModal } from "@/components/agent-presence";
+import { SwarmModalProvider, SwarmRunModal, SwarmPlanDialog } from "@/components/swarm";
 import { NotificationProvider } from "@/contexts/notification-context";
+import { PendingCountProvider } from "@/contexts/pending-count-context";
+import { PendingNavBadge } from "@/components/pending-nav-badge";
+import { PendingHeaderButton } from "@/components/pending-header-button";
 import { DashboardEventProvider } from "@/contexts/dashboard-event-context";
 import {
   ProjectQuickAccessProvider,
@@ -49,6 +57,7 @@ interface User {
   uuid: string;
   email: string;
   name: string;
+  avatarSeed?: string | null;
 }
 
 interface Project {
@@ -151,7 +160,8 @@ export default function DashboardLayout({
   // Global pages: /projects, /settings
   const isGlobalPage =
     pathname === "/projects" ||
-    pathname === "/settings" ||
+    pathname === "/pending" ||
+    pathname === "/settings" || pathname.startsWith("/settings/") ||
     pathname.startsWith("/project-groups");
   const isProjectContext = currentProjectUuid && !isGlobalPage;
   // Pages that opt out of the centered max-w-[1200px] container and use the
@@ -244,6 +254,7 @@ export default function DashboardLayout({
           uuid: data.data.user.uuid,
           email: data.data.user.email,
           name: data.data.user.name || data.data.user.email,
+          avatarSeed: data.data.user.avatarSeed,
         });
       }
       // A non-success body without a 401 is treated as transient: don't bounce, just
@@ -299,7 +310,8 @@ export default function DashboardLayout({
   // Settings is NOT here — it moved to the resident footer (below), so it shows
   // on every dashboard page (project + global), not just the global-nav branch.
   const globalNavItems = [
-    { href: "/projects", label: t("nav.projects"), icon: FolderKanban },
+    { href: "/projects", label: t("nav.projects"), icon: FolderKanban, badge: false },
+    { href: "/pending", label: t("nav.pending"), icon: Inbox, badge: true },
   ];
 
   const isNavActive = (href: string) => {
@@ -364,6 +376,22 @@ export default function DashboardLayout({
                 >
                   <ArrowLeft className={mobile ? "h-4 w-4" : "h-3 w-3"} />
                   {t("nav.backToProjects")}
+                </Button>
+              </Link>
+
+              {/* Pending — always reachable, including inside a project (the
+                  global nav branch below is not rendered in project context). */}
+              <Link href="/pending" data-testid="project-nav-pending">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={`relative w-full justify-start gap-2.5 text-muted-foreground hover:text-foreground ${navTextSize} ${navItemPy}`}
+                >
+                  <span className="relative flex items-center gap-2.5">
+                    <Inbox className={navIconSize} />
+                    {t("nav.pending")}
+                  </span>
+                  <PendingNavBadge />
                 </Button>
               </Link>
 
@@ -475,6 +503,7 @@ export default function DashboardLayout({
                           <Icon className={`${navIconSize} ${isActive ? "text-primary" : ""}`} />
                           {item.label}
                         </span>
+                        {item.badge && <PendingNavBadge />}
                       </Button>
                     </Link>
                   );
@@ -535,17 +564,16 @@ export default function DashboardLayout({
             icon-triggers (theme glyph + locale code) so preferences read as
             low-key, not primary nav. Rendered in both the desktop aside and the
             mobile Sheet (both render SidebarContent). */}
+        <WorkspaceUsersNavigation pathname={pathname} mobile={mobile} />
         <SidebarPreferences mobile={mobile} />
 
         {/* User Profile */}
         <div className="px-2 pt-1">
           <div className="flex items-center gap-2">
-          <div className={`flex items-center justify-center rounded-full bg-primary font-medium text-primary-foreground ${mobile ? "h-10 w-10 text-base" : "h-9 w-9 text-sm"}`}>
-            {user?.name?.charAt(0) || "U"}
-          </div>
+          <UserIdentityAvatar userUuid={user?.uuid} name={user?.name} avatarSeed={user?.avatarSeed} size={mobile ? 40 : 36} decorative />
           <div className="min-w-0 flex-1">
             <div className={`truncate font-medium text-foreground ${profileNameSize}`}>
-              {user?.name}
+              <UserIdentityName userUuid={user?.uuid} name={user?.name} />
             </div>
             <div className={`truncate text-muted-foreground ${profileEmailSize}`}>
               {user?.email}
@@ -570,6 +598,7 @@ export default function DashboardLayout({
   return (
     <DashboardEventProvider>
     <NotificationProvider>
+    <PendingCountProvider>
     {/* AuthProvider exposes the current user via useAuth() to the whole shell.
         It is mounted here (not the root layout) because only the authenticated
         dashboard tree needs it: the comment mention badge's owner gate reads
@@ -602,10 +631,15 @@ export default function DashboardLayout({
         Wraps both the entry (reads `available` + toggles `open`) and the
         project-branch PixelCanvasWidget (registers `available`, consumes `open`). */}
     <PixelActivityProvider>
+    {/* SwarmModalProvider — open state for the swarm run modal + plan-card dialog
+        (add-swarm-run-single-agent §4); both render next to AgentConnectionsModal. */}
+    <SwarmModalProvider>
     {/* "View all" modal — mounted once in the shell, open-state bound to the
         provider's modalOpen/setModalOpen. The floating entry's "Open chat"
         action opens it via setModalOpen(true); there is no standalone route. */}
     <AgentConnectionsModal />
+    <SwarmRunModal />
+    <SwarmPlanDialog />
     {/* Daemon presence entry — the single bottom-right floating affordance
         (online-agent count + roster popover + direct open-chat). Mounted once
         here under AgentPresenceProvider so it is company-wide and appears on
@@ -629,6 +663,7 @@ export default function DashboardLayout({
               currentGroupUuid={currentGroupUuid || undefined}
               currentGroupName={currentGroupName || undefined}
             />
+            <PendingHeaderButton />
             <NotificationBell />
           </div>
         </div>
@@ -666,11 +701,13 @@ export default function DashboardLayout({
         <main className="flex-1 flex flex-col overflow-auto pt-14 md:pt-0"><div className={`mx-auto w-full flex-1 flex flex-col ${isFullWidthPage ? "" : "max-w-[1200px]"}`}><PageTransition>{children}</PageTransition></div></main>
       )}
     </div>
+    </SwarmModalProvider>
     </PixelActivityProvider>
     </AgentPresenceProvider>
     </ProjectQuickAccessProvider>
     </AuthProvider>
     <Toaster position={isMobile ? "top-center" : "top-right"} closeButton={!isMobile} />
+    </PendingCountProvider>
     </NotificationProvider>
     </DashboardEventProvider>
   );

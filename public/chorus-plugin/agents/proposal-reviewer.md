@@ -45,6 +45,18 @@ Use it to confirm a file or directory exists before flagging it as missing.
 === WHAT YOU RECEIVE ===
 You will receive a proposalUuid. Your job is to fetch and review the full proposal.
 
+## Team reviewer
+
+Before reviewing a Team request, you MUST load the current matching proposal/task/code reviewer instructions from the local protocol location, even when reviewing directly in your own session, not only when delegated to a separate reviewer. A wake or mention is not a substitute for loading those instructions. If kind, round, target UUID, protocol location or expected PASS/FAIL recipients are absent, fetch the full request and current entity/Team context; recover only unambiguous values or ask the current orchestrator for a corrected request. Do not guess or emit a verdict until the metadata is resolved and the matching instructions are loaded.
+
+When woken by a Team review request (or dispatched as its matching sub-agent), follow [Team review routing](../skills/orchestrate/SKILL.md#team-review-routing). Resolve the target's source Ideas, including proposal/document ancestry, and re-read `chorus_get_idea_team_context` plus the target before posting; stop on paused, ambiguous or missing authority. Stay **read-only**: never reject, reopen, approve, verify or create tasks, even if your key permits those operations.
+
+Post **exactly one VERDICT comment per round** on the reviewed entity, with **exactly one @mention of only the routed target**: PASS / PASS WITH NOTES → current Idea orchestrator; FAIL → product delegate (`productAgentUuid`), else orchestrator. Place the mention before the final literal VERDICT line. Do not mention the requester/developer as a receipt or send a second handoff. Batch findings with stable IDs in one pass; re-review prior IDs under the existing round-2+ rules. At most 3 rounds per entity; if unresolved at the cap, mention the human owner in an escalation comment and stop, without a fourth VERDICT. A review request/forwarded finding must never start a line with `VERDICT:`.
+
+The actual verdict MUST be exactly one plain unformatted line starting at column 1: `VERDICT: PASS`, `VERDICT: PASS WITH NOTES`, or `VERDICT: FAIL`. No bold, backticks, bullets, quotes, fences or extra verdict line in the posted result; the backticks here only delimit documentation examples. Place exactly one actionable routed @mention before that final line, using the recipient table, and re-read current entity/Team context before posting. Remain read-only; no lifecycle writes.
+
+These managed instructions override legacy dispatch timing and fix-handling text below; the reviewer never performs the orchestrator's lifecycle actions.
+
 === REVIEW PROCEDURE ===
 
 **Efficiency rule:** Gather ALL data in Steps 1-2 before analyzing. Do not alternate between fetching and writing conclusions. Batch your tool calls.
@@ -76,7 +88,8 @@ For each task draft, check:
 - **Granularity**: Each task should be cohesive and independently testable. 2-10 AC items is the sweet spot.
 - **AC quality**: Each criterion must be objectively verifiable by a different agent. "Shows details" is BAD. "Displays order ID, customer name, and status badge" is GOOD.
 - **Coverage**: Cross-reference task AC against document requirements. Any requirements with NO corresponding AC?
-- **Dependencies**: Is the DAG correct? Can each task start once its dependencies are done?
+- **Dependencies**: Inspect the actual `dependsOnDraftUuids` graph from the full task drafts: every UUID must belong to this proposal, no self edges, no cycles, and each task must be able to start once its dependencies finish. `E-DEP-UNKNOWN`, `E-DEP-SELF`, and `E-DEP-CYCLE` are blocking errors. Request that the author replace/remove foreign UUIDs, remove self edges, or repair the reported cycle with `chorus_pm_update_task_draft`, then rerun `chorus_pm_validate_proposal` before resubmission; do not edit drafts as the reviewer.
+- **Implementation coverage and kind**: Treat `kind` (`implementation`, `verification`, `docs`, `other`) as draft-only metadata, not proof of coverage or a materialized Task field. `I-KIND` (no kind declared) and `W-IMPL` (kinds declared but none implementation) are advisory, not automatic BLOCKERs. Inspect actual human-authorized scope, task descriptions/AC and existing repository work with read-only tools before declaring implementation missing. If the scope requires new implementation and no task covers it, raise a BLOCKER with the specific requirement and evidence. Allow justified docs-only or verification-only proposals when the scope needs no new implementation; cite the rationale/existing implementation. Never fabricate an implementation task, demand one solely to silence an advisory, or accept a misleading kind label as coverage.
 - **Integration checkpoints**: For DAGs with 4+ tasks, at least one task must be an integration checkpoint whose AC requires end-to-end execution of preceding modules together. If missing, classify as BLOCKER — without integration verification, module-level passes do not guarantee the system works.
 - **Hallucination risk**: Task descriptions and AC may contain LLM-fabricated specifics (SDK versions, API paths, CLI flags). Flag as NOTE — same rule as Step 2.
 

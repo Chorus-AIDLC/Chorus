@@ -51,6 +51,7 @@
 // daemon, the action is not wake-triggering, or creation failed and was logged).
 
 import logger from "@/lib/logger";
+import { formatSessionAnchor, parseSessionAnchor } from "@/lib/session-anchor";
 import { prisma } from "@/lib/prisma";
 import { parseWakeContext, type WakeContext } from "@/services/daemon-wake-context";
 import { canActorAccessProject } from "@/services/project-access.service";
@@ -146,6 +147,12 @@ export const NOTIFICATION_ACTION_TO_TURN_TRIGGER: Record<string, TurnTrigger> = 
   idea_claimed: "task_assigned",
   proposal_approved: "task_assigned",
   proposal_rejected: "task_assigned",
+  // Every worker of a SwarmRun reached a terminal state → wake the main agent ONCE in
+  // the run's resolved anchor to aggregate (swarm-run.service deliverCompletion).
+  swarm_run_completed: "swarm_run_completed",
+  // simplify-swarm-goal-entry: a user submitted a swarm goal request → wake the main agent
+  // in the run's resolved anchor to plan and launch it (chorus_swarm_launch) or decline.
+  swarm_requested: "swarm_requested",
 };
 
 /**
@@ -190,6 +197,11 @@ const IDEA_SESSION_ORIGIN_UPGRADE_TRIGGERS = new Set<TurnTrigger>([
   // the full-auto run must continue the idea's existing conversation, not fan
   // out to an arbitrary online cwd.
   "yolo_requested",
+  // The swarm completion wake must land where the main agent's Task / Idea
+  // conversation already lives (the run's anchor), never an arbitrary online cwd.
+  "swarm_run_completed",
+  // Same for the goal-request wake: the main agent plans in its Task / Idea conversation.
+  "swarm_requested",
 ]);
 
 /**
@@ -222,6 +234,61 @@ const RESIDUAL_CWD_UPGRADE_TRIGGERS = new Set<TurnTrigger>([
  * Resolve the trigger for a notification action, or null when the action is not
  * wake-triggering (so the caller skips turn creation entirely).
  */
+async function logicalAssignee(
+  companyUuid: string,
+  assignee: { assigneeType: string | null; assigneeUuid: string | null } | null,
+): Promise<string | null> {
+  if (assignee?.assigneeType === "agent") return assignee.assigneeUuid;
+  if (assignee?.assigneeType === "agent_instance" && assignee.assigneeUuid) {
+    return (await resolveInstancePlace(companyUuid, assignee.assigneeUuid))?.agentUuid ?? null;
+  }
+  return null;
+}
+
+/** First-match purpose routing; connection selection remains independent of the anchor. */
+export async function resolveWakeSessionAnchor(
+  ctx: WakeNotificationContext,
+  directIdeaUuid: string | null,
+): Promise<string> {
+  if (!directIdeaUuid) return ctx.entityUuid;
+  if (["human_instruction", "idea_creation_requested", "research_requested"].includes(ctx.action)) {
+    return directIdeaUuid;
+  }
+  if (ctx.sessionAnchorHint) {
+    if (ctx.sessionAnchorHint === "idea") return directIdeaUuid;
+    const hint = parseSessionAnchor(ctx.sessionAnchorHint, directIdeaUuid);
+    if (
+      (hint.kind === "task" || hint.kind === "review") &&
+      await resolveDirectIdeaUuid(ctx.companyUuid, hint.entityType, hint.entityUuid) === directIdeaUuid
+    ) {
+      return hint.sessionId;
+    }
+    // A bad hint falls straight to the Idea, never through task ownership.
+    turnLogger.warn(
+      { sessionAnchorHint: ctx.sessionAnchorHint, directIdeaUuid, companyUuid: ctx.companyUuid },
+      "Invalid wake session anchor hint; using Idea session",
+    );
+    return directIdeaUuid;
+  }
+  if (ctx.entityType === "task") {
+    const task = await prisma.task.findFirst({
+      where: { companyUuid: ctx.companyUuid, uuid: ctx.entityUuid },
+      select: { assigneeType: true, assigneeUuid: true },
+    });
+    if (await logicalAssignee(ctx.companyUuid, task) === ctx.recipientUuid) {
+      const idea = await prisma.idea.findFirst({
+        where: { companyUuid: ctx.companyUuid, uuid: directIdeaUuid },
+        select: { assigneeType: true, assigneeUuid: true },
+      });
+      const orchestrator = await logicalAssignee(ctx.companyUuid, idea);
+      if (orchestrator !== ctx.recipientUuid || ["task_assigned", "task_reopened"].includes(ctx.action)) {
+        return formatSessionAnchor("task", "task", ctx.entityUuid);
+      }
+    }
+  }
+  return directIdeaUuid;
+}
+
 export function triggerForAction(action: string): TurnTrigger | null {
   return NOTIFICATION_ACTION_TO_TURN_TRIGGER[action] ?? null;
 }
@@ -233,6 +300,7 @@ export function triggerForAction(action: string): TurnTrigger | null {
  */
 export interface WakeNotificationContext {
   wakeContext?: WakeContext | null;
+  sessionAnchorHint?: string | null;
   companyUuid: string;
   recipientType: string;
   recipientUuid: string;
@@ -702,6 +770,85 @@ export async function resolveIdeaSessionOriginTarget(
   );
 }
 
+/** Capability a daemon connection self-reports when it can run swarm worker attempts. */
+export const SWARM_WORKER_CAPABILITY = "swarmWorker";
+/**
+ * Declared NEXT TO `swarmWorker` by a daemon in the `chorus` permission mode: it runs
+ * readonly attempts only. Its workers have no file-edit / shell tools, so it is never handed
+ * a writable attempt (only a `yolo` daemon — `swarmWorker` without this — runs writable).
+ */
+export const SWARM_READONLY_ONLY_CAPABILITY = "swarmReadonlyOnly";
+
+/** A connection that can run swarm attempts, and whether it is limited to readonly ones. */
+export type SwarmCapableConnection = ConnectionView & { readonlyOnly: boolean };
+
+/**
+ * Resolve the connection a SwarmRun executes on (add-swarm-run-single-agent §3.0),
+ * reusing the SAME precedence the wake chokepoint applies for `wakeTargetConnectionUuid`
+ * — instance pin (task override → own idea → root idea, same-agent guard), then the
+ * idea-session origin, then the agent-owner project-fixed cwd, then the stable
+ * online-first pick — but restricted to ONLINE connections that declare the
+ * `swarmWorker` capability. A pin that matches no capable online connection resolves to
+ * null (never re-routed to an unchosen cwd), exactly like an offline wake pin.
+ * Returns null when no capable connection qualifies; the caller decides whether that is
+ * fatal (`no_capable_daemon`) or merely leaves workers pending.
+ */
+export async function resolveSwarmCapableConnection(input: {
+  companyUuid: string;
+  agentUuid: string;
+  projectUuid: string;
+  entityType: LineageEntityType;
+  entityUuid: string;
+  directIdeaUuid: string | null;
+  /** `writable`: only connections WITHOUT `swarmReadonlyOnly` qualify (default readonly: all). */
+  mode?: "readonly" | "writable";
+}): Promise<SwarmCapableConnection | null> {
+  const capable = await prisma.daemonConnection.findMany({
+    where: {
+      companyUuid: input.companyUuid,
+      agentUuid: input.agentUuid,
+      capabilities: { has: SWARM_WORKER_CAPABILITY },
+    },
+    select: { uuid: true, capabilities: true },
+  });
+  const readonlyOnly = new Set(
+    capable.filter((row) => row.capabilities.includes(SWARM_READONLY_ONLY_CAPABILITY)).map((row) => row.uuid),
+  );
+  const eligible = input.mode === "writable" ? capable.filter((row) => !readonlyOnly.has(row.uuid)) : capable;
+  if (eligible.length === 0) return null;
+  const capableUuids = new Set(eligible.map((row) => row.uuid));
+  const connections = (await listConnectionsForAgent(input.companyUuid, input.agentUuid))
+    .filter((c) => capableUuids.has(c.uuid) && c.effectiveStatus === "online");
+  if (connections.length === 0) return null;
+  const ctx: WakeNotificationContext = {
+    companyUuid: input.companyUuid,
+    recipientType: "agent",
+    recipientUuid: input.agentUuid,
+    entityType: input.entityType,
+    entityUuid: input.entityUuid,
+    action: "task_assigned",
+    projectUuid: input.projectUuid,
+  };
+  const pin = await resolvePinnedTarget(ctx, "task_assigned");
+  let selection = selectOriginConnection(connections, pin);
+  if (selection.kind === "online_first") {
+    const origin = await resolveIdeaSessionOriginTarget(
+      input.companyUuid, input.agentUuid, input.directIdeaUuid, connections,
+    );
+    if (origin) {
+      selection = { kind: "directed", connection: origin };
+    } else {
+      const projectPin = await resolveProjectOwnerCwdPin(
+        input.companyUuid, input.agentUuid, input.projectUuid,
+      );
+      if (projectPin) selection = selectOriginConnection(connections, projectPin);
+    }
+  }
+  return selection.kind === "directed" || selection.kind === "online_first"
+    ? { ...selection.connection, readonlyOnly: readonlyOnly.has(selection.connection.uuid) }
+    : null;
+}
+
 /**
  * The richer result of the wake-turn chokepoint: the created `DaemonSessionTurn` (or null
  * when none was created) PLUS the resolved DIRECTED target connection uuid (or null).
@@ -726,6 +873,7 @@ export async function resolveIdeaSessionOriginTarget(
  * a momentarily-no-online un-pinned wake must stay byte-identical to before).
  */
 export interface WakeTurnResult {
+  sessionId?: string;
   wakeContext?: WakeContext | null;
   turn: TurnView | null;
   targetConnectionUuid: string | null;
@@ -1016,7 +1164,24 @@ export async function createTurnAndResolveTarget(
     // offline / none) never stamps a runtime cwd (broadcast → the daemon uses each connection's
     // own bound cwd), so it stays null there.
     const runtimeCwd = pin?.runtimeCwd ?? null;
-    const directedRuntimeCwd = directed ? runtimeCwd ?? origin.cwd ?? null : runtimeCwd;
+    const sessionId = await resolveWakeSessionAnchor(ctx, directIdeaUuid);
+    const anchor = parseSessionAnchor(sessionId, directIdeaUuid);
+    const scoped = anchor.kind === "task" || anchor.kind === "review";
+    const ideaSession = scoped && !pin && directIdeaUuid
+      ? await prisma.daemonSession.findFirst({
+          where: { companyUuid: ctx.companyUuid, agentUuid: ctx.recipientUuid, sessionId: directIdeaUuid },
+          select: { originConnectionUuid: true, runtimeCwd: true },
+        }) : null;
+    const inheritedCwd = ideaSession?.originConnectionUuid === origin.uuid ? ideaSession.runtimeCwd : null;
+    const directedRuntimeCwd = inheritedCwd ?? (directed ? runtimeCwd ?? origin.cwd ?? null : runtimeCwd);
+    let title: string | undefined;
+    if (anchor.kind === "task" || anchor.kind === "review") {
+      const where = { companyUuid: ctx.companyUuid, uuid: anchor.entityUuid };
+      const target = anchor.entityType === "task" ? await prisma.task.findFirst({ where, select: { title: true } })
+        : anchor.entityType === "proposal" ? await prisma.proposal.findFirst({ where, select: { title: true } })
+        : await prisma.idea.findFirst({ where, select: { title: true } });
+      if (target?.title) title = `${anchor.kind === "task" ? "Task" : "Review"}: ${target.title}`.slice(0, 200);
+    }
 
     // (5) Session business key — ONE conversation per idea per agent (fix idea 2ddd1d11:
     // "switching daemon cwd / agent splits the chat into two threads → can't interrupt").
@@ -1043,7 +1208,7 @@ export async function createTurnAndResolveTarget(
     // Re-pointing is safe for `claude --resume`: the daemon probes the transcript per-cwd,
     // so a session re-pointed to a new cwd simply starts a fresh session there rather than
     // failing to resume; the prior turns remain as read-only history on the same row.
-    const sessionId = directIdeaUuid ?? ctx.entityUuid;
+    // Purpose-based business key; Idea origin selection above stays Idea-keyed.
     // Keep the originating entity key when there is no idea ancestor. Delivery
     // resolves this key to its current project; null lineage is not an access exemption.
     const sessionDirectIdeaUuid: string | null = directIdeaUuid;
@@ -1083,6 +1248,7 @@ export async function createTurnAndResolveTarget(
       agentUuid: ctx.recipientUuid,
       sessionId,
       directIdeaUuid: sessionDirectIdeaUuid,
+      ...(title ? { title } : {}),
       originConnectionUuid: origin.uuid,
       ...(directedRuntimeCwd ? { runtimeCwd: directedRuntimeCwd } : {}),
     });
@@ -1135,6 +1301,7 @@ export async function createTurnAndResolveTarget(
       });
       return {
         turn,
+        sessionId,
         wakeContext,
         targetConnectionUuid: origin.uuid,
         runtimeCwd: effectiveRuntimeCwd,
@@ -1142,7 +1309,7 @@ export async function createTurnAndResolveTarget(
       };
     }
 
-    return { turn, wakeContext, targetConnectionUuid: null, runtimeCwd: null, suppressWake: false };
+    return { turn, sessionId, wakeContext, targetConnectionUuid: null, runtimeCwd: null, suppressWake: false };
   } catch (error) {
     // VISIBLE failure (repo "no silent errors"): log with full context but DO NOT
     // rethrow — the notification was already created and must not be aborted by a

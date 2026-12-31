@@ -1,5 +1,125 @@
 # Changelog
 
+## [0.25.0] - 2026-12-18
+
+### Added
+
+- **Pending view**: New `/pending` page listing everything waiting on you — proposals to approve, tasks to verify, elaborations, interrupted or failed executions, offline agents — with inline approve/reject/verify/reopen guarded against stale data, a sidebar count badge, "No longer pending" badges on resolved notifications, and an optional daily digest. (#657)
+- **Antigravity CLI (agy)**: New agy plugin, `chorus agents add` installer, daemon backend (headless wake, resume, permission postures) and `chorus agents run agy` session sync. (#659)
+- **Plan limits**: The CLI reports Claude and Codex plan rate-limit snapshots per wake (not yet stored server-side) and uploads token usage for hand-started Claude sessions. (#660)
+
+### Fixed
+
+- **Daemon background spawn**: Close the leaked log fd and handle a failed spawn instead of crashing or writing an empty pidfile. (#658)
+- **Default login**: Compare the default-user password in constant time. (#662)
+- **Vite advisory**: Bump `vite` to `^8.3.8` for GHSA-p4f5-76q4-ffq7. (#664)
+
+### Plugin
+
+- **Versions**: Upgraded all eight plugins (now including Antigravity CLI), the standalone skills and the four coordinated npm packages to `0.25.0`. Standalone skills now follow the app version instead of their own 0.17.x sequence.
+
+---
+
+## [0.24.1] - 2026-11-14
+
+### Added
+
+- **Terminal session sync**: `chorus agents run` now syncs its run to Chorus by default — the live transcript streams into the agent's conversation, the UI marks the session "Running in terminal", and messages sent from Chorus while the terminal run is active are queued and delivered when it exits, with the local daemon resuming the same conversation on the same machine and directory. Per-backend adapters cover Claude Code, Pi, Codex/TRAE and Kiro; `--idea <uuid>` anchors a run to an Idea and `--no-sync` opts out. (#655)
+
+### Fixed
+
+- **Hermes wake admission**: Hermes `>= 0.22.1` admits non-empty event metadata only for the WhatsApp adapter, so every Chorus wake was refused with `invalid_params (metadata)` before reaching a model turn. Wake events now carry no metadata, and the turn and its wake label are resolved from adapter state. (#653, #654)
+- **Codex resume after a terminal run**: Codex holds the thread writer lock for about a minute after its interactive TUI exits, which interrupted the queued Chorus instruction. The resume of the same thread is now retried within a bounded window instead of falling back to a new thread. (#655)
+- **Terminal conversation names**: A conversation started from the terminal is now named after the first message typed there, instead of showing a generic id label or a later queued instruction. (#655)
+
+### Plugin
+
+- **Versions**: Upgraded all seven plugins and four coordinated npm packages to `0.24.1`.
+- **Session sync documentation**: The `chorus-cli` skill on every surface explains the default-on session sync, queued Chorus messages, same-conversation resume on exit or lease expiry, `--idea` anchoring, `--no-sync`, and per-backend continuability.
+
+---
+
+## [0.24.0] - 2026-11-05
+
+### Added
+
+- **Agent Teams**: Added owner-scoped private team templates with fixed role eligibility, per-project application, drift-aware membership management, explicit Idea handoff to a lead with a preview of what moves, and a shared avatar-based agent selector reused across Teams and task/idea assignment. (#641)
+- **Team-managed Idea orchestration**: An Idea assigned to one of its owner's agents makes that assignee the orchestrator, derived at read time from existing data with no schema changes. The Team shapes who does the work, not who may approve: server approval and verification permissions are unchanged, and lifecycle handoffs wake the orchestrator through a mention-shaped notification. (#644)
+- **Team review routing**: `chorus_recommend_team_agent` accepts the `review` role for task, proposal, and whole-Idea targets, with re-review affinity on the latest VERDICT and an orchestrator sub-agent fallback that never stalls. All eight host surfaces document VERDICT routing, review gates, and a 3-round cap. (#645)
+- **Structured review requests**: Added `chorus_request_review` and split daemon session anchors by wake purpose, so purpose-scoped conversations are isolated per agent and grouped under their Idea. (#646)
+- **Quick Task to Idea link**: A Quick Task can now be linked directly to one Idea in the same project through `ideaUuid` on the task MCP and REST surfaces, with a unified Idea derived status and linked tasks counting toward Idea progress. (#651)
+
+### Changed
+
+- **Agent Team configuration UI**: Moved personal project Teams into a Team tab in Project Settings, with shared compact role rows, proper dialogs, and touch/mobile-friendly targets. (#647)
+- **Dependencies**: Patched Next.js and DOMPurify advisories, and overrode zod, body-parser, undici, and devalue to clear the root high-severity dependency audit. (#641, #643)
+
+### Fixed
+
+- **Premature whole-Idea code review**: Post-verify hooks on Claude Code, Codex/TRAE, Kiro, and Hermes now gate the code-review reminder on the server's derived Idea status, so a linked Quick Task finishing before proposal tasks no longer triggers a review. (#651)
+- **Purpose-scoped daemon sessions**: Settled legacy scoped turns, isolated scoped conversation execution controls by agent, aligned conversation colours and crash controls, and preserved the legacy Idea research FIFO alongside scoped siblings. (#646)
+
+### Plugin
+
+- **Versions**: Upgraded all seven plugins and four coordinated npm packages to `0.24.0`.
+- **Port documentation parity**: Documented `proposalUuid` in the `chorus_recommend_team_agent` signature across every overview, and covered the proposal-less fix-task path in the OpenClaw and dsh overviews.
+
+---
+
+## [0.23.0] - 2026-10-22
+
+### Added
+
+- **Workspace-local users**: Added workspace bootstrap, local account management, unified identifier-first login, and bounded access revocation. (#624)
+- **Shared auth rate limits**: Added Redis-backed authentication throttling across instances with bounded timeouts and in-memory fallback. (#625)
+- **User profiles**: Added persistent Personas avatars with preview/save and customizable display names. (#628, #632)
+- **Proposal validation**: Added dependency validation for missing references, self-dependencies, and cycles, plus task-draft kinds and implementation-coverage guidance. (#634)
+- **Pi submission gate**: Added optional pre-submit read-back and validation reminders through `CHORUS_SUBMIT_GATE=warn|block`. (#631)
+
+### Changed
+
+- **Dependencies**: Upgraded bcryptjs across the application and CDK, and updated Vite. (#627, #638)
+
+### Fixed
+
+- **Auth recovery**: Prevented timed-out Redis rate-limit commands from replaying after connection recovery. (#626)
+- **Task activity attribution**: Preserved the actual acting user or agent across task transitions and Admin activity displays. (#633, #635)
+- **Mention notifications**: Avoided notifying existing mention recipients again when descriptions are edited. (#635)
+- **Workflow skills**: Corrected task verification submission ordering and aligned draft-validation guidance across hosts. (#630, #637)
+- **Installer tests**: Stabilized signal-handling regression tests. (#638)
+
+### Plugin
+
+- **Versions**: Upgraded all seven plugins and four coordinated npm packages to `0.23.0`.
+
+---
+
+## [0.22.2] - 2026-10-15
+
+### Added
+
+- **Local self-hosting**: Added Linux/macOS installation with Docker Compose, PostgreSQL 17, repeatable redeployment, optional LAN HTTPS, and Cloudflare Tunnel guidance. (#616)
+- **TRAE CLI integration**: Added agent setup, daemon execution, shared Codex-family plugin support, and plugin upgrades for TRAE CLI. (#621)
+
+### Changed
+
+- **Deployment documentation**: Linked all four README translations to localized self-hosting and Cloudflare Tunnel guides.
+- **Realtime documentation**: Clarified daemon SSE authentication and pending-turn recovery. (#618)
+
+### Fixed
+
+- **Restricted agent tools**: Enforced `--chorus-only` tool restrictions with allowlist verification and termination on violations. (#614, #621)
+- **Credential redaction**: Prevented truncated wake-error output from leaking credential fragments. (#613)
+- **Daemon wake configuration**: Applied explicit `--daemon-wake` settings to already-configured agents. (#615)
+- **Idea moves and agent deletion**: Released deleted agents' unfinished assignments, ignored dangling assignees during moves, and explained access-related blockers. (#622)
+- **Deletion integrity**: Detached idea lineage before deleting companies, projects, or project groups to avoid Prisma relation errors. (#619, #620)
+
+### Plugin
+
+- **Versions**: Upgraded all seven plugins and four coordinated npm packages to `0.22.2`.
+
+---
+
 ## [0.22.1] - 2026-10-09
 
 ### Fixed

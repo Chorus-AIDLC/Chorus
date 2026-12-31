@@ -1,6 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ===== Prisma mock =====
+// Swarm executor revocation (add-swarm-cross-agent-delegation §6): recorded, never touches the db.
+const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn(), afterCommit: vi.fn() }));
+vi.mock("@/services/swarm-revocation.service", () => ({
+  revokeForExecutor: async (...args: unknown[]) => {
+    swarmRevocation.revokeForExecutor(...args);
+    return { workerUuids: [], afterCommit: async () => { swarmRevocation.afterCommit(); } };
+  },
+}));
+
 const mockPrisma = vi.hoisted(() => ({
   agent: {
     findMany: vi.fn(),
@@ -20,9 +29,18 @@ const mockPrisma = vi.hoisted(() => ({
   },
   user: {
     findMany: vi.fn(),
+    findFirst: vi.fn(),
   },
+  $transaction: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: mockPrisma }));
+
+// ===== Assignment release mock =====
+const mockPublish = vi.hoisted(() => vi.fn());
+const mockReleaseAgentAssignments = vi.hoisted(() => vi.fn());
+vi.mock("@/services/agent-assignment-release.service", () => ({
+  releaseAgentAssignments: (...args: unknown[]) => mockReleaseAgentAssignments(...args),
+}));
 
 // ===== API Key mock =====
 const mockGenerateApiKey = vi.fn();
@@ -301,14 +319,113 @@ describe("updateAgent", () => {
 
 // ===== deleteAgent =====
 describe("deleteAgent", () => {
-  it("should delete agent by uuid", async () => {
+  const actorUuid = ownerUuid;
+
+  beforeEach(() => {
+    mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(mockPrisma));
+    mockReleaseAgentAssignments.mockResolvedValue({
+      releasedTaskUuids: [],
+      releasedIdeaUuids: [],
+      publish: mockPublish,
+    });
+  });
+
+  it("releases assignments then deletes the agent in one transaction, publishing after commit", async () => {
+    const order: string[] = [];
+    mockPrisma.agent.findFirst.mockResolvedValue({ uuid: agentUuid });
+    mockReleaseAgentAssignments.mockImplementation(async () => {
+      order.push("release");
+      return { releasedTaskUuids: [], releasedIdeaUuids: [], publish: () => { order.push("publish"); } };
+    });
+    mockPrisma.agent.delete.mockImplementation(async () => {
+      order.push("delete");
+      return makeAgent();
+    });
+
+    const result = await deleteAgent(companyUuid, agentUuid, actorUuid);
+
+    expect(result).toEqual(makeAgent());
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.agent.findFirst).toHaveBeenCalledWith({
+      where: { uuid: agentUuid, companyUuid },
+      select: { uuid: true, ownerUuid: true },
+    });
+    expect(mockReleaseAgentAssignments).toHaveBeenCalledWith(companyUuid, agentUuid, actorUuid, mockPrisma);
+    expect(mockPrisma.agent.delete).toHaveBeenCalledWith({ where: { uuid: agentUuid } });
+    expect(order).toEqual(["release", "delete", "publish"]);
+    // The agent's running swarm workers are revoked in the same transaction, flushed after commit.
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledWith(mockPrisma, {
+      companyUuid, agentUuid, source: "agent_deleted",
+    });
+    expect(swarmRevocation.afterCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not flush the swarm revocation when the delete fails", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({ uuid: agentUuid });
+    mockPrisma.agent.delete.mockRejectedValue(new Error("delete failed"));
+
+    await expect(deleteAgent(companyUuid, agentUuid, actorUuid)).rejects.toThrow("delete failed");
+    expect(swarmRevocation.afterCommit).not.toHaveBeenCalled();
+  });
+
+  it("returns null without releasing or deleting when the agent is not in the company", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue(null);
+
+    const result = await deleteAgent(companyUuid, agentUuid, actorUuid);
+
+    expect(result).toBeNull();
+    expect(mockReleaseAgentAssignments).not.toHaveBeenCalled();
+    expect(mockPrisma.agent.delete).not.toHaveBeenCalled();
+  });
+
+  it("does not publish release events when the delete fails", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({ uuid: agentUuid });
+    mockPrisma.agent.delete.mockRejectedValue(new Error("delete failed"));
+
+    await expect(deleteAgent(companyUuid, agentUuid, actorUuid)).rejects.toThrow("delete failed");
+    expect(mockPublish).not.toHaveBeenCalled();
+  });
+
+  it("with a manager: the owner deletes without a workspace-admin lookup", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({ uuid: agentUuid, ownerUuid });
     mockPrisma.agent.delete.mockResolvedValue(makeAgent());
 
-    await deleteAgent(agentUuid);
+    await expect(deleteAgent(companyUuid, agentUuid, ownerUuid, { userUuid: ownerUuid })).resolves.toEqual(makeAgent());
+    expect(mockPrisma.user.findFirst).not.toHaveBeenCalled();
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledTimes(1);
+  });
 
-    expect(mockPrisma.agent.delete).toHaveBeenCalledWith({
-      where: { uuid: agentUuid },
+  it("with a manager: a same-company non-owner gets 403 and nothing is released, revoked or deleted", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({ uuid: agentUuid, ownerUuid });
+    mockPrisma.user.findFirst.mockResolvedValue(null);
+
+    await expect(deleteAgent(companyUuid, agentUuid, "user-other", { userUuid: "user-other" }))
+      .rejects.toMatchObject({ status: 403, name: "AgentManagementForbiddenError" });
+    expect(mockPrisma.user.findFirst).toHaveBeenCalledWith({
+      where: expect.objectContaining({ uuid: "user-other", companyUuid, authType: "local", workspaceAdmin: true, status: "active" }),
+      select: { uuid: true },
     });
+    expect(mockReleaseAgentAssignments).not.toHaveBeenCalled();
+    expect(swarmRevocation.revokeForExecutor).not.toHaveBeenCalled();
+    expect(mockPrisma.agent.delete).not.toHaveBeenCalled();
+    expect(swarmRevocation.afterCommit).not.toHaveBeenCalled();
+  });
+
+  it("with a manager: an active workspace admin may delete another user's agent (explicit admin path)", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({ uuid: agentUuid, ownerUuid });
+    mockPrisma.user.findFirst.mockResolvedValue({ uuid: "user-admin" });
+    mockPrisma.agent.delete.mockResolvedValue(makeAgent());
+
+    await expect(deleteAgent(companyUuid, agentUuid, "user-admin", { userUuid: "user-admin" })).resolves.toEqual(makeAgent());
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledWith(mockPrisma, { companyUuid, agentUuid, source: "agent_deleted" });
+  });
+
+  it("with a manager: an ownerless agent can only be deleted through the admin path", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({ uuid: agentUuid, ownerUuid: null });
+    mockPrisma.user.findFirst.mockResolvedValue(null);
+
+    await expect(deleteAgent(companyUuid, agentUuid, ownerUuid, { userUuid: ownerUuid })).rejects.toMatchObject({ status: 403 });
+    expect(mockPrisma.agent.delete).not.toHaveBeenCalled();
   });
 });
 
@@ -458,6 +575,7 @@ describe("getApiKey", () => {
 describe("revokeApiKey", () => {
   it("should set revokedAt timestamp", async () => {
     const revoked = makeApiKey({ revokedAt: now });
+    mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(mockPrisma));
     mockPrisma.apiKey.update.mockResolvedValue(revoked);
 
     const result = await revokeApiKey(apiKeyUuid);
@@ -466,6 +584,57 @@ describe("revokeApiKey", () => {
     expect(mockPrisma.apiKey.update).toHaveBeenCalledWith({
       where: { uuid: apiKeyUuid },
       data: { revokedAt: expect.any(Date) },
+    });
+    // Revoking any key of an executor stops its swarm workers (same transaction).
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledWith(mockPrisma, {
+      companyUuid, agentUuid, source: "api_key_revoked",
+    });
+    expect(swarmRevocation.afterCommit).toHaveBeenCalledTimes(1);
+  });
+
+  describe("with a manager", () => {
+    beforeEach(() => {
+      mockPrisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(mockPrisma));
+    });
+
+    it("the agent's owner revokes", async () => {
+      mockPrisma.apiKey.findFirst.mockResolvedValue({ agent: { uuid: agentUuid, ownerUuid } });
+      mockPrisma.apiKey.update.mockResolvedValue(makeApiKey({ revokedAt: now }));
+
+      const result = await revokeApiKey(apiKeyUuid, { companyUuid, userUuid: ownerUuid });
+
+      expect(result?.revokedAt).toBe(now);
+      expect(mockPrisma.apiKey.findFirst).toHaveBeenCalledWith({
+        where: { uuid: apiKeyUuid, companyUuid },
+        select: { agent: { select: { uuid: true, ownerUuid: true } } },
+      });
+      expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledTimes(1);
+    });
+
+    it("a same-company non-owner gets 403: the key stays live and no swarm revocation happens", async () => {
+      mockPrisma.apiKey.findFirst.mockResolvedValue({ agent: { uuid: agentUuid, ownerUuid } });
+      mockPrisma.user.findFirst.mockResolvedValue(null);
+
+      await expect(revokeApiKey(apiKeyUuid, { companyUuid, userUuid: "user-other" })).rejects.toMatchObject({ status: 403 });
+      expect(mockPrisma.apiKey.update).not.toHaveBeenCalled();
+      expect(swarmRevocation.revokeForExecutor).not.toHaveBeenCalled();
+      expect(swarmRevocation.afterCommit).not.toHaveBeenCalled();
+    });
+
+    it("a workspace admin revokes another user's key (explicit admin path)", async () => {
+      mockPrisma.apiKey.findFirst.mockResolvedValue({ agent: { uuid: agentUuid, ownerUuid } });
+      mockPrisma.user.findFirst.mockResolvedValue({ uuid: "user-admin" });
+      mockPrisma.apiKey.update.mockResolvedValue(makeApiKey({ revokedAt: now }));
+
+      await expect(revokeApiKey(apiKeyUuid, { companyUuid, userUuid: "user-admin" })).resolves.toMatchObject({ revokedAt: now });
+      expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns null for a key outside the manager's company", async () => {
+      mockPrisma.apiKey.findFirst.mockResolvedValue(null);
+
+      await expect(revokeApiKey(apiKeyUuid, { companyUuid, userUuid: ownerUuid })).resolves.toBeNull();
+      expect(mockPrisma.apiKey.update).not.toHaveBeenCalled();
     });
   });
 });
@@ -662,7 +831,7 @@ describe("getAssignableAgents", () => {
 
 // ===== getCompanyUsers =====
 describe("getCompanyUsers", () => {
-  it("should return all users in company", async () => {
+  it("should select only active undeleted users in company", async () => {
     const users = [
       { uuid: "user-1", name: "User 1", email: "user1@test.com" },
       { uuid: "user-2", name: "User 2", email: "user2@test.com" },
@@ -674,7 +843,7 @@ describe("getCompanyUsers", () => {
     expect(result).toHaveLength(2);
     expect(mockPrisma.user.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { companyUuid },
+        where: { companyUuid, status: "active", deletedAt: null },
         orderBy: { name: "asc" },
       })
     );

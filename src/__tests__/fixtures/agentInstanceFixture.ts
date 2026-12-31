@@ -44,6 +44,8 @@ export interface UserRow {
   companyUuid: string;
   name: string | null;
   email: string | null;
+  status?: string;
+  deletedAt?: Date | null;
 }
 
 export interface AgentRow {
@@ -733,6 +735,7 @@ export function buildMockPrisma() {
           uuid: nextUuid("session"),
           status: "active",
           title: null,
+          continuable: true, // DB default (cli-agent-session-sync)
           lastTurnAt: new Date(),
           createdAt: new Date(),
           updatedAt: new Date(),

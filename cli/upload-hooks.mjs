@@ -26,6 +26,8 @@
 // transcript, and the snapshot build + serialized fire-and-forget chaining for both.
 
 import { createDaemonRestClient } from "./daemon-rest-client.mjs";
+import { codexFamilyProfile } from "./codex-family.mjs";
+import { claudeStreamLimitsAdapter, codexLimitsAdapter } from "./plan-limit-adapters.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 
@@ -42,7 +44,7 @@ const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
  * @property {(info: { host: string, agentUuid?: string }) => Promise<void>} onConnect
  * @property {(info: { rootIdeaKey: string, sessionId: string, isNew: boolean }) => Promise<void>} onSessionStart
  * @property {(info: { rootIdeaKey: string, sessionId: string, message: any }) => Promise<void>} onTranscriptMessage
- * @property {(info: { sessionId: string }) => Promise<{ relayError: string|null, usage: TokenUsage|null }>} [onSessionEnd]
+ * @property {(info: { sessionId: string }) => Promise<{ relayError: string|null, usage: TokenUsage|null, rateLimits?: object[]|null }>} [onSessionEnd]
  *   Fire-and-forget + await-able: the wake's subprocess has exited. FLUSH any buffered
  *   (debounced) transcript for the session NOW and await it, so a turn's trailing
  *   user/assistant text is persisted BEFORE the waker advances the turn to a terminal
@@ -56,6 +58,7 @@ const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
  *     • `usage` — the turn's authoritative per-turn {@link TokenUsage} (daemon-token-usage),
  *       or `null` when the run emitted no `result` frame. The waker forwards it onto the
  *       same terminal turn-advance so the server persists it.
+ *     • `rateLimits` — `[C1]` plan-limit snapshot from the turn's latest limit frame, or null.
  *   No-op (`{ relayError: null, usage: null }`) in the noop hooks and the execution-only hooks.
  * @property {() => void} [onExecutionChange]  Fire-and-forget: upload a fresh
  *   execution snapshot. The waker calls this on every lifecycle transition
@@ -74,7 +77,7 @@ export function createNoopUploadHooks() {
     async onSessionStart() {},
     async onTranscriptMessage() {},
     async onSessionEnd() {
-      return { relayError: null, usage: null };
+      return { relayError: null, usage: null, rateLimits: null };
     },
     onExecutionChange() {},
   };
@@ -153,7 +156,8 @@ export function mergeUploadHooks(...args) {
       const relayError =
         results.find((r) => r && r.relayError)?.relayError ?? null;
       const usage = results.find((r) => r && r.usage)?.usage ?? null;
-      return { relayError, usage };
+      const rateLimits = results.find((r) => r && r.rateLimits)?.rateLimits ?? null;
+      return { relayError, usage, rateLimits };
     },
     onExecutionChange: () => {
       for (const s of sets) {
@@ -236,6 +240,22 @@ export const CLAUDE_CODE_USAGE_SOURCE = "claude_code";
  * so persisted usage is attributable to the right backend / connection. */
 export const CODEX_USAGE_SOURCE = "codex";
 export const DSH_USAGE_SOURCE = "dsh";
+/** The `source` tag for usage captured from an Antigravity CLI (`agy`) stream; equals
+ * the daemon's agy client type (cli/daemon-agent.mjs `backendClientType`). */
+export const AGY_USAGE_SOURCE = "agy";
+
+/**
+ * The usage `source` for the Codex-dialect `turn.completed` frame emitted by the
+ * Codex App Server spawner, driven by the backend's Codex-family profile: Codex →
+ * "codex", TRAE CLI → "trae" (CODEX_FAMILY[agentType].clientType, which equals the
+ * daemon's self-reported clientType). Non-family / unknown types keep the Codex
+ * default, so existing callers that pass no agent type are unchanged.
+ * @param {string|undefined} agentType
+ * @returns {string}
+ */
+export function codexUsageSourceFor(agentType) {
+  return codexFamilyProfile(agentType)?.clientType ?? CODEX_USAGE_SOURCE;
+}
 
 /**
  * Coerce a value to a non-negative integer token count, or null. Guards against a
@@ -244,9 +264,20 @@ export const DSH_USAGE_SOURCE = "dsh";
  * @param {unknown} v
  * @returns {number|null}
  */
-function toTokenInt(v) {
+export function toTokenInt(v) {
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
   return Math.round(v);
+}
+
+/** Claude's snake_case `usage` counters as TokenUsage fields (no model), tagged claude_code. */
+export function claudeUsageFields(usage) {
+  return {
+    inputTokens: toTokenInt(usage.input_tokens),
+    outputTokens: toTokenInt(usage.output_tokens),
+    cacheCreationTokens: toTokenInt(usage.cache_creation_input_tokens),
+    cacheReadTokens: toTokenInt(usage.cache_read_input_tokens),
+    source: CLAUDE_CODE_USAGE_SOURCE,
+  };
 }
 
 /**
@@ -297,14 +328,7 @@ export function extractTurnUsage(obj) {
     }
   }
 
-  return {
-    inputTokens: toTokenInt(usage.input_tokens),
-    outputTokens: toTokenInt(usage.output_tokens),
-    cacheCreationTokens: toTokenInt(usage.cache_creation_input_tokens),
-    cacheReadTokens: toTokenInt(usage.cache_read_input_tokens),
-    model,
-    source: CLAUDE_CODE_USAGE_SOURCE,
-  };
+  return { ...claudeUsageFields(usage), model };
 }
 
 /**
@@ -345,9 +369,14 @@ export function extractTurnUsage(obj) {
  * against CLI drift).
  *
  * @param {any} obj  One parsed stream NDJSON object.
+ * @param {{ source?: string }} [opts]  `source` = usage source tag (default
+ *   CODEX_USAGE_SOURCE); the transcript hooks pass the backend profile's value (see
+ *   codexUsageSourceFor). An options object (not a positional string) so
+ *   `frames.map(extractCodexTurnUsage)` keeps the default source.
  * @returns {TokenUsage | null}
  */
-export function extractCodexTurnUsage(obj) {
+export function extractCodexTurnUsage(obj, opts) {
+  const source = typeof opts?.source === "string" && opts.source ? opts.source : CODEX_USAGE_SOURCE;
   if (!obj || typeof obj !== "object" || obj.type !== "turn.completed") return null;
   const usage = obj.usage;
   if (!usage || typeof usage !== "object") return null;
@@ -359,9 +388,24 @@ export function extractCodexTurnUsage(obj) {
     outputTokens: toTokenInt(usage.output_tokens),
     cacheCreationTokens: toTokenInt(usage.cache_write_input_tokens),
     cacheReadTokens: toTokenInt(usage.cached_input_tokens),
-    model: null, // Codex stream carries no model id on any event
-    source: CODEX_USAGE_SOURCE,
+    // `codex exec --json` carries no model; the App Server adapter stamps it from thread setup.
+    model: typeof obj.model === "string" && obj.model.trim() ? obj.model : null,
+    source,
   };
+}
+
+/** C1 from a Claude `rate_limit_event` or a Codex `turn.completed` rateLimitSnapshot, else null.
+ * Codex-family forks (TRAE) report their own vendor's limits, so only Codex frames count. */
+export function extractTurnRateLimits(obj, { codexUsageSource = CODEX_USAGE_SOURCE, now = () => new Date() } = {}) {
+  if (!obj || typeof obj !== "object") return null;
+  if (obj.type === "rate_limit_event") {
+    return claudeStreamLimitsAdapter(obj, { credentialKind: "daemon", observedAt: now() });
+  }
+  if (obj.type === "turn.completed" && obj.rateLimitSnapshot && codexUsageSource === CODEX_USAGE_SOURCE) {
+    const { snapshot, observedAt } = obj.rateLimitSnapshot;
+    return codexLimitsAdapter(snapshot, { observedAt: observedAt ?? now() });
+  }
+  return null;
 }
 
 /** Extract the normalized terminal usage frame emitted by DshSpawner. */
@@ -376,6 +420,27 @@ export function extractDshTurnUsage(obj) {
     cacheReadTokens: toTokenInt(usage.cacheReadTokens),
     model: typeof usage.model === "string" && usage.model.trim() ? usage.model : null,
     source: DSH_USAGE_SOURCE,
+  };
+}
+
+/**
+ * Extract the normalized per-turn usage frame AgySpawner emits from agy's stream-json
+ * `result.usage` (see cli/agy-transcript.mjs for the field mapping), or null for any
+ * other frame. Never throws.
+ * @param {any} obj
+ * @returns {TokenUsage | null}
+ */
+export function extractAgyTurnUsage(obj) {
+  if (!obj || typeof obj !== "object" || obj.type !== "agy.turn.completed") return null;
+  const usage = obj.usage;
+  if (!usage || typeof usage !== "object") return null;
+  return {
+    inputTokens: toTokenInt(usage.inputTokens),
+    outputTokens: toTokenInt(usage.outputTokens),
+    cacheCreationTokens: toTokenInt(usage.cacheCreationTokens),
+    cacheReadTokens: toTokenInt(usage.cacheReadTokens),
+    model: typeof usage.model === "string" && usage.model.trim() ? usage.model : null,
+    source: AGY_USAGE_SOURCE,
   };
 }
 
@@ -543,6 +608,9 @@ export function extractTranscriptText(obj) {
  *                                 retry waits `retryBackoffMs * N`.
  *   sleepImpl?: (ms: number) => Promise<void>,  Injectable backoff sleep for tests (default
  *                                 a real setTimeout-based delay).
+ *   agentType?: string,           Daemon backend (claude-code | codex | trae | …). Drives
+ *                                 the usage source of Codex-dialect frames via its
+ *                                 Codex-family profile (trae → "trae"); default "codex".
  * }} opts
  * @returns {UploadHooks}
  */
@@ -572,6 +640,7 @@ export function createTranscriptUploadHooks(opts) {
 
 function createTurnTranscriptUploadHooks(opts) {
   const logger = opts.logger ?? NOOP_LOGGER;
+  const codexUsageSource = codexUsageSourceFor(opts.agentType);
   const batchDelayMs = opts.batchDelayMs ?? 50;
   const setTimeoutImpl = opts.setTimeoutImpl ?? setTimeout;
   const clearTimeoutImpl = opts.clearTimeoutImpl ?? clearTimeout;
@@ -616,6 +685,9 @@ function createTurnTranscriptUploadHooks(opts) {
   // in `onSessionStart` so a new wake never inherits the prior turn's usage.
   /** @type {TokenUsage|null} */
   let lastUsage = null;
+  // Latest C1 plan-limit snapshot for this turn; reset per wake like lastUsage.
+  let lastRateLimits = null;
+  const now = opts.now ?? (() => new Date());
 
   /**
    * POST one batch for a session via the shared client, with bounded retry. Never throws.
@@ -709,6 +781,7 @@ function createTurnTranscriptUploadHooks(opts) {
       // Same hygiene for token usage (daemon-token-usage): a new wake must not inherit the
       // prior turn's usage. Cleared here so a turn that emits NO result frame reports null.
       lastUsage = null;
+      lastRateLimits = null;
     },
     /**
      * One stream-json object. Keep only user/assistant text; queue it for a batched
@@ -716,6 +789,9 @@ function createTurnTranscriptUploadHooks(opts) {
      * @param {{ rootIdeaKey: string, sessionId: string, message: any }} info
      */
     async onTranscriptMessage({ sessionId, message } = {}) {
+      // `--include-partial-messages` (swarm token probe) adds `stream_event` frames —
+      // per-token deltas, never transcript text or turn usage. Drop them first.
+      if (message?.type === "stream_event") return;
       // The stream stamps the authoritative session id on every line; prefer it so a
       // session resolved only from the stream (not onSessionStart) is still attributed.
       if (sessionId) currentSessionId = sessionId;
@@ -729,12 +805,15 @@ function createTurnTranscriptUploadHooks(opts) {
       try {
         const usage =
           extractTurnUsage(message) ??
-          extractCodexTurnUsage(message) ??
-          extractDshTurnUsage(message);
+          extractCodexTurnUsage(message, { source: codexUsageSource }) ??
+          extractDshTurnUsage(message) ??
+          extractAgyTurnUsage(message);
         if (usage) lastUsage = usage;
       } catch (err) {
         logger.warn(`[Chorus] token usage extract failed: ${err}`);
       }
+      const limits = extractTurnRateLimits(message, { codexUsageSource, now });
+      if (limits) lastRateLimits = limits;
       let extracted;
       try {
         extracted = extractTranscriptText(message);
@@ -781,7 +860,7 @@ function createTurnTranscriptUploadHooks(opts) {
       // `lastRelayError` reflects the outcome of the FINAL batch's upload (set on retry
       // exhaustion, cleared on success) — read it AFTER the chain settles. `lastUsage` is
       // the turn's authoritative token usage (null if the run emitted no result frame).
-      return { relayError: lastRelayError, usage: lastUsage };
+      return { relayError: lastRelayError, usage: lastUsage, rateLimits: lastRateLimits ? [lastRateLimits] : null };
     },
     onExecutionChange() {},
   };

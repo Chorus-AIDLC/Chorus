@@ -1,0 +1,1 @@
+{"event":"result","result":{"conversation_id":"11111111-2222-4333-8444-555555555555","status":"ERROR","response":"","error":"conversation \"11111111-2222-4333-8444-555555555555\" not found","duration_seconds":0.000115717,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}}

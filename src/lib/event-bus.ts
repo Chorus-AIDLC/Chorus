@@ -13,7 +13,7 @@ export interface RealtimeEvent {
   companyUuid: string;
   /** Empty for group metadata; subscribers must discovery-check entityUuid. */
   projectUuid: string;
-  entityType: "task" | "idea" | "proposal" | "document" | "project" | "project_group";
+  entityType: "task" | "idea" | "proposal" | "document" | "project" | "project_group" | "swarm_run";
   entityUuid: string;
   action: "created" | "updated" | "deleted";
   actorUuid?: string;
@@ -81,8 +81,11 @@ export interface ControlEvent {
   // `daemon_session` is the ad-hoc conversation itself (子3 follow-up): an interrupt/
   // resume can target a running conversation that has no task/idea/proposal/document
   // behind it, keyed by the session business id.
-  entityType?: "task" | "idea" | "proposal" | "document" | "daemon_session";
+  // `swarm_worker` (add-swarm-run-single-agent): an interrupt of one swarm attempt,
+  // addressed `swarm_worker:<workerUuid>` + the attempt's `sessionId`.
+  entityType?: "task" | "idea" | "proposal" | "document" | "daemon_session" | "swarm_worker";
   entityUuid?: string;
+  sessionId?: string;
   turnUuid?: string;
   runtimeCwd?: string;
   // Present ONLY on a `resume`: the row's PRIOR interruptedReason, so the daemon can

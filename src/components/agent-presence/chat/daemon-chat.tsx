@@ -36,6 +36,9 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { authFetch } from "@/lib/auth-client";
 import { clientLogger } from "@/lib/logger-client";
+import { parseSessionAnchor } from "@/lib/session-anchor";
+import { swarmSessionLabel } from "./conversation-groups";
+import { SwarmSessionBackLink } from "@/components/swarm/swarm-session-link";
 import { useAgentPresence } from "@/contexts/agent-presence-context";
 import type { ExecutionView } from "../types";
 import type { SessionTarget } from "../send-instruction-box";
@@ -58,6 +61,7 @@ import {
   sessionExecStatusForRow,
   sessionExecutionsForComposer,
 } from "./session-execution";
+import { mergeCliSessionState } from "./session-cli-state";
 import { DaemonConnectCta } from "../daemon-connect-cta";
 
 const PAGE_SIZE = 12;
@@ -447,6 +451,17 @@ export function DaemonChat() {
       firstInstruction?: string | null;
       ideaTitle?: string | null;
     }): string => {
+      const anchor = parseSessionAnchor(s.sessionId, s.directIdeaUuid);
+      if (anchor.kind === "swarm") {
+        const label = swarmSessionLabel(s);
+        return label?.worker != null
+          ? t("childSession.swarm", { worker: label.worker, attempt: anchor.attempt })
+          : t("childSession.swarmNoIndex", { attempt: anchor.attempt });
+      }
+      if (anchor.kind === "task" || anchor.kind === "review") {
+        const title = s.title?.trim().replace(/^(Task|Review):\s*/, "") || anchor.entityUuid.slice(0, 8);
+        return t(`childSession.${anchor.kind}`, { title });
+      }
       if (s.title?.trim()) return s.title.trim();
       if (s.directIdeaUuid) {
         if (s.ideaTitle?.trim()) return s.ideaTitle.trim();
@@ -469,7 +484,8 @@ export function DaemonChat() {
         title: conversationName(session),
         // An idea-anchored conversation gets a resource badge before its name; an ad-hoc
         // one (named by the human's opening message) does not.
-        ideaAnchored: session.directIdeaUuid != null,
+        ideaAnchored: session.directIdeaUuid != null &&
+          !["task", "review", "swarm"].includes(parseSessionAnchor(session.sessionId, session.directIdeaUuid).kind),
         // This conversation's own live status — resolved from the SAME cross-connection
         // match the composer's Interrupt uses (origin slice preferred, all-slice fallback),
         // so the row's dot and the composer's Interrupt button can never disagree after a
@@ -477,6 +493,8 @@ export function DaemonChat() {
         // connection. Matched strictly by this conversation's own idea/session id (no
         // cross-borrow).
         status: sessionExecStatusForRow(executionsByConnection, session),
+        // cli-agent-session-sync D7: a terminal holds this conversation (live CLI lease).
+        inTerminal: session.cli?.leased === true,
       }));
   }, [sessions, selectedAgentUuid, executionsByConnection, conversationName]);
 
@@ -815,12 +833,23 @@ export function DaemonChat() {
     return unsubscribe;
   }, [openUuid, subscribeTranscript]);
 
+  // ===== The open conversation's session, refreshed by the list poll =====
+  // The detail read happens once per selection, but the CLI-held state
+  // (cli-agent-session-sync D7: `cli` lease, `originBound` after lazy binding,
+  // `continuable`) changes while the conversation stays open. The 15 s first-page poll
+  // re-reads the SAME session row, so its fresher block is folded onto the detail's
+  // session (only when the list actually carries it).
+  const openSession = useMemo(
+    () => mergeCliSessionState(detail?.session ?? null, selectedSession?.session ?? null),
+    [detail, selectedSession],
+  );
+
   // ===== Origin connection resolution for the open conversation =====
   const originConnection = useMemo(() => {
-    const target = detail?.session.originConnectionUuid;
+    const target = openSession?.originConnectionUuid;
     if (!target) return null;
     return connections.find((c) => c.uuid === target) ?? null;
-  }, [detail, connections]);
+  }, [openSession, connections]);
   const originOnline = originConnection?.effectiveStatus === "online";
 
   // Whether the origin agent currently spans MULTIPLE distinct hosts. The transcript
@@ -887,10 +916,10 @@ export function DaemonChat() {
   // entityUuid, so a cross-connection match still stops the correct subprocess. Matched
   // strictly by the direct idea (never the root idea).
   const sessionExecutions = useMemo(() => {
-    const s = detail?.session;
+    const s = openSession;
     if (!s) return [];
     return sessionExecutionsForComposer(executionsByConnection, s);
-  }, [detail, executionsByConnection]);
+  }, [openSession, executionsByConnection]);
 
   // The session's executions keyed by uuid, so an entity-bearing turn resolves its deep
   // link via the per-turn `executionUuid` back-link.
@@ -1064,8 +1093,13 @@ export function DaemonChat() {
   // footer line), mobile drill-down stacks it beneath the textarea (`footerLayout`).
   // Everything else is identical, so it's a thin factory over the shared prop set.
   const renderTranscript = (footerLayout: "inline" | "stacked") => (
+    <div className="flex h-full min-h-0 flex-col">
+    {openSession && (
+      <SwarmSessionBackLink sessionId={openSession.sessionId} directIdeaUuid={openSession.directIdeaUuid} />
+    )}
+    <div className="flex min-h-0 flex-1 flex-col">
     <TranscriptView
-      session={detail?.session ?? null}
+      session={openSession}
       turns={turns}
       title={detailTitle}
       loading={detailLoading}
@@ -1082,6 +1116,8 @@ export function DaemonChat() {
       originAgentOnlineConnections={originAgentOnlineConnections}
       onSessionStarted={handleSessionStarted}
     />
+    </div>
+    </div>
   );
   const transcriptPane = renderTranscript("inline");
 

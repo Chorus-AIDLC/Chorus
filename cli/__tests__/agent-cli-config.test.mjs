@@ -4,6 +4,7 @@ import { resolveAgentConfigs } from "../daemon-config.mjs";
 import { resolveClaudePath } from "../claude-spawner.mjs";
 import { resolveCodexPath } from "../codex-spawner.mjs";
 import { resolveKiroPath } from "../kiro-spawner.mjs";
+import { resolveAgyPath } from "../agy-spawner.mjs";
 import { resolvePiPath } from "../pi-spawner.mjs";
 import { resolveDshPath, resolveDshHome } from "../dsh-spawner.mjs";
 
@@ -62,6 +63,7 @@ describe("Windows environment consumers", () => {
     ["kiro-cli", resolveKiroPath, "CHORUS_KIRO_PATH"],
     ["pi", resolvePiPath, "CHORUS_PI_PATH"],
     ["dsh", resolveDshPath, "CHORUS_DSH_PATH"],
+    ["agy", resolveAgyPath, "CHORUS_AGY_PATH"],
   ])("%s discovery uses mixed-case PATH and inherited binary override", (name, resolve, override) => {
     expect(resolve({ platform: "win32", env: { pAtH: "C:\\profile" }, isFile: () => true })).toBe(`C:\\profile\\${name}.cmd`);
     expect(resolve({ platform: "win32", env: { [override.toLowerCase()]: "C:\\custom.exe" }, isFile: () => true })).toBe("C:\\custom.exe");
@@ -81,6 +83,7 @@ const protectedCases = {
   dsh: ["--profile=secret", "--patch=secret", "--dump-config", "--session=secret", "--cwd=secret"],
   opencode: ["-ssecret", "--session=secret", "--prompt=secret"],
   openclaw: ["--session-id=secret", "--message=secret", "-msecret"],
+  agy: ["-psecret", "--print=secret", "--prompt=secret", "-isecret", "--input-format=secret", "--output-format=secret", "--conversation=secret", "-rsecret", "--resume=secret", "-c", "--continue", "--dangerously-skip-permissions", "--sandbox", "--mode=secret", "--settings=secret", "--remote-agent", "--json-schema=secret"],
 };
 describe("managed controls", () => {
   for (const [type, tokens] of Object.entries(protectedCases)) {
@@ -107,6 +110,7 @@ describe("option arity boundaries", () => {
     pi: ["--verbose", "--offline", "--no-tools", "-nt", "-nbt", "-ne", "-ns", "-np", "--no-themes", "-nc", "-a", "-na"],
     opencode: ["--print-logs", "--pure"],
     openclaw: ["--deliver", "--dry-run", "--best-effort-deliver", "--no-color"],
+    agy: ["--disable-slash-commands"],
   };
   for (const [type, flags] of Object.entries(booleans)) {
     it.each(flags)(`${type} %s cannot consume a positional prompt`, (flag) => {
@@ -123,6 +127,7 @@ describe("option arity boundaries", () => {
     pi: ["--api-key", "--models", "--tools", "-t", "--exclude-tools", "-xt", "--extension", "-e", "--skill", "--theme", "--prompt-template"],
     opencode: ["--log-level"],
     openclaw: ["--timeout", "--verbose", "--channel", "--reply-to", "--reply-channel", "--reply-account", "--log-level"],
+    agy: ["--agent", "--log-file"],
   };
   for (const [type, flags] of Object.entries(values)) {
     it.each(flags)(`${type} %s consumes exactly one literal value`, (flag) => {
@@ -135,7 +140,7 @@ describe("option arity boundaries", () => {
       expect(() => validate({ args: [flag, "value", "PRIVATE-PROMPT"] }, type)).toThrow(/positional/);
     });
   }
-  it.each(["claude-code", "codex", "kiro", "pi", "dsh", "opencode", "openclaw"])("%s never guesses unknown option arity", (type) => {
+  it.each(["claude-code", "codex", "kiro", "pi", "dsh", "agy", "opencode", "openclaw"])("%s never guesses unknown option arity", (type) => {
     expect(validate({ args: ["--future", "--custom=value"] }, type).args).toEqual(["--future", "--custom=value"]);
     expect(() => validate({ args: ["--future", "PRIVATE-PROMPT"] }, type)).toThrow(/ambiguous/);
     const explicit = ["--future", "--model", "new"];
@@ -177,6 +182,7 @@ describe("explicit recognizable singleton precedence", () => {
   it.each([
     ["claude-code", ["--model", "old", "--effort=low"], ["--model=new", "--effort", "high"]],
     ["kiro", ["--model=old", "--effort", "low"], ["--model", "new", "--effort=high"]],
+    ["agy", ["--model=old", "--effort", "low"], ["--model", "new", "--effort=high"]],
     ["pi", ["--model", "old", "--thinking=low"], ["--model=new", "--thinking", "high"]],
     ["opencode", ["-mold"], ["--model=new"]],
     ["openclaw", ["--model=old", "--thinking", "low"], ["--model", "new", "--thinking=high"]],

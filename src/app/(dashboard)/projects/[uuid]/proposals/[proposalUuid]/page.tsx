@@ -7,7 +7,6 @@ import { getTranslations } from "next-intl/server";
 import {
   ClipboardList,
   ChevronRight,
-  Monitor,
   Lightbulb,
   Pencil,
   AlertCircle,
@@ -18,6 +17,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { AgentAvatar } from "@/components/ui/agent-avatar";
+import { UserIdentityAvatar as UserAvatar } from "@/components/user-identity-avatar";
 import { Separator } from "@/components/ui/separator";
 import { MarkdownContent } from "@/components/markdown-content";
 import { FormattedDateTime } from "@/components/formatted-date-time";
@@ -26,6 +26,7 @@ import { getIdea } from "@/services/idea.service";
 import { filterRowsByProjectAccess } from "@/services/project-access.service";
 import { requireProjectPageAccess, requireEntityInProject } from "../../access-guard";
 import { ProposalActions } from "./proposal-actions";
+import { toApprovalScope } from "@/lib/approval-scope";
 import { ProposalEditor } from "./proposal-editor";
 import { SourceIdeasCard } from "./source-ideas-card";
 import { ProposalValidationChecklist } from "./proposal-validation-checklist";
@@ -180,7 +181,7 @@ export default async function ProposalDetailPage({ params }: PageProps) {
                     {proposal.createdByType === "agent" ? (
                       <AgentAvatar name={proposal.createdBy.name} size={16} className="rounded-full" />
                     ) : (
-                      <Monitor className="h-3 w-3" />
+                      <UserAvatar userUuid={proposal.createdBy.uuid} name={proposal.createdBy.name} avatarSeed={proposal.createdBy.avatarSeed} size={16} decorative />
                     )}
                     {proposal.createdBy.name}
                   </span>
@@ -201,6 +202,7 @@ export default async function ProposalDetailPage({ params }: PageProps) {
               projectUuid={projectUuid}
               status={proposal.status}
               materializedEntities={materializedEntities}
+              approvalScope={toApprovalScope(documentDrafts, taskDrafts, proposal.updatedAt)}
             />
           )}
         </div>

@@ -83,6 +83,8 @@ export const TOOL_PERMISSIONS = {
   chorus_admin_move_project_to_group: "project:write",
   // Proposal admin (approve + admin-only close)
   chorus_admin_approve_proposal: "proposal:admin",
+  // Idea Team: the current orchestrator delegates product work
+  chorus_delegate_team_product: "idea:write",
   chorus_admin_close_proposal: "proposal:admin",
   // Task admin (verify, reopen, close)
   chorus_admin_verify_task: "task:admin",
@@ -97,6 +99,24 @@ export const TOOL_PERMISSIONS = {
   // for these delete operations.
   chorus_admin_delete_idea: "idea:admin",
   chorus_admin_delete_document: "document:admin",
+
+  // ===== swarm.ts (add-swarm-run-single-agent §3.4) =====
+  // Main-agent swarm tools. The service further requires the caller to be the run's /
+  // target's main agent (writes) or a project reader (reads). No start / confirm tool
+  // exists for agents; `chorus_swarm_launch` only launches a `requested` goal request a
+  // human already authorised (simplify-swarm-goal-entry). Worker tools are NOT here: they are authorised by the `chw_`
+  // attempt binding (src/lib/swarm-worker-guard.ts allow-list), not a permission bit.
+  chorus_swarm_propose_plan: "task:write",
+  chorus_swarm_update_plan: "task:write",
+  chorus_swarm_launch: "task:write",
+  chorus_swarm_get_run: "task:read",
+  chorus_swarm_list_events: "task:read",
+  chorus_swarm_get_deliveries: "task:read",
+  chorus_swarm_cancel: "task:write",
+  chorus_swarm_finalize: "task:write",
+  // add-swarm-cross-agent-delegation §8: read-only, gated like propose_plan; the service
+  // further requires the caller to be the target's main agent.
+  chorus_swarm_list_executors: "task:write",
 } as const satisfies Record<string, Permission>;
 
 export type ManagedToolName = keyof typeof TOOL_PERMISSIONS;
@@ -105,6 +125,9 @@ export type ManagedToolName = keyof typeof TOOL_PERMISSIONS;
 // never supply an agent capability that the API key does not have.
 export const TOOL_READ_PERMISSIONS: Record<string, Permission> = {
   chorus_get_project: "project:read",
+  chorus_get_project_team: "project:read",
+  chorus_get_idea_team_context: "idea:read",
+  chorus_recommend_team_agent: "idea:read",
   chorus_list_projects: "project:read",
   chorus_get_project_groups: "project:read",
   chorus_get_project_group: "project:read",
@@ -134,6 +157,9 @@ export type ToolProjectAccessPolicy =
 // Public tool names alone do not tell us whether a call reads or writes.
 export const TOOL_PROJECT_ACCESS_OVERRIDES = {
   chorus_get_project: { scope: "resource", required: "viewer" },
+  chorus_get_project_team: { scope: "resource", required: "viewer" },
+  chorus_get_idea_team_context: { scope: "resource", required: "viewer" },
+  chorus_recommend_team_agent: { scope: "resource", required: "viewer" },
   chorus_get_ideas: { scope: "resource", required: "viewer" },
   chorus_get_documents: { scope: "resource", required: "viewer" },
   chorus_get_document: { scope: "resource", required: "viewer" },
@@ -150,6 +176,7 @@ export const TOOL_PROJECT_ACCESS_OVERRIDES = {
   chorus_get_elaboration: { scope: "resource", required: "viewer" },
   chorus_search_mentionables: { scope: "resource", required: "viewer" },
   chorus_add_comment: { scope: "resource", required: "editor" },
+  chorus_request_review: { scope: "resource", required: "editor" },
   chorus_answer_elaboration: { scope: "resource", required: "editor" },
   chorus_create_tasks: { scope: "resource", required: "editor" },
   chorus_update_task: { scope: "resource", required: "editor" },
@@ -169,6 +196,22 @@ export const TOOL_PROJECT_ACCESS_OVERRIDES = {
   chorus_get_project_groups: { scope: "filtered" },
   chorus_get_project_group: { scope: "filtered" },
   chorus_get_group_dashboard: { scope: "filtered" },
+
+  // Swarm tools take a run / target uuid the service access-checks itself
+  // (requireEntityAccess / requireProjectAccess; workers: the attempt binding).
+  chorus_swarm_propose_plan: { scope: "filtered" },
+  chorus_swarm_update_plan: { scope: "filtered" },
+  chorus_swarm_launch: { scope: "filtered" },
+  chorus_swarm_get_run: { scope: "filtered" },
+  chorus_swarm_list_events: { scope: "filtered" },
+  chorus_swarm_get_deliveries: { scope: "filtered" },
+  chorus_swarm_cancel: { scope: "filtered" },
+  chorus_swarm_finalize: { scope: "filtered" },
+  chorus_swarm_list_executors: { scope: "filtered" },
+  chorus_swarm_worker_context: { scope: "filtered" },
+  chorus_swarm_heartbeat: { scope: "filtered" },
+  chorus_swarm_progress: { scope: "filtered" },
+  chorus_swarm_deliver: { scope: "filtered" },
 
   chorus_get_notifications: { scope: "company" },
   chorus_mark_notification_read: { scope: "company" },

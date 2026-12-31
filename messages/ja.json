@@ -1,4 +1,62 @@
 {
+  "projectTeam": {
+    "tab": "チーム",
+    "handoffAction": "引き継ぐ…",
+    "roleActions": "{role}の操作",
+    "discardTitle": "チームの変更を破棄しますか？",
+    "discardDescription": "保存していないチームの変更は失われます。",
+    "discard": "変更を破棄",
+    "keepEditing": "編集を続ける",
+    "title": "自分のプロジェクトチーム",
+    "description": "このプロジェクト専用の個人チームです。保存しても作業は割り当てられません。",
+    "privacy": "この設定を参照できるのは自分と自分のエージェントのみです。役割によって権限やプロジェクトへのアクセスは付与されません。",
+    "template": "個人テンプレート",
+    "manageTemplates": "テンプレートを管理",
+    "chooseTemplate": "自分のテンプレートを選択…",
+    "noTemplates": "個人テンプレートはまだありません。",
+    "frozen": "「{name}」は削除されました。メンバーは固定スナップショットです。ここで編集するか、新しいテンプレートを選択してください。",
+    "empty": "チームは未設定です。作業は手動で割り当てられます。",
+    "inherited": "継承",
+    "overridden": "上書き",
+    "snapshot": "固定スナップショット",
+    "emptyRole": "メンバーなし — 手動で作業を割り当ててください。",
+    "clearRole": "役割を空にする",
+    "reset": "継承に戻す",
+    "online": "オンライン · 実行中 / 待機中 {count}",
+    "offline": "オフライン · 実行中 / 待機中 {count}",
+    "checkOnSave": "保存後に適格性と接続状況を更新します。",
+    "noAccess": "共同作業にはプロジェクトの編集者権限が必要です。",
+    "ineligible": "引き継ぎ対象外",
+    "unbind": "連携解除",
+    "unbindDescription": "個人プロジェクトチームのみを解除しますか？既存のIdea担当とすべてのTaskは変更されません。テンプレートは削除されません。",
+    "confirmUnbind": "解除を確認",
+    "unbound": "個人チームを解除しました。担当は変更されません。",
+    "saved": "個人チームを保存しました。作業は割り当てられていません。",
+    "loadFailed": "個人チームを読み込めませんでした。",
+    "failed": "リクエストに失敗しました。入力は保持されています。再試行してください。",
+    "invalid": "メンバーの権限とプロジェクトアクセスを確認してください。入力は保持されています。",
+    "denied": "この操作の権限がありません。入力は保持されています。",
+    "stale": "プレビューが古いか期限切れです。担当は変更されていません。新しいプレビューで確認してください。",
+    "warning": "前回の引き継ぎ先：{name}。既存の担当は変更されません。修復するにはリードを明示的に選択し、新しいプレビューを確認してください。",
+    "deletedAgent": "削除済みエージェント",
+    "warningReasons": {
+      "removed_from_lead": "このエージェントはリードではありません。他に適格なリードがいても自動で引き継がれません。",
+      "ineligible": "このリードには必要な権限またはプロジェクトアクセスがありません。",
+      "deleted": "前回のリードは削除されました。"
+    },
+    "handoff": "Ideaの明示的な引き継ぎ",
+    "handoffDescription": "適格なリードを1人選択してください（オフラインも可）。自分または自分のエージェントが担当する未完了のIdeaをプレビューします。未割り当てや他の人のIdeaは対象外です。Task、セッション、進行中の作業は維持されます。",
+    "viewer": "閲覧者は個人チームを設定できますが、Ideaの引き継ぎには編集者権限が必要です。",
+    "chooseLead": "リードを明示的に選択…",
+    "noLead": "リードがいません。手動で割り当てるか、チームを更新してください。",
+    "saveFirst": "引き継ぎをプレビューする前に変更を保存してください。",
+    "preview": "引き継ぎをプレビュー",
+    "refreshPreview": "プレビューを更新",
+    "previewCount": "プレビュー対象のIdea：{count}件",
+    "expires": "プレビューの有効期限：{time}",
+    "confirmHandoff": "Ideaの引き継ぎを確認",
+    "handedOff": "Ideaを引き継ぎました。Taskの担当は変更されません。"
+  },
   "common": {
     "appName": "Chorus",
     "loading": "読み込み中...",
@@ -172,7 +230,8 @@
     "logout": "サインアウト",
     "newProject": "新規プロジェクト",
     "backToProjects": "プロジェクト",
-    "openMenu": "メニューを開く"
+    "openMenu": "メニューを開く",
+    "pending": "保留中"
   },
   "priority": {
     "low": "低",
@@ -280,7 +339,45 @@
     "companyNamePlaceholder": "例：Acme Corporation",
     "emailDomainPlaceholder": "例：acme.com",
     "invalidCredentials": "認証情報が無効です",
-    "createCompanyFailed": "企業の作成に失敗しました"
+    "createCompanyFailed": "企業の作成に失敗しました",
+    "localBootstrap": {
+      "authMode": "認証方式",
+      "oidcMode": "OIDC / シングルサインオン",
+      "localMode": "ローカルのユーザー名とパスワード",
+      "oidcHelp": "ID プロバイダーを使用してワークスペースにサインインします。",
+      "localHelp": "ローカルワークスペースを作成し、最初のワークスペース管理者を招待します。ID プロバイダーは不要です。",
+      "initialAdmin": "初期ワークスペース管理者",
+      "initialAdminHelp": "管理者は招待リンクから自分でパスワードを設定します。作成後、この管理者にリンクを共有してください。",
+      "username": "管理者のユーザー名",
+      "usernameHelp": "@ を含まないユーザー名を使用してください。このワークスペース内で一意である必要があります。",
+      "email": "管理者のメールアドレス",
+      "name": "管理者の表示名（任意）",
+      "created": "ローカルワークスペース {name} を作成しました",
+      "shareHelp": "この招待リンクをコピーし、信頼できる手段で初期管理者に送信してください。メールは自動送信されません。このページを離れる前にリンクを保存してください。",
+      "invitationLink": "管理者の招待リンク",
+      "expiresAt": "リンクの有効期限：{expiresAt}",
+      "copyLink": "招待リンクをコピー",
+      "copied": "招待リンクをコピーしました。指定した管理者にのみ共有してください。",
+      "copyFailed": "リンクをコピーできませんでした。このページを離れる前に、上のリンクを選択して手動でコピーしてください。",
+      "continue": "ワークスペースへ進む"
+    },
+    "initialAdminInvitation": {
+      "title": "最初の管理者の招待",
+      "description": "有効化前に最初の管理者の招待を管理します。リンクにはブラウザーで現在開いているアドレスを使用します。",
+      "loadFailed": "最初の管理者の招待を読み込めませんでした。",
+      "noInvitation": "保留中の招待はありません。代わりの管理者を招待して設定を完了してください。",
+      "activated": "設定が完了したか、この招待は管理できなくなりました。以後のユーザー管理はワークスペース内の有効な管理者が担当します。",
+      "reinvite": "招待を再発行",
+      "revoke": "招待を取り消す",
+      "replace": "管理者を交代",
+      "invite": "最初の管理者を招待",
+      "reinviteHelp": "新しい一回限りの招待を発行しますか？以前のリンクは無効になります。メールは自動送信されません。",
+      "revokeHelp": "招待を取り消し、未有効化のアカウントを削除しますか？以前のリンクは無効になります。その後、代わりの管理者を招待してください。",
+      "replaceHelp": "保留中のアカウントを削除し、新しい管理者を一つの処理で招待します。以前のリンクは無効になります。同じユーザー名やメールでも、新しい UUID となり、履歴や権限は引き継ぎません。",
+      "stateChanged": "招待が変更されたか、有効化されました。ダイアログを閉じ、更新してから再試行してください。",
+      "revoked": "招待を取り消しました。代わりの管理者を招待できます。",
+      "issued": "招待を発行しました。リンクをコピーし、指定した管理者にのみ共有してください。"
+    }
   },
   "dashboard": {
     "title": "ダッシュボード",
@@ -319,11 +416,23 @@
     "deleteTitle": "このプロジェクトを削除",
     "deleteDescription": "このプロジェクトとすべてのデータを完全に削除します。この操作は取り消せません。",
     "agentCwds": {
-      "title": "Agent の作業ディレクトリ", "description": "このプロジェクトの Agent ごとにホストとディレクトリを固定します。",
-      "loading": "作業ディレクトリを読み込んでいます...", "loadFailed": "作業ディレクトリを読み込めませんでした。", "empty": "利用できる Agent がありません。", "emptyOnline": "オンラインの Agent がありません。",
-      "notConfigured": "操作ごとに一時ディレクトリを使用", "configure": "作業ディレクトリを設定", "replace": "作業ディレクトリを変更",
-      "clear": "固定作業ディレクトリを解除", "select": "ディレクトリを選択", "createFailed": "Agent の作業ディレクトリを保存できなかったため、プロジェクトは作成されませんでした。",
-      "status": { "valid": "利用可能", "offline": "ホストはオフライン", "invalid": "ディレクトリを利用できません" }
+      "title": "Agent の作業ディレクトリ",
+      "description": "このプロジェクトの Agent ごとにホストとディレクトリを固定します。",
+      "loading": "作業ディレクトリを読み込んでいます...",
+      "loadFailed": "作業ディレクトリを読み込めませんでした。",
+      "empty": "利用できる Agent がありません。",
+      "emptyOnline": "オンラインの Agent がありません。",
+      "notConfigured": "操作ごとに一時ディレクトリを使用",
+      "configure": "作業ディレクトリを設定",
+      "replace": "作業ディレクトリを変更",
+      "clear": "固定作業ディレクトリを解除",
+      "select": "ディレクトリを選択",
+      "createFailed": "Agent の作業ディレクトリを保存できなかったため、プロジェクトは作成されませんでした。",
+      "status": {
+        "valid": "利用可能",
+        "offline": "ホストはオフライン",
+        "invalid": "ディレクトリを利用できません"
+      }
     }
   },
   "fixedCwdAnchor": {
@@ -468,7 +577,13 @@
       "cancel": "キャンセル",
       "error": "移動に失敗しました：{message}",
       "successToast": "着想 {ideas} 件を移動しました — 提案 {proposals} 件、文書 {documents} 件、課題 {tasks} 件、アクティビティ {activities} 件を更新しました。",
-      "viewMovedIdea": "表示"
+      "viewMovedIdea": "表示",
+      "blockedTitle": "一部の担当者は移動先プロジェクトへのアクセス権がありません",
+      "blockedCounts": "（Idea {ideas} 件、タスク {tasks} 件）",
+      "blockedUnknownAssignee": "不明な担当者",
+      "blockedEntityIdea": "Idea",
+      "blockedEntityTask": "タスク",
+      "blockedHint": "先にこれらの項目を再割り当てまたは解放してから、もう一度移動してください。"
     }
   },
   "tasks": {
@@ -540,6 +655,18 @@
       "filtered": "{total} 件中 {filtered} 件の提案",
       "noResults": "提案が見つかりません",
       "filteredSubtitle": "{total} 件中 {filtered} 件の課題（絞り込み済み）"
+    },
+    "ideaLink": {
+      "label": "Idea（任意）",
+      "none": "Idea を関連付けない",
+      "current": "現在関連付けられている Idea",
+      "hint": "このクイックタスクを Idea に関連付けると、その Idea の進捗に反映されます。",
+      "sourceLabel": "Idea"
+    },
+    "ideaFilter": {
+      "label": "Idea：{title}",
+      "fallbackTitle": "関連付けられた Idea",
+      "clear": "Idea フィルターをクリア"
     }
   },
   "proposals": {
@@ -678,7 +805,12 @@
     "W4": "複数の課題がありますが、依存関係が定義されていません",
     "W5": "提案に説明がありません",
     "I1": "課題「{title}」に優先度が設定されていません",
-    "I2": "課題「{title}」にストーリーポイントが見積もられていません"
+    "I2": "課題「{title}」にストーリーポイントが見積もられていません",
+    "E-DEP-UNKNOWN": "タスク「{title}」がこの提案に含まれないドラフトに依存しています",
+    "E-DEP-SELF": "タスク「{title}」が自分自身に依存しています",
+    "E-DEP-CYCLE": "タスクドラフトに循環依存があります：{cycle}",
+    "W-IMPL": "実装作業として指定されたタスクがありません。提出前に、既存のタスクが実装作業をカバーしていることを確認してください。",
+    "I-KIND": "種類（kind）が指定されたタスクがないため、実装作業の有無を確認できません。各タスクの kind を implementation、verification、docs、other のいずれかに設定してください。"
   },
   "documents": {
     "title": "文書",
@@ -767,6 +899,108 @@
     "fetchingContent": "文書を読み込み中..."
   },
   "settings": {
+    "teams": {
+      "title": "エージェントチーム",
+      "subtitle": "自分のエージェントを、再利用できる役割分担テンプレートにまとめます。",
+      "manage": "エージェントチームを管理",
+      "backToSettings": "設定に戻る",
+      "privacy": "自分だけに公開され、自分のエージェントのみ選択できます。テンプレートは権限やプロジェクトへのアクセス権を付与せず、作業の割り当ても行いません。また、エージェントがオンラインであることを示すものではありません。今後のプロジェクト操作にも適切なアクセス権が必要で、レビューコメントにはプロジェクトの編集者権限が必要です。",
+      "create": "チームを作成",
+      "edit": "チームを編集",
+      "delete": "チームを削除",
+      "editNamed": "チーム「{name}」を編集",
+      "deleteNamed": "チーム「{name}」を削除",
+      "actionsNamed": "チーム「{name}」の操作",
+      "editorDescription": "役割ごとにチームを編成します。同じエージェントを複数の役割に割り当てられます。",
+      "roleAssignments": "役割の割り当て",
+      "optionalRoles": "すべての役割は任意です",
+      "addAgent": "エージェントを追加…",
+      "addAgentToRole": "{role}にエージェントを追加",
+      "allAgentsAdded": "追加できるエージェントはありません。",
+      "removeMember": "{name}を削除",
+      "permissionDetails": "必要な権限を表示",
+      "name": "チーム名",
+      "description": "説明（任意）",
+      "requiredPermissions": "必要な権限：{permissions}",
+      "missingPermissions": "不足している権限：{permissions}",
+      "retainedMember": "既存のメンバーです。そのまま残すことも、外すこともできます。一度外すと、権限の条件を満たすまで再選択できません。",
+      "selectedCount": "{count} 件選択中",
+      "emptyRole": "メンバーなし",
+      "cancel": "キャンセル",
+      "save": "チームを保存",
+      "saving": "保存中…",
+      "saved": "チームを保存しました。",
+      "deleted": "チームを削除しました。エージェントは変更されていません。",
+      "loading": "チームを読み込み中…",
+      "loadingEditor": "メンバーとエージェントの情報を更新中…",
+      "retry": "再試行",
+      "emptyTitle": "チームはまだありません",
+      "emptyDescription": "プロダクト、開発、レビュー、リードの役割をまとめた、自分専用のテンプレートを作成しましょう。メンバーがいない役割があってもかまいません。",
+      "noAgents": "エージェントはまだありません。空のチームを保存するか、先に設定でエージェントを作成できます。",
+      "manageAgents": "設定で自分のエージェントを管理",
+      "confirmDeleteTitle": "このチームを削除しますか？",
+      "confirmDeleteDescription": "「{name}」を削除しますか？この操作は取り消せません。連携済みプロジェクトチームは役割の上書きを含む最新メンバーを固定スナップショットとして保持し、更新を継承しなくなります。エージェント、Ideaの担当、Taskは変更されません。",
+      "confirmDelete": "削除を確定",
+      "deleting": "削除中…",
+      "errors": {
+        "request": "リクエストに失敗しました。入力内容は保持されています。もう一度お試しください。",
+        "denied": "自分専用のチームを管理するには、ご自身のユーザーアカウントでログインしてください。",
+        "notFound": "このチームは利用できなくなりました。入力内容は保持されています。編集画面を閉じ、ページを再読み込みして一覧を更新してください。",
+        "invalid": "チームを保存できませんでした。名前、説明、メンバーの権限を確認して、もう一度お試しください。入力内容は保持されています。"
+      },
+      "roles": {
+        "product": {
+          "name": "プロダクト",
+          "description": "アイデアを具体化し、提案や文書を作成します。管理者による確定はリードが担当します。"
+        },
+        "development": {
+          "name": "開発",
+          "description": "タスクを実行し、検証に提出します。"
+        },
+        "review": {
+          "name": "レビュー",
+          "description": "独立したレビュー結果をコメントします。実際にコメントするには、プロジェクトの編集者権限が必要です。"
+        },
+        "lead": {
+          "name": "リード",
+          "description": "アイデアの割り当てと確定、タスクの委任、提案とタスクの承認判断、完了レポートの作成を担当します。"
+        },
+        "worker": {
+          "name": "ワーカー",
+          "description": "メインエージェントのために swarm ワーカーを実行します。オーケストレーション、プロダクト、レビュー、引き継ぎには割り当てられません。5 つの読み取り権限のみ必要です。"
+        }
+      }
+    },
+    "displayName": {
+      "title": "表示名",
+      "description": "Chorus で表示する名前を設定します。ログイン情報は変更されません。",
+      "label": "表示名",
+      "hint": "先頭と末尾の空白は削除されます。複数の Unicode コードポイントで構成される絵文字は複数として数えます。",
+      "count": "{count} / {max} コードポイント",
+      "invalid": "無効な文字を含まない 1～{max} Unicode コードポイントを入力してください。空白のみにはできません。",
+      "save": "表示名を保存",
+      "saving": "保存中…",
+      "cancel": "キャンセル",
+      "loading": "表示名を読み込み中…",
+      "saved": "表示名を保存しました。",
+      "failed": "表示名を保存できませんでした。入力は保持されています。もう一度お試しください。",
+      "unsaved": "未保存の変更があります。"
+    },
+    "avatar": {
+      "title": "自分のアバター",
+      "description": "アバターを何度でもランダムにプレビューして、お気に入りを保存できます。",
+      "preview": "アバターのプレビュー",
+      "randomize": "ランダムに生成",
+      "save": "アバターを保存",
+      "cancel": "キャンセル",
+      "saving": "保存中…",
+      "loading": "アバターを読み込み中…",
+      "saved": "アバターを保存しました。",
+      "failed": "保存できませんでした。プレビューは保持されています。もう一度お試しください。",
+      "unsaved": "未保存のプレビューです。保存するまで現在のアバターは変わりません。",
+      "hint": "生成はプレビューのみ変更します。キャンセルするかページを離れると破棄されます。",
+      "attribution": "Personas 作成：<author>Draftbit</author> / 提供：<source>DiceBear</source> — <license>CC BY 4.0</license>"
+    },
     "title": "設定",
     "subtitle": "アカウントとエージェントの設定を管理します",
     "breadcrumb": "Chorus / 設定",
@@ -818,11 +1052,37 @@
   "login": {
     "title": "Chorus",
     "subtitle": "AI と人間の協働プラットフォーム",
-    "email": "メールアドレス",
+    "email": "ユーザー名またはメールアドレス",
     "emailPlaceholder": "you@company.com",
     "continue": "続ける",
     "checking": "確認中...",
-    "helpText": "サインインまたはアカウント作成のためにメールアドレスを入力してください",
+    "helpText": "ユーザー名またはメールアドレスを入力してください。SSO でサインインする場合は、仕事用のメールアドレスを使用してください。",
+    "local": {
+      "workspace": "{company} にサインイン",
+      "acceptTitle": "パスワードを設定",
+      "password": "新しいパスワード",
+      "confirmation": "パスワードの確認",
+      "passwordPolicy": "8 文字以上、UTF-8 エンコードで 72 バイト以下にしてください。",
+      "minimumLength": "8 文字以上",
+      "maximumBytes": "UTF-8 エンコードで 72 バイト以下",
+      "requirementsMet": "{total} 項目中 {count} 項目を満たしています",
+      "requirementMet": "満たしています：",
+      "requirementUnmet": "未達成：",
+      "showPassword": "パスワードを表示",
+      "hidePassword": "パスワードを非表示",
+      "showConfirmation": "確認用パスワードを表示",
+      "hideConfirmation": "確認用パスワードを非表示",
+      "passwordSignIn": "パスワードでサインイン",
+      "ssoSignIn": "SSO でサインイン",
+      "mismatch": "パスワードが一致しません。",
+      "invalidLink": "このリンクは無効、有効期限切れ、または使用済みです。ワークスペース管理者に新しいリンクを依頼してください。",
+      "networkError": "ネットワークエラーです。もう一度お試しください。",
+      "saving": "保存中...",
+      "acceptSubmit": "パスワードを保存してサインイン",
+      "back": "ログインに戻る",
+      "invalidCredentials": "ユーザー名またはパスワードが無効です。",
+      "rateLimited": "試行回数が多すぎます。1分待ってからもう一度お試しください。"
+    },
     "networkError": "ネットワークエラーです。もう一度お試しください。",
     "processingLogin": "ログインを処理中...",
     "sessionExpired": "セッションの有効期限が切れました。もう一度ログインを開始してください。",
@@ -831,31 +1091,32 @@
     "loginSuccess": "ログインに成功しました！リダイレクト中...",
     "authFailed": "認証に失敗しました",
     "backToLogin": "ログインに戻る",
-    "noOrganizationFound": "このメールアドレスに対応する組織が見つかりません",
+    "noOrganizationFound": "このユーザー名またはメールアドレスに対応するワークスペースが見つかりません。SSO には勤務先のメールアドレスを使用してください。",
     "defaultAuth": {
       "title": "サインイン",
       "email": "メールアドレス",
       "password": "パスワード",
       "submit": "サインイン",
       "error": "メールアドレスまたはパスワードが無効です",
-      "ssoLink": "代わりに SSO を使用",
+      "ssoLink": "SSO またはローカルアカウントでサインイン",
       "orDivider": "または"
     },
     "pickWorkspace": {
       "title": "ワークスペースを選択",
       "subtitle": "このメールアドレスは {count} 件のワークスペースに登録されています。サインインするワークスペースを選択してください。",
-      "differentEmail": "別のメールアドレスを使用",
+      "differentEmail": "別のユーザー名またはメールアドレスを使用",
       "loading": "ワークスペースを読み込み中...",
       "noCandidates": "このメールアドレスに対応するワークスペースが見つかりません。",
       "errorLoading": "ワークスペースの読み込みに失敗しました。もう一度お試しください。"
     },
     "rolePicker": {
-      "title": "このメールアドレスは複数の方法でサインインできます。続行方法を選択してください。",
+      "title": "このユーザー名またはメールアドレスでは複数の方法でサインインできます。続行方法を選択してください。",
+      "subtitle": "このユーザー名またはメールアドレスには {count} 件のサインイン候補があります。選択して続行してください。",
       "superAdmin": "スーパー管理者としてサインイン",
       "regularUser": "パスワードでサインイン",
       "oidcCompany": "{company} でサインイン",
       "oidcCompanyFallback": "SSO でサインイン",
-      "back": "別のメールアドレスを使用"
+      "back": "別のユーザー名またはメールアドレスを使用"
     }
   },
   "projectOverview": {
@@ -927,6 +1188,7 @@
     "notificationPreferences": "通知設定",
     "loadMore": "さらに読み込む",
     "viewDetail": "表示",
+    "noLongerPending": "保留中ではなくなりました",
     "types": {
       "proposal_approved": "提案が承認されました",
       "proposal_rejected": "提案が却下されました",
@@ -944,7 +1206,11 @@
       "elaboration_answered": "要件詳細化に回答がありました",
       "mentioned": "あなたがメンションされました",
       "agent_checkin": "エージェントが正常に接続しました",
-      "report_created": "新しいレポート"
+      "report_created": "新しいレポート",
+      "pending_digest": "毎日の保留中ダイジェスト",
+      "swarm_run_completed": "Swarm 実行が終了",
+      "swarm_request_cancelled": "スウォームリクエストがキャンセルされました",
+      "swarm_run_auto_finalized": "スウォーム実行が自動的に完了しました"
     },
     "preferences": {
       "title": "通知設定",
@@ -966,7 +1232,9 @@
       "elaborationRequested": "要件詳細化の依頼",
       "elaborationAnswered": "要件詳細化への回答",
       "mentionEvents": "メンションイベント",
-      "mentioned": "コメントや内容でのメンション"
+      "mentioned": "コメントや内容でのメンション",
+      "digestEvents": "デイリーダイジェスト",
+      "pendingDigest": "あなたを待っている項目の毎日のダイジェスト"
     }
   },
   "elaboration": {
@@ -1240,7 +1508,9 @@
       "tabs": {
         "claudeCode": "Claude Code",
         "codex": "Codex",
+        "trae": "TRAE CLI",
         "kiro": "Kiro",
+        "agy": "Antigravity CLI",
         "pi": "Pi",
         "dsh": "DeepSeek Harness",
         "opencode": "OpenCode",
@@ -1264,11 +1534,32 @@
         "step2Title": "ステップ 2：chorus agents add を実行",
         "step2Tip": "chorus agents add は Chorus プラグインをインストールし、CHORUS_URL・CHORUS_API_KEY・CHORUS_AGENT_PROFILE を ~/.codex/.env に書き込みます。そのため対話的な Codex では手動の export は不要です。"
       },
+      "trae": {
+        "step1Title": "ステップ 1：環境変数を設定",
+        "step1Tip": "永続化は不要です。ステップ 2 の chorus agents add が ~/.trae/.env（または $TRAE_HOME/.env）に書き込みます。",
+        "step2Title": "ステップ 2：chorus agents add を実行",
+        "step2Tip": "traecli 0.209.1 以降がインストール済みでログイン済みである必要があります。chorus agents add は traecli のプラグイン CLI で Chorus の Codex プラグインパッケージをインストールし、キーを含まない [mcp_servers.chorus] を traecli.toml に書き込み、CHORUS_URL・CHORUS_API_KEY・CHORUS_AGENT_PROFILE を ~/.trae/.env に書き込みます。そのため対話的な TRAE CLI では手動の export は不要です。",
+        "step3Title": "ステップ 3：Chorus のフックを信頼",
+        "step3Desc": "traecli は信頼済みのプラグインフックだけを実行します。traecli を開き、chorus@chorus-plugins のフック信頼確認を承認すると、セッションのチェックインとレビュアーのリマインダーが動作します。",
+        "step4Title": "ステップ 4（任意）：デーモンで TRAE CLI を起動",
+        "step4Tip": "起動のたびに独立した traecli app-server が立ち上がります。~/.trae/.env はデーモンがエクスポートする認証情報より優先されるため、TRAE エージェントごとに別の TRAE_HOME を用意してください。"
+      },
       "kiro": {
         "step1Title": "ステップ 1：環境変数を設定",
         "step1Tip": "ヒント：Kiro CLI が起動時に読み取れるよう、~/.bashrc または ~/.zshrc に追加してください。",
         "step2Title": "ステップ 2：chorus agents add を実行",
         "step2Tip": "chorus agents add は Chorus の skills、agents、steering、および chorus MCP サーバーを ~/.kiro にグローバルインストールし、Chorus をどのディレクトリでも利用できるようにします。CHORUS_URL と CHORUS_API_KEY は環境変数（ステップ 1）から読み取ります。別のディレクトリにインストールするには、実行前に KIRO_DIR を設定してください。 最初のコマンドは最新の Chorus CLI をグローバルにインストールします。"
+      },
+      "agy": {
+        "step1Title": "ステップ 1：Antigravity CLI をインストール",
+        "step1Tip": "agy を ~/.local/bin にインストールします。Chorus は agy 1.5.25 で動作確認済みです。agy が PATH 上にあることを確認してください。",
+        "step2Title": "ステップ 2：モデルを設定",
+        "step2Desc": "Chorus から使う前に、agy がモデルを呼び出せる状態にしておく必要があります。初回起動時に Google アカウントでサインインすると、agy の既定の Gemini モデルを利用できます — 詳しくは",
+        "step2Link": "Antigravity CLI 接続ガイド（CONNECT_AGY.md）",
+        "step3Title": "ステップ 3：chorus agents add を実行",
+        "step3Tip": "chorus agents add --agents agy は agy plugin install で Chorus プラグイン（skills、読み取り専用レビュアー、セッション hooks）をインストールし、agy mcp add で Chorus MCP サーバーをグローバルに登録します。agy は MCP 設定内の環境変数を展開しないため、キーは ~/.gemini/config/mcp_config.json に保存され、インストーラーがその権限を 0600 に設定します。モデル設定（config.json）は変更されません。",
+        "step4Title": "ステップ 4（任意）：デーモンから agy を起動",
+        "step4Tip": "各ウェイクでは agy を stream-json の入出力でヘッドレス実行し、idea ごとに同じ会話を再開します。Chorus MCP の登録はグローバルなため、1 台のマシンで使える agy の Chorus ID は 1 つです。"
       },
       "hermes": {
         "step1Title": "ステップ 1：Hermes Agent をインストール",
@@ -1623,7 +1914,9 @@
     "clientKiro": "Kiro",
     "clientDsh": "DeepSeek Harness",
     "clientPi": "Pi",
+    "clientTrae": "TRAE CLI",
     "clientHermes": "Hermes",
+    "clientAgy": "Antigravity CLI",
     "clientUnknown": "不明なクライアント",
     "uptimeMonoDays": "{days}日 {time}",
     "mobileBack": "接続",
@@ -1665,7 +1958,7 @@
     "interruptStuckConfirmTitle": "停止したターンをクリアしますか？",
     "interruptStuckConfirmBody": "Chorus では「{title}」のターンが実行中と表示されていますが、デーモンは対応するプロセスを報告していません。クリアするとそのターンは中断済みとして記録され、会話を再び使用できます。プロセスは停止しません（停止する対象がもう存在しません）。その後に再開できます。",
     "interruptStuckConfirmAction": "ターンをクリア",
-    "interruptStuckRequested": "\u300c{title}\u300d\u306e\u505c\u6b62\u3092 daemon \u306b\u4f9d\u983c\u3057\u307e\u3057\u305f\u3002\u5831\u544a\u5f8c\u306b\u30bf\u30fc\u30f3\u304c\u30af\u30ea\u30a2\u3055\u308c\u307e\u3059\u3002",
+    "interruptStuckRequested": "「{title}」の停止を daemon に依頼しました。報告後にターンがクリアされます。",
     "interruptStuckSuccess": "「{title}」の停止したターンをクリアしました。",
     "resume": "再開",
     "resuming": "再開中…",
@@ -1711,6 +2004,13 @@
     "mobileBack": "会話",
     "conversationAdHoc": "会話 {id}",
     "conversationIdea": "着想 {id}",
+    "childSession": {
+      "task": "タスク: {title}",
+      "review": "レビュー: {title}",
+      "swarm": "ワーカー {worker} · 試行 {attempt}",
+      "instructionNote": "指示は着想の会話から送信してください。この子会話はタスク作業またはレビュー用です。",
+      "swarmNoIndex": "ワーカー · 試行 {attempt}"
+    },
     "badgeIdea": "着想",
     "running": "実行中",
     "runningElapsedLabel": "この実行の開始からの経過時間",
@@ -1733,6 +2033,9 @@
     "triggerElaborationVerified": "確認済み",
     "triggerStartDevelopment": "開発",
     "triggerYoloRequested": "Yolo",
+    "triggerSwarmWorker": "Swarm ワーカー",
+    "triggerSwarmRunCompleted": "Swarm 完了",
+    "triggerSwarmRequested": "Swarm リクエスト",
     "triggerUnknown": "ターン",
     "turnLabel": "ターン {seq}",
     "usageBadgeLabel": "{total} tok",
@@ -1789,7 +2092,17 @@
     "detailHost": "ホスト",
     "detailStarted": "開始",
     "copySessionId": "セッション ID をコピー",
-    "sessionIdCopied": "コピーしました！"
+    "sessionIdCopied": "コピーしました！",
+    "triggerCliSession": "ターミナル",
+    "runningInTerminal": "ターミナルで実行中",
+    "statusInTerminal": "ターミナル",
+    "turnStatusInTerminal": "ターミナル",
+    "turnCliSessionNote": "ターミナルで実行中です。出力は同期され次第ここに表示されます。",
+    "turnQueuedForTerminal": "キュー済み — ターミナルセッション終了後に配信されます",
+    "turnNotContinuableNote": "未配信 — この会話は Chorus から続行できません。",
+    "sendQueuedNote": "ターミナルで実行中 — 今送信したメッセージはキューに入り、ターミナルセッション終了後に配信されます。",
+    "sendUnboundNote": "この会話の元のマシンとディレクトリで、このエージェントの Chorus デーモンが実行されていません。続行するにはそこでデーモンを起動してください。",
+    "sendNotContinuableNote": "この会話は Chorus から続行できません — ターミナルで開始した際にエージェントセッションを特定できませんでした。"
   },
   "agentPresence": {
     "online": "オンライン",
@@ -1862,16 +2175,38 @@
     "title": "実行する作業ディレクトリを選択してください",
     "subtitle": "{name} は {hosts} 台のホストの {count} 件のインスタンスでオンラインです。ピン留めして起動するインスタンスを選択してください。",
     "confirm": "ピン留めして続行",
-    "cancel": "キャンセル", "browseAnother": "別のディレクトリを参照", "registeredDirectories": "登録済みディレクトリ", "useOnce": "この操作のみで使用"
+    "cancel": "キャンセル",
+    "browseAnother": "別のディレクトリを参照",
+    "registeredDirectories": "登録済みディレクトリ",
+    "useOnce": "この操作のみで使用"
   },
   "directoryBrowser": {
-    "chooseHost": "ホストを選択", "unknownHost": "不明なホスト", "chooseDirectorySource": "作業ディレクトリのソースを選択", "daemonCwd": "Daemon の作業ディレクトリ", "configuredCwd": "Daemon 設定ディレクトリ", "customCwd": "このホスト上の別のディレクトリ", "pathPrefix": "ディレクトリパスの接頭辞", "pathPlaceholder": "/home/user/project",
-    "browseRoot": "参照ルート", "loadingRoots": "許可されたルートを読み込み中…", "loadingCandidates": "ディレクトリ候補を読み込み中", "parent": "親ディレクトリへ移動",
-    "browse": "ディレクトリを参照", "noHosts": "この Agent にオンラインのホストがありません。", "empty": "一致するディレクトリがありません。", "selection": "選択したディレクトリ",
+    "chooseHost": "ホストを選択",
+    "unknownHost": "不明なホスト",
+    "chooseDirectorySource": "作業ディレクトリのソースを選択",
+    "daemonCwd": "Daemon の作業ディレクトリ",
+    "configuredCwd": "Daemon 設定ディレクトリ",
+    "customCwd": "このホスト上の別のディレクトリ",
+    "pathPrefix": "ディレクトリパスの接頭辞",
+    "pathPlaceholder": "/home/user/project",
+    "browseRoot": "参照ルート",
+    "loadingRoots": "許可されたルートを読み込み中…",
+    "loadingCandidates": "ディレクトリ候補を読み込み中",
+    "parent": "親ディレクトリへ移動",
+    "browse": "ディレクトリを参照",
+    "noHosts": "この Agent にオンラインのホストがありません。",
+    "empty": "一致するディレクトリがありません。",
+    "selection": "選択したディレクトリ",
     "errors": {
-      "HOST_OFFLINE": "選択したホストはオフラインです。別のホストを選択してください。", "TIMEOUT": "ホストが応答しませんでした。再試行してください。", "INVALID_PATH": "有効な絶対パスを入力してください。",
-      "OUTSIDE_ROOT": "このパスはホストで許可された参照ルートの外にあります。", "NOT_DIRECTORY": "選択したパスはディレクトリではありません。", "ACCESS_DENIED": "Daemon はこのディレクトリにアクセスできません。",
-      "STALE_TARGET": "選択が古くなりました。もう一度参照して選択してください。", "LIMIT_EXCEEDED": "一致する項目が多すぎます。より具体的な接頭辞を入力してください。", "INTERNAL_ERROR": "ディレクトリを読み込めませんでした。再試行してください。"
+      "HOST_OFFLINE": "選択したホストはオフラインです。別のホストを選択してください。",
+      "TIMEOUT": "ホストが応答しませんでした。再試行してください。",
+      "INVALID_PATH": "有効な絶対パスを入力してください。",
+      "OUTSIDE_ROOT": "このパスはホストで許可された参照ルートの外にあります。",
+      "NOT_DIRECTORY": "選択したパスはディレクトリではありません。",
+      "ACCESS_DENIED": "Daemon はこのディレクトリにアクセスできません。",
+      "STALE_TARGET": "選択が古くなりました。もう一度参照して選択してください。",
+      "LIMIT_EXCEEDED": "一致する項目が多すぎます。より具体的な接頭辞を入力してください。",
+      "INTERNAL_ERROR": "ディレクトリを読み込めませんでした。再試行してください。"
     }
   },
   "graph": {
@@ -2089,5 +2424,791 @@
       "closed": "グループの表示は明示的なメンバーと子プロジェクトの利用者に制限されます。",
       "unchanged": "グループの表示範囲は変更されません。"
     }
+  },
+  "workspaceUsers": {
+    "title": "ワークスペースのユーザー",
+    "description": "ローカルアカウントとワークスペース管理者権限を管理します。ユーザーを削除しても、過去の所有者情報は保持されます。",
+    "deniedTitle": "ユーザー管理を利用できません",
+    "deniedDescription": "ローカル認証のワークスペースでユーザーを管理できるのは、有効なローカルアカウントを持つワークスペース管理者のみです。アクセス権が必要な場合は、ワークスペース管理者にお問い合わせください。",
+    "backToSettings": "設定に戻る",
+    "loading": "ユーザーを読み込み中…",
+    "retry": "再試行",
+    "empty": "このワークスペースにはユーザーがいません。",
+    "noName": "未設定",
+    "operationSucceeded": "ユーザーを更新しました。",
+    "actionsFor": "{username}の操作",
+    "fields": {
+      "username": "ユーザー名",
+      "name": "表示名",
+      "email": "メールアドレス",
+      "role": "ロール",
+      "status": "ステータス",
+      "actions": "操作"
+    },
+    "roles": {
+      "admin": "ワークスペース管理者",
+      "member": "メンバー"
+    },
+    "statuses": {
+      "invited": "招待済み",
+      "active": "有効",
+      "disabled": "無効",
+      "deleted": "削除済み"
+    },
+    "actions": {
+      "invite": "ユーザーを招待",
+      "edit": "ユーザーを編集",
+      "grant": "ワークスペース管理者権限を付与",
+      "revoke": "ワークスペース管理者権限を取り消す",
+      "disable": "ユーザーを無効化",
+      "enable": "ユーザーを有効化",
+      "reset": "パスワードをリセット",
+      "reinvite": "招待を再発行",
+      "remove": "ユーザーを削除"
+    },
+    "confirmations": {
+      "grant": "{username}にワークスペース内のすべてのローカルユーザーを管理する権限を付与しますか？ この変更により、このユーザーの既存のセッションは無効になります。",
+      "revoke": "{username}のワークスペース管理者権限を取り消しますか？ この変更により、このユーザーの既存のセッションは無効になります。管理可能な最後の管理者の権限は取り消せません。",
+      "disable": "{username}を無効化しますか？ このユーザーのセッション、認証用リンク、および所有するエージェントAPIキーによるアクセスが利用できなくなります。管理可能な最後の管理者は無効化できません。",
+      "enable": "{username}を有効化しますか？ 設定済みのパスワードでサインインできるようになりますが、以前に無効化されたセッションは無効のままです。",
+      "reset": "{username}のパスワードリセットリンクを発行しますか？ 以前のリンクとセッションは無効になります。新しいリンクは信頼できる手段で送信してください。",
+      "reinvite": "{username}の新しい招待を発行しますか？ 以前の招待リンクは利用できなくなります。",
+      "remove": "{username}を削除しますか？ サインイン、認証用リンク、および所有するエージェントAPIキーによるアクセスが無効になります。過去の割り当てとアクティビティは保持されます。この操作は取り消せません。また、管理可能な最後の管理者は削除できません。"
+    },
+    "inviteDescription": "招待状態のアカウントと有効期限付きリンクを作成します。リンクはご自身で送信してください。メールは自動送信されません。",
+    "editDescription": "アカウント情報を更新します。招待済みユーザーのユーザー名やメールアドレスを編集すると、招待リンクが置き換わります。新しいリンクを招待対象者に共有してください。",
+    "usernameHint": "ASCIIの英字、数字、ピリオド、アンダースコア、ハイフンで3～64文字。@は使用できません。ユーザー名とメールアドレスは、このワークスペース内で一意である必要があります。",
+    "nameHint": "任意。編集時に空欄にすると、既存の表示名が保持されます。",
+    "pageSize": "1ページあたりの行数",
+    "pagination": "{pages}ページ中{page}ページ · {total}人のユーザー",
+    "previous": "前へ",
+    "next": "次へ",
+    "cancel": "キャンセル",
+    "saving": "保存中…",
+    "save": "保存",
+    "confirm": "確認",
+    "close": "閉じる",
+    "inviteLinkTitle": "招待リンクを発行しました",
+    "resetLinkTitle": "パスワードリセットリンクを発行しました",
+    "linkDescription": "この1回限り有効なリンクをコピーし、信頼できる手段で送信してください。メールは送信されていません。リンクを再発行すると、以前のリンクは無効になります。",
+    "issuedLink": "認証用リンク",
+    "expiresAt": "有効期限: {date}",
+    "copyLink": "リンクをコピー",
+    "copied": "リンクをコピーしました。",
+    "copyFailed": "リンクをコピーできませんでした。上のリンクを選択して手動でコピーしてください。",
+    "errors": {
+      "lastAdmin": "管理可能な最後のワークスペース管理者の権限取り消し、無効化、削除はできません。先に別の管理者を有効にしてください。",
+      "duplicate": "そのユーザー名またはメールアドレスは、このワークスペースですでに使用されています。別のものを指定してください。",
+      "acceptFirst": "このユーザーを有効化するには、先に招待を承諾し、パスワードを設定する必要があります。",
+      "notFound": "このユーザーは存在しないか、利用できません。一覧を更新して、もう一度お試しください。",
+      "invalidInput": "ユーザー名、有効なメールアドレス、表示名（200文字以内）を確認して、もう一度お試しください。操作はユーザーの現在のステータスに対応している必要があります。",
+      "operationFailed": "操作を完了できませんでした。接続を確認し、ユーザー一覧を更新して、もう一度お試しください。",
+      "loadFailed": "ユーザーを読み込めませんでした。接続を確認して、もう一度お試しください。",
+      "accessFailed": "ユーザー管理のアクセス権を確認できませんでした。接続を確認して、もう一度お試しください。"
+    }
+  },
+  "pending": {
+    "title": "保留中",
+    "subtitle": "プロジェクトをまたいで、現在あなたの対応を待っている項目です。対応が完了すると自動的に消えます。",
+    "tabs": {
+      "all": "すべて",
+      "approvals": "承認",
+      "elaboration": "要件整理",
+      "execution": "実行異常"
+    },
+    "filter": {
+      "project": "プロジェクトで絞り込み",
+      "allProjects": "すべてのプロジェクト",
+      "unknownProject": "その他のプロジェクト"
+    },
+    "empty": {
+      "title": "あなたを待っている項目はありません",
+      "description": "承認、検収、要件整理の質問、エージェントの実行異常がここに表示されます。",
+      "filtered": "現在のフィルターに一致する保留中の項目はありません。"
+    },
+    "type": {
+      "proposal_pending": "提案の承認",
+      "task_to_verify": "タスクの検収",
+      "elaboration_pending": "要件整理",
+      "exec_interrupted": "実行中断",
+      "exec_failed_turn": "起動失敗",
+      "agent_offline": "エージェントオフライン",
+      "swarm_plan_pending": "Swarm プラン"
+    },
+    "waiting": {
+      "justNow": "待機 1 分未満",
+      "minutes": "{count} 分待機中",
+      "hours": "{count} 時間待機中",
+      "days": "{count} 日待機中"
+    },
+    "reason": {
+      "proposalPending": "提案が提出され、あなたの承認を待っています",
+      "taskToVerify": "{acTotal, plural, =0 {検収に提出済み} other {検収に提出済み · 受け入れ基準 {acPassed}/{acTotal} 合格}}",
+      "elaborationPending": "第 {roundNumber} ラウンドの要件整理の質問があなたの回答を待っています",
+      "execInterrupted": "{agentName} の実行が中断されました（{interruptedReason, select, user {ユーザーが停止} crash {エージェントがクラッシュ} other {原因不明}}）",
+      "execFailedTurn": "{agentName} の起動に失敗しました{errorCode, select, none {} other {（{errorCode}）}}",
+      "agentOffline": "{agentName} はオフラインで、割り当て済みの未完了作業が {stalledItems} 件あります",
+      "swarmPlanPending": "{agentName} が{mode, select, writable {書き込み可} other {読み取り専用}}の Swarm（ワーカー {workers} 個）を提案しました: {goal}"
+    },
+    "evidence": {
+      "drafts": "下書き",
+      "sourceIdea": "元のアイデア",
+      "acceptanceCriteria": "受け入れ基準",
+      "proposal": "提案",
+      "elaboration": "要件整理",
+      "execution": "実行",
+      "session": "セッション",
+      "agent": "エージェント",
+      "swarmPlan": "Swarm プラン"
+    },
+    "actor": "{name} から",
+    "unknownActor": "不明",
+    "untitled": "無題",
+    "evidenceLabel": "根拠：",
+    "impact": {
+      "tasks": "タスク {count} 件",
+      "documents": "ドキュメント {count} 件",
+      "unblockedTasks": "{count} 件のタスクのブロックを解除",
+      "stalledItems": "停滞中 {count} 件",
+      "ideaCanProceed": "アイデアを進められます",
+      "workers": "ワーカー {count} 個"
+    },
+    "actions": {
+      "approve": "承認",
+      "reject": "却下",
+      "verify": "検収",
+      "reopen": "再オープン",
+      "answerElaboration": "質問に回答",
+      "openSession": "セッションを開く",
+      "open": "開く",
+      "confirmSwarm": "Swarm を確認",
+      "cancelSwarm": "プランをキャンセル",
+      "openSwarm": "Swarm を開く"
+    },
+    "dialog": {
+      "approveTitle": "提案を承認",
+      "approveDescription": "「{title}」を承認しますか？下書きが正式なドキュメントとタスクになります。",
+      "rejectTitle": "提案を却下",
+      "rejectDescription": "「{title}」を却下して下書きに戻します。",
+      "verifyTitle": "タスクを検収",
+      "verifyDescription": "「{title}」を完了にします。必須の受け入れ基準はすべて合格している必要があります。",
+      "verifyDescriptionGeneric": "このタスクを完了にします。必須の受け入れ基準はすべて合格している必要があります。",
+      "reopenTitle": "タスクを再オープン",
+      "reopenDescription": "「{title}」を進行中に戻します。",
+      "reasonLabel": "理由（必須）",
+      "noteLabel": "メモ（任意）",
+      "reasonPlaceholder": "変更が必要な点を説明してください…",
+      "notePlaceholder": "メモを追加…",
+      "cancel": "キャンセル",
+      "processing": "処理中…",
+      "swarmConfirmTitle": "Swarm プランを確認",
+      "swarmConfirmDescription": "「{title}」に提案された Swarm を開始しますか？開始前にサーバーがプランのバージョンと対象を再確認します。",
+      "swarmCancelTitle": "Swarm プランをキャンセル",
+      "swarmCancelDescription": "「{title}」に提案された Swarm をキャンセルしますか？ワーカーは実行されません。"
+    },
+    "toast": {
+      "approve_proposal": "提案を承認しました",
+      "reject_proposal": "提案を却下しました",
+      "verify_task": "タスクを検収しました",
+      "reopen_task": "タスクを再オープンしました",
+      "noteFailed": "タスクは再オープンされましたが、メモを投稿できませんでした。",
+      "confirm_swarm_plan": "Swarm プランを確認しました。実行を開始します",
+      "cancel_swarm_plan": "Swarm プランをキャンセルしました"
+    },
+    "stale": "この項目は開いた後に変更されました。一覧を更新しましたので、もう一度確認してください。",
+    "actionFailed": "操作に失敗しました。もう一度お試しください。",
+    "scope": {
+      "documents": "ドキュメント下書き {count} 件",
+      "tasks": "タスク下書き {count} 件",
+      "noDocuments": "ドキュメント下書きはありません",
+      "noTasks": "タスク下書きはありません",
+      "acCount": "基準 {count} 件",
+      "updated": {
+        "justNow": "たった今更新",
+        "minutes": "{count} 分前に更新",
+        "hours": "{count} 時間前に更新",
+        "days": "{count} 日前に更新"
+      },
+      "noCriteria": "受け入れ基準はありません",
+      "acPassed": "受け入れ基準 {passed}/{total} 合格",
+      "requiredUnmet": "必須基準 {count} 件が未合格です",
+      "requiredMet": "必須基準はすべて合格しています",
+      "loading": "範囲を読み込み中…",
+      "loadFailed": "範囲の詳細を読み込めませんでした。"
+    },
+    "docType": {
+      "prd": "PRD",
+      "spec": "仕様",
+      "design": "設計",
+      "tech_design": "技術設計",
+      "adr": "ADR",
+      "guide": "ガイド",
+      "note": "メモ",
+      "report": "レポート",
+      "other": "その他"
+    },
+    "priority": {
+      "low": "低",
+      "medium": "中",
+      "high": "高"
+    }
+  },
+  "swarm": {
+    "useSwarm": "Swarm を使う",
+    "loading": "読み込み中…",
+    "none": "—",
+    "sep": " · ",
+    "theAgent": "エージェント",
+    "aWorker": "あるワーカー",
+    "workerLabel": "ワーカー {index}",
+    "targetType": {
+      "task": "タスク",
+      "proposal": "プロポーザル",
+      "idea": "アイデア"
+    },
+    "mode": {
+      "readonly": "読み取り専用",
+      "writable": "書き込み可"
+    },
+    "health": {
+      "waiting_agent": "エージェント待ち",
+      "needs_confirmation": "確認が必要です",
+      "running": "実行中",
+      "attention": "要対応",
+      "finishing": "仕上げ中",
+      "done": "完了",
+      "done_with_failures": "一部失敗して完了",
+      "failed": "失敗",
+      "cancelled": "キャンセル済み"
+    },
+    "workerState": {
+      "queued": "待機中",
+      "running": "実行中",
+      "attention": "要対応",
+      "done": "完了",
+      "failed": "失敗",
+      "cancelled": "キャンセル済み"
+    },
+    "attention": {
+      "stalled": "応答が止まりました。回復しない場合、Chorus が自動で再試行します。",
+      "offline": "担当のコンピューターがオフラインです。再接続すると作業が再開します。",
+      "waiting_daemon": "空いているエージェントのコンピューターが引き受けるのを待っています。",
+      "retrying": "前回の試行が途中で終わったため、再試行しています。"
+    },
+    "attemptStatus": {
+      "dispatched": "ディスパッチ済み",
+      "received": "デーモンでキュー待ち",
+      "running": "実行中",
+      "succeeded": "成功",
+      "failed": "失敗",
+      "timed_out": "タイムアウト",
+      "lost": "消失",
+      "cancelled": "キャンセル済み",
+      "superseded": "置き換え済み"
+    },
+    "eventType": {
+      "plan_created": "プラン作成",
+      "plan_updated": "プラン更新",
+      "confirmed": "確認済み",
+      "dispatched": "ディスパッチ",
+      "received": "デーモンが受信",
+      "ack": "実行開始",
+      "heartbeat_stalled": "ハートビート停止",
+      "progress": "進捗",
+      "delivery_accepted": "成果物を受理",
+      "delivery_late": "遅延した成果物",
+      "delivery_verified": "コミット検証済み",
+      "delivery_unverified": "コミット未検証",
+      "worker_failed": "ワーカー失敗",
+      "worker_cancelled": "ワーカーキャンセル",
+      "retry": "再試行",
+      "no_capable_daemon": "対応デーモンなし",
+      "budget_warning": "予算警告",
+      "conflict": "競合",
+      "delivery_rejected_stale": "失効トークンを拒否",
+      "late_exit": "遅延終了",
+      "worktree_busy": "ワークツリー使用中",
+      "completed": "全ワーカー終了",
+      "finalized": "確定",
+      "worktree_retained": "ワークツリー保持",
+      "cancelled": "実行キャンセル",
+      "worker_succeeded": "ワーカー成功",
+      "attempt_exited": "試行終了",
+      "attempt_lost": "試行消失",
+      "attempt_timed_out": "試行タイムアウト",
+      "request_created": "目標をリクエスト",
+      "launched": "エージェントが起動",
+      "executor_revoked": "実行エージェント取り消し",
+      "swarm_delegation_dispatched": "委任済み",
+      "revoked_merge_authorized": "取り消しブランチのマージ許可",
+      "revoked_branch_head": "保持ブランチ検証済み",
+      "revoked_branch_unverified": "保持ブランチ未検証"
+    },
+    "eligibility": {
+      "checking": "Swarm が利用できるか確認しています…",
+      "unavailable": "Swarm の利用可否を確認できませんでした",
+      "not_found": "この項目は利用できません",
+      "forbidden": "Swarm を開始するには編集権限が必要です",
+      "no_agent_owner": "先にこの項目をエージェントに割り当ててください — Swarm はそのメインエージェントで実行されます",
+      "no_root_idea": "この項目はアイデアに紐付いていません",
+      "not_main_agent": "ここで Swarm を提案できるのは割り当てられたメインエージェントだけです",
+      "target_not_actionable": "この項目はクローズ済みまたは完了済みです"
+    },
+    "serverError": {
+      "generic": "Swarm リクエストに失敗しました",
+      "stale_plan_version": "開いた後にプランが変更されました",
+      "target_not_actionable": "対象はクローズ済みまたは完了済みです",
+      "no_agent_owner": "対象にエージェントのオーナーがいません",
+      "invalid_plan": "プランが無効です",
+      "idempotency_conflict": "このリクエストは別の実行で使用済みです",
+      "forbidden": "この操作は許可されていません",
+      "user_only": "この操作は人間のユーザーのみ可能です",
+      "invalid_transition": "実行は現在この操作を許可しない状態です",
+      "writable_requires_yolo": "書き込み可能な実行は利用できません：メインエージェントのデーモンが chorus モード（読み取り専用ワーカーのみ）で動作しています。読み取り専用を使うか、デーモンを yolo モードで再起動してください。",
+      "not_found": "Swarm 実行またはその対象が見つかりません",
+      "not_main_agent": "この操作はメインエージェントのみ実行できます",
+      "no_capable_daemon": "メインエージェントに Swarm 対応のオンラインデーモンがありません",
+      "no_root_idea": "対象が Idea に紐づいていません",
+      "unauthorized": "セッションの有効期限が切れました。再度サインインしてください",
+      "executor_not_same_owner": "ワーカーはメインエージェントと同じ所有者のエージェントでのみ実行できます。",
+      "executor_not_in_pool": "そのエージェントはこの実行のエージェントプールにありません。",
+      "executor_ineligible": "そのエージェントはここでは実行できません（プロジェクト権限がないか、所有者が無効です）。",
+      "revoked_merge_unconfirmed": "このワーカーの実行エージェントは取り消されました。保持されたブランチは所有者が許可した後にのみマージできます。",
+      "revoked_branch_unverified": "保持されたブランチにはまだ検証済みのコミットがありません（または変更されました）。実行エージェントのデーモンの報告を待ってから再確認してください。",
+      "revoked_merge_unauthorized": "所有者は検証済みコミットでのこの保持ブランチのマージを許可していません。"
+    },
+    "entry": {
+      "active": "Swarm · {health}",
+      "activeProgress": "Swarm · {health} {done}/{total}",
+      "startAnother": "別の Swarm を開始",
+      "more": "その他の Swarm 操作",
+      "disabledSuffix": " — {reason}"
+    },
+    "section": {
+      "title": "Swarm",
+      "done": "{done}/{total}",
+      "tokens": "{tokens} トークン",
+      "more": "Swarm の操作",
+      "showAll": "すべて表示（{count}）",
+      "showFewer": "折りたたむ"
+    },
+    "request": {
+      "goal": "Swarm に何をさせますか？",
+      "goalLabel": "目標",
+      "goalPlaceholder": "望む結果を書いてください。エージェントが並列の作業に分割します。",
+      "tier": "予算",
+      "usd": "${usd}",
+      "noCap": "上限なし",
+      "tierWithAmount": "{tier} · {amount}",
+      "hint": "作業の分け方、ワーカー数（最大 {maxWorkers}）、コードを編集するかどうかはエージェントが決めます。いつでもキャンセルできます。",
+      "planYourself": "自分で計画する",
+      "submitted": "Swarm リクエストをエージェントに送信しました",
+      "waitingHint": "エージェントが目標を並列の作業に分割し、予算内で開始します。",
+      "tiers": {
+        "small": "小",
+        "medium": "中",
+        "large": "大",
+        "unlimited": "無制限"
+      }
+    },
+    "plan": {
+      "title": "Swarm を開始",
+      "description": "{target}「{title}」",
+      "confirmTitle": "Swarm の計画を確認",
+      "confirmDescription": "エージェントがこの計画を提案しました。確認すると開始します。",
+      "noCapableDaemon": "現在、Swarm を実行できるエージェントのコンピューターがオンラインではありません。開始はできます。ワーカーは接続されるまで待機します。",
+      "writableUnavailable": "現在は読み取り専用の Swarm のみ可能です。エージェントのコンピューターがワーカーによるコード変更を許可していません。",
+      "mode": "ワーカーの権限",
+      "modeHint": {
+        "readonly": "ワーカーはリポジトリを読み、結果を報告します。ファイルは変更しません。",
+        "writable": "各ワーカーは自分のブランチで、許可されたファイルの範囲内でコードを編集します。"
+      },
+      "workers": "ワーカー {count} 人",
+      "addWorker": "ワーカーを追加",
+      "removeWorker": "ワーカー {index} を削除",
+      "workerGoal": "このワーカーの作業",
+      "expectedOutput": "返してほしいもの",
+      "writeScope": "変更してよいファイル",
+      "writeScopePlaceholder": "1 行に 1 つのパスまたは glob（例: src/lib/**）",
+      "baseSha": "開始するコミット",
+      "baseShaPlaceholder": "例: 3f2c9ab",
+      "baseShaHint": "7〜40 文字の小文字の 16 進数。",
+      "limits": "制限",
+      "limitsSummary": "1 回 {timeout} 分 · {attempts} 回まで · コンピューターを {wait} 分待機",
+      "timeoutMin": "1 回の時間（分）",
+      "maxAttempts": "ワーカーごとの試行回数",
+      "daemonWaitMin": "コンピューターの待機（分）",
+      "problem": {
+        "goal": "Swarm にさせることを書いてください。",
+        "workers": "ワーカーを 1 人以上追加してください。",
+        "tooManyWorkers": "Swarm のワーカーは最大 8 人です。",
+        "workerFields": "各ワーカーには作業内容と返してほしいものが必要です。",
+        "timeout": "1 回の時間は 1〜240 分にしてください。",
+        "attempts": "試行回数は 1〜5 回にしてください。",
+        "wait": "コンピューターの待機時間は 1〜1440 分にしてください。",
+        "baseSha": "開始するコミットを入力してください（7〜40 文字の小文字 16 進数）。",
+        "writeScope": "コードを変更するワーカーには、変更してよいファイルが必要です。"
+      },
+      "version": "計画 v{version}",
+      "notPending": "この計画はもう確認待ちではありません。",
+      "start": "Swarm を開始",
+      "confirm": "確認して開始",
+      "cancelPlan": "計画をキャンセル",
+      "close": "閉じる",
+      "started": "Swarm を開始しました",
+      "confirmed": "Swarm の計画を確認しました",
+      "cancelled": "Swarm の計画をキャンセルしました"
+    },
+    "planSummary": {
+      "workerCount": "ワーカー {count} 人",
+      "expects": "返すもの: {output}",
+      "scope": "変更可: {scope}",
+      "estimateBoth": "最大 {usd} · {tokens} トークン",
+      "estimateUsd": "最大 {usd}",
+      "estimateTokens": "最大 {tokens} トークン",
+      "estimateUnbounded": "予算の上限なし — 時間と試行回数の制限のみ適用",
+      "usdEnforced": "強制",
+      "usdEstimate": "見積もり",
+      "usdEnforcedHint": "費用上限は強制されます。1 回の試行につき最大 1 回のモデル呼び出し分を超えることがあります。",
+      "usdEstimateHint": "このエージェントは費用上限を強制できないため、金額は見積もりです。",
+      "limits": "1 回 {timeout} · ワーカーごとに {attempts} 回 · コンピューターを最大 {wait} 待機",
+      "baseSha": "開始コミット"
+    },
+    "modal": {
+      "title": "Swarm",
+      "subtitle": "Swarm の結果、ワーカー、アクティビティ",
+      "refresh": "更新",
+      "back": "戻る",
+      "listLabel": "Swarm の結果とワーカー",
+      "reviewPlan": "計画を確認",
+      "openAgentSession": "{agent} のセッションを開く"
+    },
+    "header": {
+      "progress": "{total} 件中 {done} 件完了",
+      "waitingFor": "{duration} 待機中",
+      "budgetPct": "予算の {pct}%",
+      "tokens": "{tokens} トークン",
+      "openTarget": "対象を開く"
+    },
+    "callout": {
+      "attention": {
+        "stalled": "{worker} の応答が止まりました。Chorus が自動で再試行します。",
+        "offline": "{worker} のコンピューターがオフラインです。再接続すると再開します。",
+        "waiting_daemon": "{worker} は空いているエージェントのコンピューターを待っています。",
+        "retrying": "{worker} は途中で終わったため、再試行しています。"
+      },
+      "needsConfirmation": "{agent} がワーカー {count} 人の計画を提案しました。確認すると Swarm が始まります。",
+      "doneWithFailures": "ワーカー {count} 人が完了しませんでした。ほかの結果は下にあります。",
+      "showWorker": "ワーカーを表示",
+      "showFailed": "失敗したワーカーを表示"
+    },
+    "nav": {
+      "result": "結果",
+      "progress": "進捗",
+      "workers": "ワーカー（{count}）"
+    },
+    "result": {
+      "summary": "まとめ",
+      "noSummary": "エージェントはこの Swarm のまとめを書いていません。",
+      "copy": "まとめをコピー",
+      "copied": "まとめをコピーしました",
+      "copyFailed": "まとめをコピーできませんでした",
+      "fromWorker": "ワーカー {index} から",
+      "changes": "コードの変更",
+      "merged": "マージ済み",
+      "conflict": "{worker} はマージできませんでした",
+      "retained": "ワーカーのブランチ {count} 件をレビュー用に残しました",
+      "outputs": "ワーカーの出力",
+      "cancelled": "この Swarm はキャンセルされました。",
+      "cancelledBecause": "キャンセル: {reason}"
+    },
+    "progress": {
+      "waiting": "{agent} の計画を待っています",
+      "expires": "有効期限",
+      "expiresIn": "あと {duration}",
+      "planExpiresIn": "誰も確認しない場合、計画はあと {duration} で期限切れになります。",
+      "finishing": "{agent} が結果を確認しています",
+      "autoFinalizeIn": "あと {duration} で自動的に完了します",
+      "latest": "各ワーカーの最新状況",
+      "queued": "開始を待っています。",
+      "working": "作業中…",
+      "plan": "計画"
+    },
+    "worker": {
+      "output": "出力",
+      "openSession": "セッションを開く",
+      "noSession": "セッションはまだありません",
+      "stillWorking": "作業中です。ワーカーが出力を返すとここに表示されます。",
+      "noOutput": "出力はありません。",
+      "reportedFailure": "失敗を報告",
+      "failedBecause": "完了しませんでした: {reason}",
+      "retried": "{count} 回再試行",
+      "noAttempts": "まだ開始していません。",
+      "attempt": "試行 {attempt}",
+      "current": "現在",
+      "latestProgress": "最新（{ago}）: {text}"
+    },
+    "details": {
+      "title": "詳細",
+      "tokens": "トークン",
+      "budgetCounted": "予算に計上されたトークン: {tokens}",
+      "usageBreakdown": "入力 {input} · 出力 {output} · キャッシュ読み取り {cacheRead} · キャッシュ書き込み {cacheWrite}",
+      "unreportedNote": "{count} ターンの使用量がまだ報告されていません",
+      "noUsage": "使用量はまだ報告されていません。",
+      "caps": "1 回あたりの上限: {tokens} トークン · {usd}",
+      "git": "ブランチとコミット",
+      "branch": "ブランチ",
+      "commit": "コミット",
+      "shaCheck": "コミットの検証",
+      "worktree": "ワークツリー",
+      "path": "パス",
+      "receivedAt": "受信",
+      "startedAt": "開始（ack）",
+      "lastHeartbeatAt": "最後のハートビート",
+      "deadlineAt": "期限",
+      "endedAt": "終了",
+      "readonlyEnforcement": "読み取り専用の強制",
+      "budgetEnforcement": "予算の強制",
+      "credentialIsolation": "認証情報の分離"
+    },
+    "signal": {
+      "connection": "デーモン接続",
+      "connectionNone": "未割り当て",
+      "connectionUnknown": "この状態は表示できません",
+      "online": "オンライン",
+      "offline": "接続オフライン",
+      "lastSeen": "最終確認 {ago}",
+      "liveness": "試行の生存状態",
+      "lastHeartbeat": "ハートビート {ago}",
+      "delivery": "成果物"
+    },
+    "liveness": {
+      "awaiting_receipt": "未受信",
+      "awaiting_ack": "受信済み、未開始",
+      "alive": "稼働中",
+      "stalled": "停止",
+      "ended": "終了"
+    },
+    "delivery": {
+      "none": "受理された成果物なし",
+      "accepted_succeeded": "受理 · 成功",
+      "accepted_failed": "受理 · 失敗",
+      "late": "遅延した成果物 {count} 件",
+      "lateOne": "遅延（未受理）"
+    },
+    "activityPanel": {
+      "title": "アクティビティ（{count}）",
+      "showAll": "すべてのイベントを表示",
+      "empty": "まだ何も起きていません。",
+      "workerAttempt": "ワーカー {index} · 試行 {attempt}"
+    },
+    "activity": {
+      "request_created": "Swarm がリクエストされました",
+      "launched": "エージェントが作業を計画し、Swarm を開始しました",
+      "confirmed": "計画が確認されました",
+      "retry": "{worker} を再試行しています",
+      "heartbeat_stalled": "{worker} の応答が止まりました",
+      "no_capable_daemon": "作業を引き受けられるエージェントのコンピューターがまだありません",
+      "budget_warning": "Swarm が予算の上限に近づいています",
+      "worker_succeeded": "{worker} が完了しました",
+      "worker_failed": "{worker} は完了しませんでした",
+      "worker_cancelled": "{worker} はキャンセルされました",
+      "attempt_lost": "{worker} のコンピューターとの接続が失われました",
+      "attempt_timed_out": "{worker} は時間切れになりました",
+      "conflict": "{worker} の変更はマージできませんでした",
+      "worktree_retained": "{worker} のブランチをレビュー用に残しました",
+      "completed": "全ワーカーが完了し、エージェントが結果を確認しています",
+      "finalized": "エージェントが最終結果を書きました",
+      "cancelled": "Swarm はキャンセルされました",
+      "withReason": "{text}: {reason}",
+      "executor_revoked": "{worker} の実行エージェントが権限を失いました",
+      "revoked_merge_authorized": "所有者が {worker} の保持ブランチのマージを許可しました",
+      "revoked_branch_head": "デーモンが {worker} の保持ブランチの最終コミットを検証しました",
+      "revoked_branch_unverified": "デーモンは {worker} の保持ブランチを検証できませんでした"
+    },
+    "cancel": {
+      "run": "実行をキャンセル",
+      "worker": "このワーカーをキャンセル",
+      "runTitle": "この Swarm 実行をキャンセルしますか？",
+      "runDescription": "未完了のワーカーはすべて停止され、認証情報は失効します。",
+      "workerTitle": "このワーカーをキャンセルしますか？",
+      "workerDescription": "ワーカーの実行中の試行は中断され、認証情報は失効します。",
+      "keep": "実行を続ける",
+      "confirm": "キャンセル",
+      "runDone": "Swarm 実行をキャンセルしました",
+      "workerDone": "ワーカーをキャンセルしました",
+      "request": "リクエストをキャンセル",
+      "requestTitle": "このスウォームリクエストをキャンセルしますか？",
+      "requestDescription": "メインエージェントは計画も起動もしません。まだ何も実行されていません。",
+      "requestDone": "スウォームリクエストをキャンセルしました"
+    },
+    "time": {
+      "never": "なし",
+      "secondsAgo": "{count} 秒前",
+      "minutesAgo": "{count} 分前",
+      "hoursAgo": "{count} 時間前",
+      "seconds": "{count} 秒",
+      "minutes": "{count} 分",
+      "hoursMinutes": "{hours} 時間 {minutes} 分",
+      "daysAgo": "{count} 日前",
+      "daysHours": "{days} 日 {hours} 時間"
+    },
+    "codes": {
+      "reason": {
+        "budget_exhausted": "予算を使い切りました",
+        "budget_exceeded": "予算を超過しました",
+        "attempts_exhausted": "試行回数を使い切りました",
+        "no_capable_daemon_timeout": "時間内に利用可能な daemon がオンラインになりませんでした",
+        "run_cancelled": "run がキャンセルされました",
+        "worker_cancelled": "worker がキャンセルされました",
+        "cancelled_from_pending": "確認前にキャンセルされました",
+        "target_not_actionable": "対象はもう操作できません",
+        "deadline_exceeded": "期限を過ぎました",
+        "heartbeat_stalled": "ハートビートが途絶えました",
+        "not_received": "daemon が受信しませんでした",
+        "other": "その他",
+        "connection_unreachable": "daemon との接続が切れました",
+        "daemon_restart": "daemon が再起動しました",
+        "superseded": "新しい attempt に置き換えられました",
+        "worktree_busy": "worktree が使用中です",
+        "not_a_git_repo": "作業ディレクトリが git リポジトリではありません",
+        "worktree_conflict": "worktree が既存のものと競合しています",
+        "base_sha_unavailable": "ベースコミットが利用できません",
+        "sha_not_verified": "納品されたコミットを検証できませんでした",
+        "user": "ユーザーが停止しました",
+        "crash": "プロセスがクラッシュしました",
+        "user_cancelled": "ユーザーがキャンセルしました",
+        "agent_cancelled": "エージェントがキャンセルしました",
+        "declined_by_agent": "エージェントがリクエストを辞退しました",
+        "request_expired": "24 時間以内に起動されませんでした",
+        "plan_expired": "計画が 7 日以内に確認されませんでした",
+        "queue_stalled": "デーモンが受信しましたが開始されませんでした",
+        "aggregation_timeout": "メインエージェントが 24 時間以内に完了処理をしませんでした",
+        "worktree_dirty": "ワークツリーに未コミットの変更があります",
+        "start_head_diverged": "ワークツリーの HEAD がベースコミットから派生していません",
+        "writable_requires_yolo": "デーモンが chorus モード（読み取り専用）で動作しています。書き込み可能な実行には yolo モードのデーモンが必要です",
+        "executor_revoked": "実行エージェントの権限が取り消されました",
+        "executor_repo_mismatch": "実行エージェントがメインエージェントのリポジトリ上にありません",
+        "no_capable_daemon": "利用可能なエージェントのコンピューターがありません",
+        "project_access_lost": "プロジェクト権限を失いました"
+      },
+      "worktree": {
+        "active": "使用中",
+        "merged": "マージ済み",
+        "retained": "保持",
+        "removed": "削除済み"
+      },
+      "readonly": {
+        "harness_sandbox": "ハーネスのサンドボックス",
+        "tool_denylist": "ツール拒否リスト",
+        "credential_only": "認証情報のみ"
+      },
+      "budget": {
+        "harness_native": "ネイティブ上限",
+        "probe": "使用量プローブ",
+        "advisory": "警告のみ"
+      },
+      "isolation": {
+        "full": "完全",
+        "best_effort": "ベストエフォート"
+      },
+      "unknown": "コード {code}",
+      "shaVerification": {
+        "pending": "検証待ち",
+        "verified": "検証済み",
+        "unverified": "未検証"
+      }
+    },
+    "sessionLink": {
+      "partOf": "所属する Swarm: {goal}"
+    },
+    "theAgentSubject": "エージェント",
+    "executor": {
+      "label": "実行エージェント",
+      "unknown": "不明なエージェント",
+      "kind": {
+        "research": "調査",
+        "development": "開発",
+        "review": "レビュー"
+      },
+      "source": {
+        "plan": "指定",
+        "recommended": "推奨",
+        "default": "デフォルト"
+      },
+      "enforcement": "読み取り専用: {readonly} · 予算: {budget}",
+      "enforcementPending": "開始後に制約レベルを表示",
+      "reconfirm": "このバージョンで実行エージェントが変更されました。実行前にもう一度確認してください。",
+      "enforcementWritable": "書き込み可 · 予算: {budget}",
+      "teamRole": "Team ロール",
+      "kindLabel": "Worker の種類"
+    },
+    "agents": {
+      "title": "エージェント",
+      "hint": "ワーカーは選択したエージェントで実行できます。担当者は常に含まれます。",
+      "selected": "{count} 件のエージェントを選択",
+      "loading": "エージェントを読み込み中…",
+      "teamPaused": "このアイデアの Team は一時停止中のため、すべてのワーカーを担当者が実行します。",
+      "group": {
+        "assignee": "担当者",
+        "worker": "Team · ワーカー",
+        "development": "Team · 開発",
+        "review": "Team · レビュー",
+        "product": "Team · プロダクト",
+        "other": "その他のエージェント"
+      },
+      "online": "オンライン",
+      "offline": "オフライン",
+      "fixed": "常に含む",
+      "capable": "swarm 対応",
+      "notCapable": "swarm 非対応",
+      "load": "{count, plural, =0 {待機中} other {# 件実行中}}",
+      "reason": {
+        "ineligible": "ここでは実行できません: プロジェクト権限がないか、所有者が無効です",
+        "offline": "オフライン: このエージェントのデーモンを起動すると選択できます",
+        "not_capable": "このモードの swarm ワーカーをデーモンが実行できません"
+      }
+    },
+    "diagnostic": {
+      "title": "終了診断",
+      "exitCode": "終了コード {code}",
+      "signal": "シグナル {signal}"
+    },
+    "revoked": {
+      "title": "実行エージェントの権限取り消し後に保持されたブランチ",
+      "description": "実行エージェントは {branch} で作業を開始した後、権限を失いました。ブランチとワークツリーは保持され、所有者が許可しない限りマージされません。",
+      "merge": "マージを許可",
+      "confirmTitle": "このブランチのマージを許可しますか？",
+      "confirmDescription": "メインエージェントは実行の完了時に {worker} の {branch} のコミット {sha} をマージできるようになります。マージできるのはこのコミットだけです。この作業は後で権限を取り消された実行エージェントによるものなので、先に確認してください。",
+      "keep": "マージしない",
+      "confirmed": "マージを許可しました。メインエージェントが実行の完了時にこのコミットをマージします。",
+      "confirmedBadge": "マージ許可済み",
+      "ownerOnly": "このマージを許可できるのはメインエージェントの所有者だけです。",
+      "closed": "この実行ではもうブランチをマージできません。",
+      "finalizeNote": "マージを許可しても今は何もマージされません。メインエージェントが実行の完了時に許可されたコミットをマージします。",
+      "verifiedSha": "検証済みコミット：{sha}",
+      "pending": "実行エージェントのデーモンがブランチの最終コミットを報告するのを待っています。検証後にマージを許可できます。",
+      "noCommits": "このブランチには実行のベース以降のコミットがないため、マージするものはありません。"
+    }
+  },
+  "ideaTeamSection": {
+    "title": "Team",
+    "state": {
+      "active": "稼働中",
+      "paused": "一時停止",
+      "unmanaged": "管理対象外"
+    },
+    "pausedBecause": "一時停止: {reason}",
+    "reason": {
+      "orchestrator_ineligible": "オーケストレーターがこのプロジェクトのアイデアを編集できなくなりました",
+      "unknown": "不明な理由"
+    },
+    "orchestrator": "オーケストレーター",
+    "productDelegate": "プロダクト委任先",
+    "noProductDelegate": "未委任",
+    "none": "なし",
+    "onlinePerRole": "ロール別オンラインエージェント",
+    "onlineCount": "{online}/{total} オンライン",
+    "unmanagedHint": "このアイデアは Team の管理対象ではありません。swarm 実行エージェントの推薦は、引き続きこのプロジェクトのあなたの Team から行われます。"
   }
 }

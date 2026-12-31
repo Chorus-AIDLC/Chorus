@@ -2,7 +2,8 @@
 
 import { useState, useMemo, useEffect, useCallback } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronRight, ChevronLeft, ChevronDown, ListChecks, Check, User } from "lucide-react";
+import { ChevronRight, ChevronLeft, ChevronDown, ListChecks, Check } from "lucide-react";
+import { UserIdentityAvatar as UserAvatar } from "@/components/user-identity-avatar";
 import Link from "next/link";
 import { useRealtimeEntityTypeEvent } from "@/contexts/realtime-context";
 import { getBatchWorkerCountsAction } from "@/app/(dashboard)/projects/[uuid]/tasks/session-actions";
@@ -10,11 +11,15 @@ import { PresenceIndicator } from "@/components/ui/presence-indicator";
 import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { isAgentAssignee } from "@/lib/assignee-identity";
 import { getTaskStatusDotColor, type FlatTask } from "../utils";
+import { buildTaskScopeQuery } from "@/app/(dashboard)/projects/[uuid]/tasks/task-scope-filter";
 
 interface TaskListViewProps {
   tasks: FlatTask[];
   projectUuid: string;
   proposalUuids: string[];
+  // Set when the list includes Quick Tasks linked directly to this idea, so the
+  // "view all" link also scopes the tasks page to them.
+  ideaUuid?: string | null;
   onSelectTask: (taskUuid: string) => void;
 }
 
@@ -39,7 +44,7 @@ function getStatusLabel(status: string, t: (key: string) => string): string {
   }
 }
 
-export function TaskListView({ tasks, projectUuid, proposalUuids, onSelectTask }: TaskListViewProps) {
+export function TaskListView({ tasks, projectUuid, proposalUuids, ideaUuid = null, onSelectTask }: TaskListViewProps) {
   const t = useTranslations("ideaTracker");
   // Worker counts from sessions
   const [workerCounts, setWorkerCounts] = useState<Record<string, number>>({});
@@ -137,9 +142,9 @@ export function TaskListView({ tasks, projectUuid, proposalUuids, onSelectTask }
             </span>
           </>
         )}
-        {proposalUuids.length > 0 && (
+        {(proposalUuids.length > 0 || ideaUuid) && (
           <Link
-            href={`/projects/${projectUuid}/tasks?proposalUuids=${proposalUuids.join(",")}`}
+            href={`/projects/${projectUuid}/tasks?${buildTaskScopeQuery(proposalUuids, ideaUuid)}`}
             className="ml-auto flex items-center gap-1 text-[13px] font-medium text-primary shrink-0"
           >
             {t("panel.taskList.viewKanban")}
@@ -205,7 +210,7 @@ export function TaskListView({ tasks, projectUuid, proposalUuids, onSelectTask }
                             {isAgentAssignee(task.assignee) ? (
                               <AgentAvatar name={task.assignee.name} size={14} className="shrink-0 rounded-full" />
                             ) : (
-                              <User className="h-2.5 w-2.5 shrink-0" />
+                              <UserAvatar userUuid={task.assignee.uuid} name={task.assignee.name} avatarSeed={task.assignee.avatarSeed} size={14} decorative />
                             )}
                             {task.assignee.name.split(/[@\s]/)[0]}
                           </span>

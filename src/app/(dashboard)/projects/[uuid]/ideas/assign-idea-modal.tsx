@@ -3,9 +3,10 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "@/hooks/use-progress-router";
 import { useTranslations } from "next-intl";
-import { User, Loader2, Info } from "lucide-react";
+import { Loader2, Info } from "lucide-react";
+import { UserIdentityAvatar as UserAvatar } from "@/components/user-identity-avatar";
 import { Button } from "@/components/ui/button";
-import { AgentAvatar } from "@/components/ui/agent-avatar";
+import { AgentSelect } from "@/components/agent-select";
 import {
   ScrollableDialog,
   ScrollableDialogTitle,
@@ -59,6 +60,7 @@ interface CompanyUser {
   uuid: string;
   name: string | null;
   email: string | null;
+  avatarSeed?: string | null;
 }
 
 interface AssignIdeaModalProps {
@@ -327,30 +329,13 @@ export function AssignIdeaModal({
 
                 {selectedOption === "agent" && (
                   <div className="mt-3 ml-6 space-y-3">
-                    <Select
+                    <AgentSelect
+                      agents={agents}
                       value={selectedAgentUuid}
                       onValueChange={setSelectedAgentUuid}
-                    >
-                      <SelectTrigger className="w-full border-border">
-                        <SelectValue placeholder={t("ideas.selectPmAgent")} />
-                      </SelectTrigger>
-                      <SelectContent className="z-[120]">
-                        {agents.length > 0 ? (
-                          agents.map((agent) => (
-                            <SelectItem key={agent.uuid} value={agent.uuid}>
-                              <div className="flex items-center gap-2">
-                                <AgentAvatar name={agent.name} size={16} className="rounded-full" />
-                                <span>{agent.name}</span>
-                              </div>
-                            </SelectItem>
-                          ))
-                        ) : (
-                          <div className="px-3 py-2 text-xs text-[#9A9A9A]">
-                            {t("ideas.noPmAgentsAvailable")}
-                          </div>
-                        )}
-                      </SelectContent>
-                    </Select>
+                      placeholder={t("ideas.selectPmAgent")}
+                      emptyLabel={t("ideas.noPmAgentsAvailable")}
+                    />
 
                     {/* Idea-root instance pin (the authoritative pin root for the
                         whole conversation). ONLINE-only: an offline instance is
@@ -430,7 +415,7 @@ export function AssignIdeaModal({
                           users.map((user) => (
                             <SelectItem key={user.uuid} value={user.uuid}>
                               <div className="flex items-center gap-2">
-                                <User className="h-4 w-4 text-muted-foreground" />
+                                <UserAvatar userUuid={user.uuid} name={user.name} avatarSeed={user.avatarSeed} size={16} decorative />
                                 <span>{user.name || user.email}</span>
                               </div>
                             </SelectItem>

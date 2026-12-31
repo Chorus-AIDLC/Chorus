@@ -5,6 +5,7 @@
 // so there is no longer a `needConfirm` path, ack helpers, or confirm prompt.
 import { describe, it, expect } from "vitest";
 import { resolvePermissionMode, yoloWarningLine } from "../daemon-permission-mode.mjs";
+import { preflight } from "../daemon.mjs";
 
 const TTY = { isTTY: true };
 const NONTTY = { isTTY: false };
@@ -71,31 +72,40 @@ describe("yoloWarningLine", () => {
   });
 });
 
-describe("workspace posture", () => {
-  const mode = (flags, env = {}) => resolvePermissionMode(flags, env, { isTTY: false, hasAck: false }).mode;
-
-  it("is opt-in via flag or env, and never a default", () => {
-    expect(mode({ workspace: true })).toBe("workspace");
-    expect(mode({}, { CHORUS_WORKSPACE: "1" })).toBe("workspace");
-    expect(mode({}, { CHORUS_WORKSPACE: "true" })).toBe("workspace");
-    expect(mode({})).toBe("yolo");
+describe("resolvePermissionMode — workspace", () => {
+  it("selects workspace from the flag or the env var", () => {
+    expect(resolvePermissionMode({ workspace: true }, {}, TTY).mode).toBe("workspace");
+    expect(resolvePermissionMode({}, { CHORUS_WORKSPACE: "1" }, NONTTY).mode).toBe("workspace");
+    expect(resolvePermissionMode({}, { CHORUS_WORKSPACE: "true" }, NONTTY).mode).toBe("workspace");
   });
 
-  it("yields to --chorus-only when both are asked for", () => {
-    // Honouring the tighter request can only cost capability; honouring the looser
-    // one would grant more than the operator asked for.
-    expect(mode({ workspace: true, chorusOnly: true })).toBe("chorus");
-    expect(mode({ workspace: true }, { CHORUS_CHORUS_ONLY: "1" })).toBe("chorus");
-    expect(mode({ workspace: true }, { CHORUS_YOLO: "0" })).toBe("chorus");
+  it("outranks yolo and is outranked by chorus-only", () => {
+    expect(resolvePermissionMode({ workspace: true, yolo: true }, {}, TTY).mode).toBe("workspace");
+    expect(resolvePermissionMode({ workspace: true, chorusOnly: true }, {}, TTY).mode).toBe("chorus");
+    expect(resolvePermissionMode({ workspace: true }, { CHORUS_YOLO: "0" }, TTY).mode).toBe("chorus");
+  });
+});
+
+describe("preflight — workspace on a backend without it", () => {
+  const run = (over) => {
+    const errors = [];
+    const ctx = {
+      flags: { workspace: true }, env: {}, isTTY: false, agentType: "codex",
+      resolve: () => ({ url: "http://x", apiKey: "cho_x", source: "flag" }),
+      validate: async () => ({ uuid: "u", name: "n" }),
+      log: () => {}, errLog: (m) => errors.push(m), readJson: () => null, ...over,
+    };
+    return preflight(ctx).then((result) => ({ result, errors }));
+  };
+
+  it("exits before starting", async () => {
+    const { result, errors } = await run();
+    expect(result).toBe(1);
+    expect(errors.join("\n")).toMatch(/not implemented for the codex backend/);
   });
 
-  it("does not warn: the posture is restricted, so there is nothing to warn about", () => {
-    const d = resolvePermissionMode({ workspace: true }, {}, { isTTY: false, hasAck: false });
-    expect(d).toEqual({ mode: "workspace", needConfirm: false, warnUnattended: false });
-  });
-
-  it("the yolo warning names both tighter postures", () => {
-    expect(yoloWarningLine()).toContain("--workspace");
-    expect(yoloWarningLine()).toContain("--chorus-only");
+  it("leaves the check to each agent when daemon.json declares agents[]", async () => {
+    const { result } = await run({ readJson: () => ({ agents: [{ agentType: "claude-code" }] }) });
+    expect(result).toMatchObject({ permissionMode: "workspace" });
   });
 });

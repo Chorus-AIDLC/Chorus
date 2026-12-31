@@ -36,6 +36,7 @@ import {
   Loader2,
   Lock,
   Server,
+  SquareTerminal,
   WifiOff,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -52,6 +53,8 @@ import { formatCwd, formatHost } from "@/lib/daemon-instance-format";
 import { SessionUsageBadge } from "./token-usage-badge";
 import { IdentityBlock } from "../identity-block";
 import { ConversationReplyBox } from "../send-instruction-box";
+import { ConversationExecutionControl } from "../conversation-execution-control";
+import { parseSessionAnchor } from "@/lib/session-anchor";
 import {
   useElapsedMono,
   useNowTick,
@@ -64,6 +67,7 @@ import type {
 } from "@/services/daemon-session.service";
 import { TurnBand } from "./turn-band";
 import { sessionControlTarget } from "./session-execution";
+import { deriveSendGate, isCliLeaseLive } from "./session-cli-state";
 
 // A render group: an absorbing turn plus the coalesced-away `merged` turns folded into it.
 // Wake coalescing settles the next N-1 same-session pending turns (by ascending seq,
@@ -299,12 +303,27 @@ export function TranscriptView({
   const formatUptime = useUptimeMono();
   const formatElapsed = useElapsedMono();
 
+  const anchor = session ? parseSessionAnchor(session.sessionId, session.directIdeaUuid) : null;
+  const scoped = anchor?.kind === "task" || anchor?.kind === "review";
   const agentName =
     originConnection?.agentName?.trim() || t("roleAgent");
   const displayConnection =
     originConnection && session?.runtimeCwd
       ? { ...originConnection, cwd: session.runtimeCwd }
       : originConnection;
+
+  // cli-agent-session-sync D7: a terminal (`chorus agents run`) holds this conversation
+  // right now — live lease, and its `cli_session` turn has not ended yet.
+  const cliLeased = useMemo(() => isCliLeaseLive(session, turns), [session, turns]);
+  const sendGate = deriveSendGate({ session, cliLeased, originOnline });
+  // The instance chip falls back to the terminal's launch (host, cwd) when no daemon
+  // connection is bound/resolved yet, so a CLI conversation still shows where it runs.
+  const identityCwd = displayConnection ? displayConnection.cwd : session?.cli?.cwd ?? null;
+  const identityHost = displayConnection ? displayConnection.host : session?.cli?.host ?? "";
+  const showIdentity = !!displayConnection || !!session?.cli;
+  const terminalTitle = session?.cli
+    ? [session.cli.host, session.cli.cwd].filter((v): v is string => !!v).join(" · ")
+    : "";
 
   // Current/last turn status for the header badge — the running turn if any,
   // otherwise the newest turn's status.
@@ -373,7 +392,9 @@ export function TranscriptView({
   // at the session's origin connection. NOT a synthesized execution row — a fake row would
   // leak into the status rollup and the elapsed timer above.
   const hasRunningTurn = useMemo(
-    () => turns.some((tn) => tn.status === "running"),
+    // A `cli_session` turn is the terminal's own run (cli-agent-session-sync D8), never a
+    // daemon phantom — it must not offer the stuck-turn interrupt.
+    () => turns.some((tn) => tn.status === "running" && tn.trigger !== "cli_session"),
     [turns],
   );
   // Gated on the absence of a RUNNING execution, not of any execution at all: a stale
@@ -382,12 +403,10 @@ export function TranscriptView({
   // unclearable. "No live execution row" is the spec's condition, and a terminal row is
   // not live. Once the turn is cleared this returns null and the row's Resume comes back.
   const stuckTurnTarget = useMemo(() => {
-    if (runningExecution || !hasRunningTurn || !session) return null;
-    const { entityType, entityUuid } = sessionControlTarget(session);
+    if (runningExecution || !hasRunningTurn || !session || !session.originConnectionUuid) return null;
     return {
       connectionUuid: session.originConnectionUuid,
-      entityType,
-      entityUuid,
+      ...sessionControlTarget(session),
       entityTitle: title,
     };
   }, [runningExecution, hasRunningTurn, session, title]);
@@ -426,11 +445,11 @@ export function TranscriptView({
           <h3 className="truncate text-[17px] font-semibold text-foreground min-w-0">
             {title}
           </h3>
-          {displayConnection && (
+          {showIdentity && (
             <div className="shrink-0">
               <InstanceIdentity
-                cwd={displayConnection.cwd}
-                host={displayConnection.host}
+                cwd={identityCwd}
+                host={identityHost}
                 crossHost={originCrossHost}
               />
             </div>
@@ -446,7 +465,21 @@ export function TranscriptView({
                 {t("statusEnded")}
               </Badge>
             )}
-            {currentTurn && currentTurn.status === "running" && (
+            {/* "Running in terminal" (cli-agent-session-sync D7): the conversation is held by
+                a foreground CLI run. Replaces the generic running pulse while the lease is
+                live — the terminal's turn has no daemon execution or elapsed timer here. */}
+            {cliLeased && (
+              <Badge
+                variant="secondary"
+                data-testid="running-in-terminal"
+                title={terminalTitle || undefined}
+                className="gap-1 border-0 bg-[#FBF0E8] dark:bg-[#2a211b] px-2 py-0.5 text-[11px] font-medium text-primary"
+              >
+                <SquareTerminal className="h-3 w-3" aria-hidden />
+                {t("runningInTerminal")}
+              </Badge>
+            )}
+            {!cliLeased && currentTurn && currentTurn.status === "running" && (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-primary">
                 <span className="relative inline-flex h-2 w-2 items-center justify-center">
                   <span className="absolute inline-flex h-full w-full rounded-full bg-primary opacity-40 motion-safe:animate-ping" />
@@ -613,6 +646,7 @@ export function TranscriptView({
                     ? executionsByUuid.get(group.absorbing.executionUuid) ?? null
                     : null
                 }
+                cliLeased={cliLeased}
                 mergedEvents={group.merged.map((m) => ({
                   turn: m,
                   linkedExecution: m.executionUuid
@@ -634,17 +668,27 @@ export function TranscriptView({
           here". The reply box self-gates on origin-online and shows the read-only
           reason when the daemon is offline; while running the textarea stays usable. */}
       {!error && session && (
-        <div className="flex flex-col gap-3 border-t border-[#EFEBE4] dark:border-[#2a2a2e] bg-background px-6 py-2.5 lg:py-4">
-          <ConversationReplyBox
-            sessionUuid={session.uuid}
-            originOnline={originOnline}
-            layout={footerLayout}
-            controllableExecution={composerExecution}
-            stuckTurnTarget={stuckTurnTarget}
-            agentUuid={originConnection?.agentUuid ?? null}
-            onlineConnections={originAgentOnlineConnections}
-            onSessionStarted={onSessionStarted}
-          />
+        <div className="flex flex-col gap-3 border-t border-border bg-background px-6 py-2.5 lg:py-4">
+          {scoped ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-[12px] text-muted-foreground">{t("childSession.instructionNote")}</p>
+              <div className="flex shrink-0 items-center gap-2">
+                <ConversationExecutionControl execution={composerExecution} stuckTurnTarget={stuckTurnTarget} />
+              </div>
+            </div>
+          ) : (
+            <ConversationReplyBox
+              sessionUuid={session.uuid}
+              originOnline={originOnline}
+              layout={footerLayout}
+              controllableExecution={composerExecution}
+              stuckTurnTarget={stuckTurnTarget}
+              agentUuid={originConnection?.agentUuid ?? null}
+              onlineConnections={originAgentOnlineConnections}
+              onSessionStarted={onSessionStarted}
+              sendGate={sendGate}
+            />
+          )}
         </div>
       )}
     </div>

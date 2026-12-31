@@ -1,4 +1,62 @@
 {
+  "projectTeam": {
+    "tab": "Team",
+    "handoffAction": "Hand off…",
+    "roleActions": "{role} actions",
+    "discardTitle": "Discard team changes?",
+    "discardDescription": "Your unsaved team changes will be lost.",
+    "discard": "Discard changes",
+    "keepEditing": "Keep editing",
+    "title": "My project team",
+    "description": "Your private team for this project. Saving never assigns work.",
+    "privacy": "Only you and your agents can read this configuration. Team roles grant no permissions or project access.",
+    "template": "Personal template",
+    "manageTemplates": "Manage templates",
+    "chooseTemplate": "Choose your template…",
+    "noTemplates": "No personal templates yet.",
+    "frozen": "“{name}” was deleted. These members are a frozen snapshot; edit them here or select a new template.",
+    "empty": "No team is bound. Work can still be assigned manually.",
+    "inherited": "Inherited",
+    "overridden": "Overridden",
+    "snapshot": "Frozen snapshot",
+    "emptyRole": "No members — assign this work manually.",
+    "clearRole": "Empty role",
+    "reset": "Reset inheritance",
+    "online": "Online · {count} active / queued",
+    "offline": "Offline · {count} active / queued",
+    "checkOnSave": "Eligibility and live status refresh after saving.",
+    "noAccess": "Project Editor access is required to collaborate.",
+    "ineligible": "Ineligible for handoff",
+    "unbind": "Unbind",
+    "unbindDescription": "Remove only your personal project team? Existing Idea assignments and all Tasks remain unchanged. Your template is not deleted.",
+    "confirmUnbind": "Confirm unbind",
+    "unbound": "Personal team unbound. Assignments are unchanged.",
+    "saved": "Personal team saved. No work was assigned.",
+    "loadFailed": "Could not load your private team.",
+    "failed": "Request failed. Your input is preserved; try again.",
+    "invalid": "Check member permissions and project access. Your input is preserved.",
+    "denied": "You no longer have permission for this action. Your input is preserved.",
+    "stale": "This preview is stale or expired. Nothing was reassigned. Request a fresh preview before confirming.",
+    "warning": "Previous handoff recipient: {name}. Existing assignments remain unchanged; repair only by explicitly selecting a lead and confirming a new preview.",
+    "deletedAgent": "Deleted agent",
+    "warningReasons": {
+      "removed_from_lead": "This agent is no longer in the lead role, even if another eligible lead is available.",
+      "ineligible": "This lead no longer has the required permissions or project access.",
+      "deleted": "The previous lead has been deleted."
+    },
+    "handoff": "Explicit Idea handoff",
+    "handoffDescription": "Select one eligible lead (offline is allowed). Preview unfinished Ideas currently assigned to you or your agents. Unassigned and other people’s Ideas are excluded. Tasks, sessions and ongoing work are preserved.",
+    "viewer": "Viewers can configure their personal team, but Idea handoff requires project Editor access.",
+    "chooseLead": "Choose a lead explicitly…",
+    "noLead": "No lead available. Assign manually or update your team.",
+    "saveFirst": "Save your team changes before previewing a handoff.",
+    "preview": "Preview handoff",
+    "refreshPreview": "Refresh preview",
+    "previewCount": "{count} Ideas in this preview",
+    "expires": "Preview expires at {time}.",
+    "confirmHandoff": "Confirm Idea handoff",
+    "handedOff": "Idea handoff confirmed. Task assignments are unchanged."
+  },
   "common": {
     "appName": "Chorus",
     "loading": "Loading...",
@@ -172,7 +230,8 @@
     "logout": "Sign out",
     "newProject": "New Project",
     "backToProjects": "Projects",
-    "openMenu": "Open menu"
+    "openMenu": "Open menu",
+    "pending": "Pending"
   },
   "priority": {
     "low": "Low",
@@ -280,7 +339,45 @@
     "companyNamePlaceholder": "e.g., Acme Corporation",
     "emailDomainPlaceholder": "e.g., acme.com",
     "invalidCredentials": "Invalid credentials",
-    "createCompanyFailed": "Failed to create company"
+    "createCompanyFailed": "Failed to create company",
+    "localBootstrap": {
+      "authMode": "Authentication mode",
+      "oidcMode": "OIDC / Single sign-on",
+      "localMode": "Local username and password",
+      "oidcHelp": "Use your identity provider for workspace sign-in.",
+      "localHelp": "Create a local workspace and invite its first Workspace Admin. No identity provider is required.",
+      "initialAdmin": "Initial Workspace Admin",
+      "initialAdminHelp": "This administrator will set their own password using the invitation link. You must share the link with them after creation.",
+      "username": "Admin username",
+      "usernameHelp": "Use a username without @. It must be unique within this workspace.",
+      "email": "Admin email",
+      "name": "Admin display name (optional)",
+      "created": "Local workspace {name} created",
+      "shareHelp": "Copy this invitation link and send it to the initial administrator through a trusted channel. No email was sent automatically. Save the link before leaving this page.",
+      "invitationLink": "Administrator invitation link",
+      "expiresAt": "Link expires at {expiresAt}",
+      "copyLink": "Copy invitation link",
+      "copied": "Invitation link copied. Share it only with the intended administrator.",
+      "copyFailed": "Could not copy the link. Select the link above and copy it manually before leaving.",
+      "continue": "Continue to workspace"
+    },
+    "initialAdminInvitation": {
+      "title": "Initial administrator invitation",
+      "description": "Manage the first administrator's invitation before activation. Links use the address currently open in your browser.",
+      "loadFailed": "Could not load the initial administrator invitation.",
+      "noInvitation": "No pending initial administrator invitation. Invite a replacement to complete workspace setup.",
+      "activated": "Setup is complete or this invitation is no longer manageable. User management now belongs to active Workspace Admins inside the workspace.",
+      "reinvite": "Reissue invitation",
+      "revoke": "Revoke invitation",
+      "replace": "Replace administrator",
+      "invite": "Invite initial administrator",
+      "reinviteHelp": "Issue a new single-use invitation for this administrator? The previous link will stop working. No email is sent automatically.",
+      "revokeHelp": "Revoke this invitation and remove the pending account? The old link will stop working. Invite a replacement afterward to complete setup.",
+      "replaceHelp": "Remove the pending account and invite a new administrator atomically. The old link will stop working. The replacement receives a new UUID and inherits no history or access, even if the username and email are reused.",
+      "stateChanged": "The invitation changed or was activated. Close this dialog and refresh before trying again.",
+      "revoked": "Invitation revoked. You can now invite a replacement administrator.",
+      "issued": "Invitation issued. Copy the link and share it only with the intended administrator."
+    }
   },
   "dashboard": {
     "title": "Dashboard",
@@ -319,11 +416,23 @@
     "deleteTitle": "Delete this project",
     "deleteDescription": "Permanently remove this project and all its data. This action cannot be undone.",
     "agentCwds": {
-      "title": "Agent working directories", "description": "Fix a host and directory for each Agent in this project.",
-      "loading": "Loading working directories...", "loadFailed": "Working directories could not be loaded.", "empty": "No Agents are available.", "emptyOnline": "No Agents are online.",
-      "notConfigured": "Uses a temporary directory for each operation", "configure": "Configure working directory", "replace": "Replace working directory",
-      "clear": "Clear fixed working directory", "select": "Select directory", "createFailed": "The project was not created because its Agent working directory could not be saved.",
-      "status": { "valid": "Available", "offline": "Host offline", "invalid": "Directory unavailable" }
+      "title": "Agent working directories",
+      "description": "Fix a host and directory for each Agent in this project.",
+      "loading": "Loading working directories...",
+      "loadFailed": "Working directories could not be loaded.",
+      "empty": "No Agents are available.",
+      "emptyOnline": "No Agents are online.",
+      "notConfigured": "Uses a temporary directory for each operation",
+      "configure": "Configure working directory",
+      "replace": "Replace working directory",
+      "clear": "Clear fixed working directory",
+      "select": "Select directory",
+      "createFailed": "The project was not created because its Agent working directory could not be saved.",
+      "status": {
+        "valid": "Available",
+        "offline": "Host offline",
+        "invalid": "Directory unavailable"
+      }
     }
   },
   "fixedCwdAnchor": {
@@ -468,7 +577,13 @@
       "cancel": "Cancel",
       "error": "Move failed: {message}",
       "successToast": "Moved {ideas} ideas — {proposals} proposals, {documents} documents, {tasks} tasks, {activities} activities updated.",
-      "viewMovedIdea": "View"
+      "viewMovedIdea": "View",
+      "blockedTitle": "Some assignees don't have access to the target project",
+      "blockedCounts": "({ideas} ideas, {tasks} tasks)",
+      "blockedUnknownAssignee": "Unknown assignee",
+      "blockedEntityIdea": "Idea",
+      "blockedEntityTask": "Task",
+      "blockedHint": "Reassign or release these items first, then try the move again."
     }
   },
   "tasks": {
@@ -540,6 +655,18 @@
       "filtered": "{filtered} of {total} proposals",
       "noResults": "No proposals found",
       "filteredSubtitle": "{filtered} of {total} tasks (filtered)"
+    },
+    "ideaLink": {
+      "label": "Idea (optional)",
+      "none": "No linked idea",
+      "current": "Current linked idea",
+      "hint": "Link this Quick Task to an idea so it counts toward the idea's progress.",
+      "sourceLabel": "Idea"
+    },
+    "ideaFilter": {
+      "label": "Idea: {title}",
+      "fallbackTitle": "Linked idea",
+      "clear": "Clear idea filter"
     }
   },
   "proposals": {
@@ -678,7 +805,12 @@
     "W4": "Multiple tasks exist but no dependencies are defined",
     "W5": "Proposal is missing a description",
     "I1": "Task \"{title}\" has no priority set",
-    "I2": "Task \"{title}\" has no story points estimated"
+    "I2": "Task \"{title}\" has no story points estimated",
+    "E-DEP-UNKNOWN": "Task \"{title}\" depends on a draft that is not in this proposal",
+    "E-DEP-SELF": "Task \"{title}\" depends on itself",
+    "E-DEP-CYCLE": "Task drafts form a dependency cycle: {cycle}",
+    "W-IMPL": "No task is marked as implementation work. Confirm that implementation is covered by an existing task before submitting.",
+    "I-KIND": "No task has a declared kind; implementation coverage cannot be checked. Set each task's kind to implementation, verification, docs, or other."
   },
   "documents": {
     "title": "Documents",
@@ -767,6 +899,108 @@
     "fetchingContent": "Loading document..."
   },
   "settings": {
+    "teams": {
+      "title": "Agent teams",
+      "subtitle": "Organize your own agents into reusable responsibility templates.",
+      "manage": "Manage agent teams",
+      "backToSettings": "Back to Settings",
+      "privacy": "Private to you: only your own agents are available. Templates do not grant permissions or project access, assign work, or indicate whether an agent is online. Future project actions still require the appropriate access; review comments require project Editor access.",
+      "create": "Create team",
+      "edit": "Edit team",
+      "delete": "Delete team",
+      "editNamed": "Edit team {name}",
+      "deleteNamed": "Delete team {name}",
+      "actionsNamed": "Actions for team {name}",
+      "editorDescription": "Build your team by role. The same agent can contribute in more than one role.",
+      "roleAssignments": "Role assignments",
+      "optionalRoles": "All roles are optional",
+      "addAgent": "Add agent…",
+      "addAgentToRole": "Add agent to {role}",
+      "allAgentsAdded": "No more agents to add.",
+      "removeMember": "Remove {name}",
+      "permissionDetails": "Permission requirements",
+      "name": "Team name",
+      "description": "Description (optional)",
+      "requiredPermissions": "Required permissions: {permissions}",
+      "missingPermissions": "Missing permissions: {permissions}",
+      "retainedMember": "Existing member — you may keep or remove it. Once removed, it cannot be selected again until eligible.",
+      "selectedCount": "{count} selected",
+      "emptyRole": "No members",
+      "cancel": "Cancel",
+      "save": "Save team",
+      "saving": "Saving…",
+      "saved": "Team saved.",
+      "deleted": "Team deleted. Your agents are unchanged.",
+      "loading": "Loading your teams…",
+      "loadingEditor": "Refreshing members and your agents…",
+      "retry": "Retry",
+      "emptyTitle": "No teams yet",
+      "emptyDescription": "Create a private template for product, development, review, and lead responsibilities. Empty roles are welcome.",
+      "noAgents": "You have no agents yet. You can save an empty team or create agents in Settings first.",
+      "manageAgents": "Manage your agents in Settings",
+      "confirmDeleteTitle": "Delete this team?",
+      "confirmDeleteDescription": "Delete “{name}”? This cannot be undone. Bound project teams retain their latest effective members as frozen snapshots, including role overrides, and stop inheriting template updates. Agents, Idea assignments and Tasks are unchanged.",
+      "confirmDelete": "Confirm deletion",
+      "deleting": "Deleting…",
+      "errors": {
+        "request": "The request failed. Your input is preserved. Please try again.",
+        "denied": "Sign in with your own user account to manage private teams.",
+        "notFound": "This team is no longer available. Your input is preserved; close the editor and reload the page to refresh the list.",
+        "invalid": "The team could not be saved. Check the name, description, and member permissions, then try again. Your input is preserved."
+      },
+      "roles": {
+        "product": {
+          "name": "Product",
+          "description": "Elaborate ideas and author proposals and documents. The lead handles admin resolution."
+        },
+        "development": {
+          "name": "Development",
+          "description": "Execute tasks and submit them for verification."
+        },
+        "review": {
+          "name": "Review",
+          "description": "Provide independent verdict comments. Actual commenting still requires project Editor access."
+        },
+        "lead": {
+          "name": "Lead",
+          "description": "Assign and resolve ideas, delegate tasks, gate proposals and tasks, and write completion reports."
+        },
+        "worker": {
+          "name": "Worker",
+          "description": "Run swarm workers for the main agent. Never routed for orchestration, product, review or handoff. Needs only the five read permissions."
+        }
+      }
+    },
+    "displayName": {
+      "title": "Display name",
+      "description": "Choose how your name appears in Chorus. This does not change your sign-in details.",
+      "label": "Display name",
+      "hint": "Leading and trailing spaces are removed. Emoji made of multiple Unicode code points count as more than one.",
+      "count": "{count} / {max} code points",
+      "invalid": "Enter 1–{max} Unicode code points with no invalid characters. Your name cannot be blank.",
+      "save": "Save display name",
+      "saving": "Saving…",
+      "cancel": "Cancel",
+      "loading": "Loading your display name…",
+      "saved": "Display name saved.",
+      "failed": "Could not save your display name. Your input is preserved; please try again.",
+      "unsaved": "You have unsaved changes."
+    },
+    "avatar": {
+      "title": "Your avatar",
+      "description": "Generate a personal avatar. Preview as many as you like, then save your favorite.",
+      "preview": "Avatar preview",
+      "randomize": "Randomize avatar",
+      "save": "Save avatar",
+      "cancel": "Cancel",
+      "saving": "Saving…",
+      "loading": "Loading avatar…",
+      "saved": "Avatar saved.",
+      "failed": "Couldn't save your avatar. Your preview is kept — please try again.",
+      "unsaved": "Unsaved preview. Your current avatar stays unchanged until you save.",
+      "hint": "Randomizing only changes this preview. Cancel or leave to discard it.",
+      "attribution": "Personas by <author>Draftbit</author> / <source>DiceBear</source> — <license>CC BY 4.0</license>"
+    },
     "title": "Settings",
     "subtitle": "Manage your account and agent configurations",
     "breadcrumb": "Chorus / Settings",
@@ -818,11 +1052,37 @@
   "login": {
     "title": "Chorus",
     "subtitle": "AI-Human Collaboration Platform",
-    "email": "Email",
+    "email": "Username or email",
     "emailPlaceholder": "you@company.com",
     "continue": "Continue",
     "checking": "Checking...",
-    "helpText": "Enter your email to sign in or create an account",
+    "helpText": "Enter your username or email. For SSO, use your work email.",
+    "local": {
+      "workspace": "Sign in to {company}",
+      "acceptTitle": "Set your password",
+      "password": "New password",
+      "confirmation": "Confirm password",
+      "passwordPolicy": "Use at least 8 characters and no more than 72 UTF-8 bytes.",
+      "minimumLength": "At least 8 characters",
+      "maximumBytes": "No more than 72 UTF-8 bytes",
+      "requirementsMet": "{count} of {total} requirements met",
+      "requirementMet": "Met:",
+      "requirementUnmet": "Not yet met:",
+      "showPassword": "Show password",
+      "hidePassword": "Hide password",
+      "showConfirmation": "Show confirmation password",
+      "hideConfirmation": "Hide confirmation password",
+      "passwordSignIn": "Password sign-in",
+      "ssoSignIn": "SSO sign-in",
+      "mismatch": "Passwords do not match.",
+      "invalidLink": "This link is invalid, expired or already used. Ask your workspace administrator for a new link.",
+      "networkError": "Network error. Please try again.",
+      "saving": "Saving...",
+      "acceptSubmit": "Save password and sign in",
+      "back": "Back to login",
+      "invalidCredentials": "Invalid username or password.",
+      "rateLimited": "Too many attempts. Please wait a minute and try again."
+    },
     "networkError": "Network error. Please try again.",
     "processingLogin": "Processing login...",
     "sessionExpired": "Session expired. Please start login again.",
@@ -831,7 +1091,7 @@
     "loginSuccess": "Login successful! Redirecting...",
     "authFailed": "Authentication failed",
     "backToLogin": "Back to Login",
-    "noOrganizationFound": "No organization found for this email",
+    "noOrganizationFound": "No workspace found for this username or email. For SSO, use your work email.",
     "defaultAuth": {
       "title": "Sign In",
       "email": "Email",
@@ -851,6 +1111,7 @@
     },
     "rolePicker": {
       "title": "This email can sign in more than one way. Choose how to continue.",
+      "subtitle": "This username or email has {count} sign-in options. Pick one to continue.",
       "superAdmin": "Sign in as Super Admin",
       "regularUser": "Sign in with password",
       "oidcCompany": "Sign in with {company}",
@@ -927,6 +1188,7 @@
     "notificationPreferences": "Notification Preferences",
     "loadMore": "Load more",
     "viewDetail": "View",
+    "noLongerPending": "No longer pending",
     "types": {
       "proposal_approved": "Proposal approved",
       "proposal_rejected": "Proposal rejected",
@@ -944,7 +1206,11 @@
       "elaboration_answered": "Elaboration answered",
       "mentioned": "You were mentioned",
       "agent_checkin": "Agent connected successfully",
-      "report_created": "New report"
+      "report_created": "New report",
+      "pending_digest": "Daily pending digest",
+      "swarm_run_completed": "Swarm run finished",
+      "swarm_request_cancelled": "Swarm request cancelled",
+      "swarm_run_auto_finalized": "Swarm run finalized automatically"
     },
     "preferences": {
       "title": "Notification Preferences",
@@ -966,7 +1232,9 @@
       "elaborationRequested": "Elaboration requested",
       "elaborationAnswered": "Elaboration answered",
       "mentionEvents": "Mention Events",
-      "mentioned": "Mentioned in comment or content"
+      "mentioned": "Mentioned in comment or content",
+      "digestEvents": "Daily Digest",
+      "pendingDigest": "Daily digest of items waiting on you"
     }
   },
   "elaboration": {
@@ -1240,7 +1508,9 @@
       "tabs": {
         "claudeCode": "Claude Code",
         "codex": "Codex",
+        "trae": "TRAE CLI",
         "kiro": "Kiro",
+        "agy": "Antigravity CLI",
         "pi": "Pi",
         "dsh": "DeepSeek Harness",
         "opencode": "OpenCode",
@@ -1264,11 +1534,32 @@
         "step2Title": "Step 2: Run chorus agents add",
         "step2Tip": "chorus agents add installs the Chorus plugin and writes CHORUS_URL, CHORUS_API_KEY and CHORUS_AGENT_PROFILE to ~/.codex/.env — so interactive Codex needs no manual export."
       },
+      "trae": {
+        "step1Title": "Step 1: Set environment variables",
+        "step1Tip": "No need to persist these — chorus agents add (Step 2) writes them to ~/.trae/.env (or $TRAE_HOME/.env).",
+        "step2Title": "Step 2: Run chorus agents add",
+        "step2Tip": "Requires traecli 0.209.1 or later, installed and logged in. chorus agents add installs the Chorus Codex plugin package through traecli's plugin CLI, writes a keyless [mcp_servers.chorus] entry into traecli.toml, and writes CHORUS_URL, CHORUS_API_KEY and CHORUS_AGENT_PROFILE to ~/.trae/.env — so interactive TRAE CLI needs no manual export.",
+        "step3Title": "Step 3: Trust the Chorus hooks",
+        "step3Desc": "traecli runs plugin hooks only after you trust them. Open traecli and accept the hook-trust review for chorus@chorus-plugins so the session check-in and reviewer reminders run.",
+        "step4Title": "Step 4 (optional): Let the daemon wake TRAE CLI",
+        "step4Tip": "Each wake starts an isolated traecli app-server. ~/.trae/.env overrides the credentials the daemon exports, so give each TRAE agent its own TRAE_HOME."
+      },
       "kiro": {
         "step1Title": "Step 1: Set environment variables",
         "step1Tip": "Tip: Add these to ~/.bashrc or ~/.zshrc so Kiro CLI can read them on startup.",
         "step2Title": "Step 2: Run chorus agents add",
         "step2Tip": "chorus agents add installs the Chorus skills, agents, steering, and the chorus MCP server into ~/.kiro globally, so Chorus is available in every directory. It reads CHORUS_URL and CHORUS_API_KEY from your environment (Step 1). To install into a different directory, set KIRO_DIR before running. The first command installs the latest Chorus CLI globally."
+      },
+      "agy": {
+        "step1Title": "Step 1: Install the Antigravity CLI",
+        "step1Tip": "Installs agy into ~/.local/bin. Chorus is tested against agy 1.5.25; make sure agy is on your PATH.",
+        "step2Title": "Step 2: Configure a model",
+        "step2Desc": "agy needs a working model before Chorus can use it. Sign in with Google the first time you run agy to use its default Gemini models — see",
+        "step2Link": "the Antigravity CLI setup guide (CONNECT_AGY.md)",
+        "step3Title": "Step 3: Run chorus agents add",
+        "step3Tip": "chorus agents add --agents agy installs the Chorus plugin (skills, read-only reviewers, session hooks) with agy plugin install, then registers the Chorus MCP server globally with agy mcp add. agy does not expand environment variables in MCP configs, so the key is stored in ~/.gemini/config/mcp_config.json, which the installer sets to mode 0600. Your model config (config.json) is never modified.",
+        "step4Title": "Step 4 (optional): Let the daemon wake agy",
+        "step4Tip": "Each wake runs agy headless with stream-json input and output and resumes the same conversation per idea. The Chorus MCP registration is global, so one machine serves one agy Chorus identity."
       },
       "hermes": {
         "step1Title": "Step 1: Install Hermes Agent",
@@ -1623,7 +1914,9 @@
     "clientKiro": "Kiro",
     "clientDsh": "DeepSeek Harness",
     "clientPi": "Pi",
+    "clientTrae": "TRAE CLI",
     "clientHermes": "Hermes",
+    "clientAgy": "Antigravity CLI",
     "clientUnknown": "Unknown client",
     "uptimeMonoDays": "{days}d {time}",
     "mobileBack": "Connections",
@@ -1665,7 +1958,7 @@
     "interruptStuckConfirmTitle": "Clear this stuck turn?",
     "interruptStuckConfirmBody": "Chorus still shows a running turn for \"{title}\", but the daemon is not reporting any process for it. Clearing marks the turn as interrupted so the conversation is usable again. Nothing is killed — there is nothing left to kill. You can resume it afterward.",
     "interruptStuckConfirmAction": "Clear the turn",
-    "interruptStuckRequested": "Asked the daemon to stop \"{title}\" \u2014 the turn clears when it reports back.",
+    "interruptStuckRequested": "Asked the daemon to stop \"{title}\" — the turn clears when it reports back.",
     "interruptStuckSuccess": "Cleared the stuck turn for \"{title}\".",
     "resume": "Resume",
     "resuming": "Resuming…",
@@ -1711,6 +2004,13 @@
     "mobileBack": "Conversations",
     "conversationAdHoc": "Conversation {id}",
     "conversationIdea": "Idea {id}",
+    "childSession": {
+      "task": "Task: {title}",
+      "review": "Review: {title}",
+      "swarm": "Worker {worker} · attempt {attempt}",
+      "instructionNote": "Send instructions from the Idea conversation. This child conversation is for task work or review.",
+      "swarmNoIndex": "Worker · attempt {attempt}"
+    },
     "badgeIdea": "Idea",
     "running": "Running",
     "runningElapsedLabel": "Elapsed since this run started",
@@ -1733,6 +2033,9 @@
     "triggerElaborationVerified": "Verified",
     "triggerStartDevelopment": "Develop",
     "triggerYoloRequested": "Yolo",
+    "triggerSwarmWorker": "Swarm worker",
+    "triggerSwarmRunCompleted": "Swarm completed",
+    "triggerSwarmRequested": "Swarm requested",
     "triggerUnknown": "Turn",
     "turnLabel": "Turn {seq}",
     "usageBadgeLabel": "{total} tok",
@@ -1789,7 +2092,17 @@
     "detailHost": "Host",
     "detailStarted": "Started",
     "copySessionId": "Copy session ID",
-    "sessionIdCopied": "Copied!"
+    "sessionIdCopied": "Copied!",
+    "triggerCliSession": "Terminal",
+    "runningInTerminal": "Running in terminal",
+    "statusInTerminal": "In terminal",
+    "turnStatusInTerminal": "In terminal",
+    "turnCliSessionNote": "Running in the terminal — its output appears here as it syncs.",
+    "turnQueuedForTerminal": "Queued — delivered when the terminal session ends",
+    "turnNotContinuableNote": "Not delivered — this conversation can't be continued from Chorus.",
+    "sendQueuedNote": "Running in terminal — messages you send now are queued and delivered when the terminal session ends.",
+    "sendUnboundNote": "No Chorus daemon is running for this agent on the conversation's origin machine and directory. Start one there to continue this conversation.",
+    "sendNotContinuableNote": "This conversation can't be continued from Chorus — its agent session couldn't be identified when it was started in the terminal."
   },
   "agentPresence": {
     "online": "online",
@@ -1862,16 +2175,38 @@
     "title": "Pick a working directory to run in",
     "subtitle": "{name} is online in {count, plural, one {# instance} other {# instances}} across {hosts, plural, one {# host} other {# hosts}}. Choose which one to pin and wake.",
     "confirm": "Pin & continue",
-    "cancel": "Cancel", "browseAnother": "Browse another directory", "registeredDirectories": "Registered directories", "useOnce": "Use for this operation"
+    "cancel": "Cancel",
+    "browseAnother": "Browse another directory",
+    "registeredDirectories": "Registered directories",
+    "useOnce": "Use for this operation"
   },
   "directoryBrowser": {
-    "chooseHost": "Choose a host", "unknownHost": "Unknown host", "chooseDirectorySource": "Choose a working directory source", "daemonCwd": "Daemon working directory", "configuredCwd": "Configured daemon directory", "customCwd": "Another directory on this host", "pathPrefix": "Directory path prefix", "pathPlaceholder": "/home/user/project",
-    "browseRoot": "Browse root", "loadingRoots": "Loading allowed roots…", "loadingCandidates": "Loading directory suggestions", "parent": "Go to parent directory",
-    "browse": "Browse directories", "noHosts": "No online host is available for this Agent.", "empty": "No matching directories.", "selection": "Selected directory",
+    "chooseHost": "Choose a host",
+    "unknownHost": "Unknown host",
+    "chooseDirectorySource": "Choose a working directory source",
+    "daemonCwd": "Daemon working directory",
+    "configuredCwd": "Configured daemon directory",
+    "customCwd": "Another directory on this host",
+    "pathPrefix": "Directory path prefix",
+    "pathPlaceholder": "/home/user/project",
+    "browseRoot": "Browse root",
+    "loadingRoots": "Loading allowed roots…",
+    "loadingCandidates": "Loading directory suggestions",
+    "parent": "Go to parent directory",
+    "browse": "Browse directories",
+    "noHosts": "No online host is available for this Agent.",
+    "empty": "No matching directories.",
+    "selection": "Selected directory",
     "errors": {
-      "HOST_OFFLINE": "The selected host is offline. Choose another host.", "TIMEOUT": "The host did not respond. Try again.", "INVALID_PATH": "Enter a valid absolute path.",
-      "OUTSIDE_ROOT": "That path is outside the host's allowed browse roots.", "NOT_DIRECTORY": "The selected path is not a directory.", "ACCESS_DENIED": "The daemon cannot access that directory.",
-      "STALE_TARGET": "The selection is stale. Browse and select it again.", "LIMIT_EXCEEDED": "Too many entries matched. Enter a more specific prefix.", "INTERNAL_ERROR": "The directory could not be loaded. Try again."
+      "HOST_OFFLINE": "The selected host is offline. Choose another host.",
+      "TIMEOUT": "The host did not respond. Try again.",
+      "INVALID_PATH": "Enter a valid absolute path.",
+      "OUTSIDE_ROOT": "That path is outside the host's allowed browse roots.",
+      "NOT_DIRECTORY": "The selected path is not a directory.",
+      "ACCESS_DENIED": "The daemon cannot access that directory.",
+      "STALE_TARGET": "The selection is stale. Browse and select it again.",
+      "LIMIT_EXCEEDED": "Too many entries matched. Enter a more specific prefix.",
+      "INTERNAL_ERROR": "The directory could not be loaded. Try again."
     }
   },
   "graph": {
@@ -2089,5 +2424,791 @@
       "closed": "Group discovery becomes restricted to explicit members and project-only visitors.",
       "unchanged": "Group discovery is unchanged."
     }
+  },
+  "workspaceUsers": {
+    "title": "Workspace users",
+    "description": "Manage local accounts and Workspace Admin access. User removal preserves historical ownership.",
+    "deniedTitle": "User management is unavailable",
+    "deniedDescription": "Only an active local Workspace Admin can manage users in a local-auth workspace. Contact your workspace administrator if you need access.",
+    "backToSettings": "Back to settings",
+    "loading": "Loading users…",
+    "retry": "Retry",
+    "empty": "No users in this workspace.",
+    "noName": "Not set",
+    "operationSucceeded": "User updated successfully.",
+    "actionsFor": "Actions for {username}",
+    "fields": {
+      "username": "Username",
+      "name": "Display name",
+      "email": "Email",
+      "role": "Role",
+      "status": "Status",
+      "actions": "Actions"
+    },
+    "roles": {
+      "admin": "Workspace Admin",
+      "member": "Member"
+    },
+    "statuses": {
+      "invited": "Invited",
+      "active": "Active",
+      "disabled": "Disabled",
+      "deleted": "Removed"
+    },
+    "actions": {
+      "invite": "Invite user",
+      "edit": "Edit user",
+      "grant": "Grant Workspace Admin",
+      "revoke": "Revoke Workspace Admin",
+      "disable": "Disable user",
+      "enable": "Enable user",
+      "reset": "Reset password",
+      "reinvite": "Reissue invitation",
+      "remove": "Remove user"
+    },
+    "confirmations": {
+      "grant": "Grant {username} access to manage all local workspace users? This change revokes their existing sessions.",
+      "revoke": "Revoke Workspace Admin access for {username}? This change revokes their existing sessions. The last effective administrator cannot be demoted.",
+      "disable": "Disable {username}? Their sessions, credential links and owned Agent API-key access will stop working. The last effective administrator cannot be disabled.",
+      "enable": "Enable {username}? Accounts with a password can sign in again; passwordless accounts receive a new invitation link. Previously revoked sessions remain invalid.",
+      "reset": "Issue a password reset link for {username}? Previous links and sessions will be revoked. Send the new link through a trusted channel.",
+      "reinvite": "Issue a new invitation for {username}? Previous invitation links will no longer work.",
+      "remove": "Remove {username}? Sign-in, credential links and owned Agent API-key access will be revoked. Historical assignments and activity remain. This cannot be undone, and the last effective administrator cannot be removed."
+    },
+    "inviteDescription": "Create an invited account and an expiring link. You must deliver the link yourself; no email is sent automatically.",
+    "editDescription": "Update the account identity. Editing an invited username or email replaces its invitation link; share the new link with the intended recipient.",
+    "usernameHint": "3–64 ASCII letters, numbers, dots, underscores or hyphens. Do not use @. Usernames and emails are unique within this workspace.",
+    "nameHint": "Optional. Leave blank to keep the existing display name when editing.",
+    "pageSize": "Rows per page",
+    "pagination": "Page {page} of {pages} · {total} users",
+    "previous": "Previous",
+    "next": "Next",
+    "cancel": "Cancel",
+    "saving": "Saving…",
+    "save": "Save",
+    "confirm": "Confirm",
+    "close": "Close",
+    "inviteLinkTitle": "Invitation link issued",
+    "resetLinkTitle": "Password reset link issued",
+    "linkDescription": "Copy and send this single-use link through a trusted channel. No email has been sent. Reissuing a link invalidates the previous one.",
+    "issuedLink": "Credential link",
+    "expiresAt": "Expires: {date}",
+    "copyLink": "Copy link",
+    "copied": "Link copied.",
+    "copyFailed": "Could not copy the link. Select the link above and copy it manually.",
+    "errors": {
+      "lastAdmin": "The last effective Workspace Admin cannot be demoted, disabled or removed. Activate another administrator first.",
+      "duplicate": "That username or email is already reserved in this workspace. Choose a different identity.",
+      "acceptFirst": "This user must accept their invitation and establish a password before they can be enabled.",
+      "notFound": "This user no longer exists or is unavailable. Refresh the list and try again.",
+      "invalidInput": "Check the username, valid email and display name (at most 200 characters), then retry. The action must match the user's current status.",
+      "operationFailed": "The operation could not be completed. Check your connection, refresh the user list and try again.",
+      "loadFailed": "Could not load users. Check your connection and retry.",
+      "accessFailed": "Could not check user management access. Check your connection and retry."
+    }
+  },
+  "pending": {
+    "title": "Pending",
+    "subtitle": "Everything currently waiting on you, across projects. Items disappear as soon as they are handled.",
+    "tabs": {
+      "all": "All",
+      "approvals": "Approvals",
+      "elaboration": "Elaboration",
+      "execution": "Execution"
+    },
+    "filter": {
+      "project": "Filter by project",
+      "allProjects": "All projects",
+      "unknownProject": "Other project"
+    },
+    "empty": {
+      "title": "Nothing is waiting on you",
+      "description": "Approvals, verifications, elaboration questions and agent exceptions will show up here.",
+      "filtered": "No pending items match the current filter."
+    },
+    "type": {
+      "proposal_pending": "Proposal approval",
+      "task_to_verify": "Task verification",
+      "elaboration_pending": "Elaboration",
+      "exec_interrupted": "Run interrupted",
+      "exec_failed_turn": "Wake failed",
+      "agent_offline": "Agent offline",
+      "swarm_plan_pending": "Swarm plan"
+    },
+    "waiting": {
+      "justNow": "Waiting < 1 min",
+      "minutes": "Waiting {count} min",
+      "hours": "Waiting {count}h",
+      "days": "Waiting {count}d"
+    },
+    "reason": {
+      "proposalPending": "Proposal submitted and waiting for your approval",
+      "taskToVerify": "{acTotal, plural, =0 {Submitted for verification} other {Submitted for verification · {acPassed}/{acTotal} criteria passed}}",
+      "elaborationPending": "Round {roundNumber} elaboration questions are waiting for your answers",
+      "execInterrupted": "{agentName}'s run was interrupted ({interruptedReason, select, user {stopped by a user} crash {the agent crashed} other {unknown cause}})",
+      "execFailedTurn": "Waking {agentName} failed{errorCode, select, none {} other { ({errorCode})}}",
+      "agentOffline": "{agentName} is offline with {stalledItems, plural, one {# assigned item} other {# assigned items}} unfinished",
+      "swarmPlanPending": "{agentName} proposed a {mode, select, writable {writable} other {read-only}} swarm with {workers, plural, one {# worker} other {# workers}}: {goal}"
+    },
+    "evidence": {
+      "drafts": "Drafts",
+      "sourceIdea": "Source idea",
+      "acceptanceCriteria": "Acceptance criteria",
+      "proposal": "Proposal",
+      "elaboration": "Elaboration",
+      "execution": "Execution",
+      "session": "Session",
+      "agent": "Agent",
+      "swarmPlan": "Swarm plan"
+    },
+    "actor": "From {name}",
+    "unknownActor": "Unknown",
+    "untitled": "Untitled",
+    "evidenceLabel": "Evidence:",
+    "impact": {
+      "tasks": "{count, plural, one {# task} other {# tasks}}",
+      "documents": "{count, plural, one {# document} other {# documents}}",
+      "unblockedTasks": "Unblocks {count, plural, one {# task} other {# tasks}}",
+      "stalledItems": "{count, plural, one {# stalled item} other {# stalled items}}",
+      "ideaCanProceed": "Idea can proceed",
+      "workers": "{count, plural, one {# worker} other {# workers}}"
+    },
+    "actions": {
+      "approve": "Approve",
+      "reject": "Reject",
+      "verify": "Verify",
+      "reopen": "Reopen",
+      "answerElaboration": "Answer questions",
+      "openSession": "Open session",
+      "open": "Open",
+      "confirmSwarm": "Confirm swarm",
+      "cancelSwarm": "Cancel plan",
+      "openSwarm": "Open swarm"
+    },
+    "dialog": {
+      "approveTitle": "Approve proposal",
+      "approveDescription": "Approve \"{title}\"? Its drafts will become real documents and tasks.",
+      "rejectTitle": "Reject proposal",
+      "rejectDescription": "Reject \"{title}\" and send it back to draft.",
+      "verifyTitle": "Verify task",
+      "verifyDescription": "Mark \"{title}\" as done. Required acceptance criteria must all be passed.",
+      "verifyDescriptionGeneric": "Mark this task as done. Required acceptance criteria must all be passed.",
+      "reopenTitle": "Reopen task",
+      "reopenDescription": "Send \"{title}\" back to in progress.",
+      "reasonLabel": "Reason (required)",
+      "noteLabel": "Note (optional)",
+      "reasonPlaceholder": "Explain what needs to change…",
+      "notePlaceholder": "Add a note…",
+      "cancel": "Cancel",
+      "processing": "Processing…",
+      "swarmConfirmTitle": "Confirm swarm plan",
+      "swarmConfirmDescription": "Start the swarm proposed for “{title}”? The server re-checks the plan version and the target before it starts.",
+      "swarmCancelTitle": "Cancel swarm plan",
+      "swarmCancelDescription": "Cancel the swarm proposed for “{title}”? No worker will run."
+    },
+    "toast": {
+      "approve_proposal": "Proposal approved",
+      "reject_proposal": "Proposal rejected",
+      "verify_task": "Task verified",
+      "reopen_task": "Task reopened",
+      "noteFailed": "The task was reopened, but the note could not be posted.",
+      "confirm_swarm_plan": "Swarm plan confirmed — the run is starting",
+      "cancel_swarm_plan": "Swarm plan cancelled"
+    },
+    "stale": "This item changed since you opened it. The list has been refreshed — please review it again.",
+    "actionFailed": "The action failed. Please try again.",
+    "scope": {
+      "documents": "{count, plural, one {# document draft} other {# document drafts}}",
+      "tasks": "{count, plural, one {# task draft} other {# task drafts}}",
+      "noDocuments": "No document drafts",
+      "noTasks": "No task drafts",
+      "acCount": "{count, plural, one {# criterion} other {# criteria}}",
+      "updated": {
+        "justNow": "Last updated just now",
+        "minutes": "Last updated {count} min ago",
+        "hours": "Last updated {count}h ago",
+        "days": "Last updated {count}d ago"
+      },
+      "noCriteria": "No acceptance criteria",
+      "acPassed": "{passed}/{total} acceptance criteria passed",
+      "requiredUnmet": "{count, plural, one {# required criterion} other {# required criteria}} not yet passed",
+      "requiredMet": "All required criteria passed",
+      "loading": "Loading scope…",
+      "loadFailed": "Could not load the scope details."
+    },
+    "docType": {
+      "prd": "PRD",
+      "spec": "Spec",
+      "design": "Design",
+      "tech_design": "Tech Design",
+      "adr": "ADR",
+      "guide": "Guide",
+      "note": "Note",
+      "report": "Report",
+      "other": "Other"
+    },
+    "priority": {
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High"
+    }
+  },
+  "swarm": {
+    "useSwarm": "Use swarm",
+    "loading": "Loading…",
+    "none": "—",
+    "sep": " · ",
+    "theAgent": "the agent",
+    "aWorker": "A worker",
+    "workerLabel": "Worker {index}",
+    "targetType": {
+      "task": "Task",
+      "proposal": "Proposal",
+      "idea": "Idea"
+    },
+    "mode": {
+      "readonly": "Read-only",
+      "writable": "Writable"
+    },
+    "health": {
+      "waiting_agent": "Waiting for agent",
+      "needs_confirmation": "Needs your confirmation",
+      "running": "Running",
+      "attention": "Needs attention",
+      "finishing": "Finishing",
+      "done": "Done",
+      "done_with_failures": "Done with failures",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    },
+    "workerState": {
+      "queued": "Queued",
+      "running": "Running",
+      "attention": "Needs attention",
+      "done": "Done",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    },
+    "attention": {
+      "stalled": "Stopped responding. Chorus retries it automatically if it does not recover.",
+      "offline": "Its computer went offline. The work resumes when it reconnects.",
+      "waiting_daemon": "Waiting for a free agent computer to pick it up.",
+      "retrying": "The last try ended early. It is being retried."
+    },
+    "attemptStatus": {
+      "dispatched": "Dispatched",
+      "received": "Queued on daemon",
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Failed",
+      "timed_out": "Timed out",
+      "lost": "Lost",
+      "cancelled": "Cancelled",
+      "superseded": "Superseded"
+    },
+    "eventType": {
+      "plan_created": "Plan created",
+      "plan_updated": "Plan updated",
+      "confirmed": "Confirmed",
+      "dispatched": "Dispatched",
+      "received": "Received by daemon",
+      "ack": "Execution started",
+      "heartbeat_stalled": "Heartbeat stalled",
+      "progress": "Progress",
+      "delivery_accepted": "Delivery accepted",
+      "delivery_late": "Late delivery",
+      "delivery_verified": "Commit verified",
+      "delivery_unverified": "Commit not verified",
+      "worker_failed": "Worker failed",
+      "worker_cancelled": "Worker cancelled",
+      "retry": "Retry",
+      "no_capable_daemon": "No capable daemon",
+      "budget_warning": "Budget warning",
+      "conflict": "Conflict",
+      "delivery_rejected_stale": "Stale token rejected",
+      "late_exit": "Late exit",
+      "worktree_busy": "Worktree busy",
+      "completed": "All workers finished",
+      "finalized": "Finalized",
+      "worktree_retained": "Worktree retained",
+      "cancelled": "Run cancelled",
+      "worker_succeeded": "Worker succeeded",
+      "attempt_exited": "Attempt exited",
+      "attempt_lost": "Attempt lost",
+      "attempt_timed_out": "Attempt timed out",
+      "request_created": "Goal requested",
+      "launched": "Launched by the agent",
+      "executor_revoked": "executor revoked",
+      "swarm_delegation_dispatched": "delegated",
+      "revoked_merge_authorized": "revoked merge allowed",
+      "revoked_branch_head": "retained branch verified",
+      "revoked_branch_unverified": "retained branch not verified"
+    },
+    "eligibility": {
+      "checking": "Checking whether a swarm is available…",
+      "unavailable": "Swarm availability could not be checked",
+      "not_found": "This item is not available",
+      "forbidden": "You need edit access to start a swarm",
+      "no_agent_owner": "Assign this item to an agent first — a swarm runs on its main agent",
+      "no_root_idea": "This item is not linked to an Idea",
+      "not_main_agent": "Only the assigned main agent can propose a swarm here",
+      "target_not_actionable": "This item is closed or done"
+    },
+    "serverError": {
+      "generic": "The swarm request failed",
+      "stale_plan_version": "The plan changed since you opened it",
+      "target_not_actionable": "The target is closed or done",
+      "no_agent_owner": "The target has no agent owner",
+      "invalid_plan": "The plan is invalid",
+      "idempotency_conflict": "This request was already used for another run",
+      "forbidden": "You are not allowed to do this",
+      "user_only": "Only a human user can do this",
+      "invalid_transition": "The run is no longer in a state that allows this",
+      "writable_requires_yolo": "Writable runs are unavailable: the main agent's daemon runs in chorus mode (readonly workers only). Use readonly, or restart the daemon in yolo mode.",
+      "not_found": "The swarm run or its target was not found",
+      "not_main_agent": "Only the main agent can do this",
+      "no_capable_daemon": "No swarm-capable daemon is online for the main agent",
+      "no_root_idea": "The target is not linked to an Idea",
+      "unauthorized": "Your session expired. Sign in again",
+      "executor_not_same_owner": "Workers can only run on agents with the same owner as the main agent.",
+      "executor_not_in_pool": "That agent is not in this run's agent pool.",
+      "executor_ineligible": "That agent cannot run here (no project access, or its owner is inactive).",
+      "revoked_merge_unconfirmed": "This worker's executor was revoked; its kept branch can only be merged after the owner allows it.",
+      "revoked_branch_unverified": "The kept branch has no verified commit yet (or it changed). Wait for the executor's daemon to report it, then review again.",
+      "revoked_merge_unauthorized": "The owner has not allowed merging this kept branch at its verified commit."
+    },
+    "entry": {
+      "active": "Swarm · {health}",
+      "activeProgress": "Swarm · {health} {done}/{total}",
+      "startAnother": "Start another swarm",
+      "more": "More swarm actions",
+      "disabledSuffix": " — {reason}"
+    },
+    "section": {
+      "title": "Swarms",
+      "done": "{done}/{total}",
+      "tokens": "{tokens} tokens",
+      "more": "Swarm actions",
+      "showAll": "Show all ({count})",
+      "showFewer": "Show fewer"
+    },
+    "request": {
+      "goal": "What should the swarm do?",
+      "goalPlaceholder": "Describe the outcome you want. The agent splits it into parallel work.",
+      "tier": "Budget",
+      "tiers": {
+        "small": "Small",
+        "medium": "Medium",
+        "large": "Large",
+        "unlimited": "Unlimited"
+      },
+      "usd": "${usd}",
+      "noCap": "No cap",
+      "tierWithAmount": "{tier} · {amount}",
+      "hint": "The agent decides how to split the work, how many workers to use (up to {maxWorkers}) and whether they edit code. You can cancel at any time.",
+      "planYourself": "Plan it yourself",
+      "submitted": "Swarm request sent to the agent",
+      "waitingHint": "The agent splits the goal into parallel work and starts it within the budget.",
+      "goalLabel": "Goal"
+    },
+    "plan": {
+      "title": "Start a swarm",
+      "description": "On {target} “{title}”",
+      "confirmTitle": "Review the swarm plan",
+      "confirmDescription": "The agent proposed this plan. Confirming starts it.",
+      "noCapableDaemon": "No agent computer that can run a swarm is online right now. You can start anyway; workers wait until one connects.",
+      "writableUnavailable": "Only read-only swarms are possible right now: the agent's computer does not allow code changes by workers.",
+      "mode": "Workers may",
+      "modeHint": {
+        "readonly": "Workers read the repository and report findings. They do not change files.",
+        "writable": "Each worker edits code on its own branch, limited to its file scope."
+      },
+      "workers": "{count, plural, one {# worker} other {# workers}}",
+      "addWorker": "Add worker",
+      "removeWorker": "Remove worker {index}",
+      "workerGoal": "What this worker does",
+      "expectedOutput": "What it should hand back",
+      "writeScope": "Files it may change",
+      "writeScopePlaceholder": "One path or glob per line, e.g. src/lib/**",
+      "baseSha": "Start from commit",
+      "baseShaPlaceholder": "e.g. 3f2c9ab",
+      "baseShaHint": "7–40 lowercase hex characters.",
+      "limits": "Limits",
+      "limitsSummary": "{timeout} min per try · {attempts} tries · waits {wait} min for a computer",
+      "timeoutMin": "Time per try (min)",
+      "maxAttempts": "Tries per worker",
+      "daemonWaitMin": "Wait for a computer (min)",
+      "problem": {
+        "goal": "Describe what the swarm should do.",
+        "workers": "Add at least one worker.",
+        "tooManyWorkers": "A swarm can have at most 8 workers.",
+        "workerFields": "Every worker needs a task and what it should hand back.",
+        "timeout": "Time per try must be between 1 and 240 minutes.",
+        "attempts": "Tries per worker must be between 1 and 5.",
+        "wait": "The wait for a computer must be between 1 and 1440 minutes.",
+        "baseSha": "Enter the commit to start from (7–40 lowercase hex).",
+        "writeScope": "Every worker that changes code needs the files it may change."
+      },
+      "version": "Plan v{version}",
+      "notPending": "This plan is no longer waiting for confirmation.",
+      "start": "Start swarm",
+      "confirm": "Confirm and start",
+      "cancelPlan": "Cancel plan",
+      "close": "Close",
+      "started": "Swarm started",
+      "confirmed": "Swarm plan confirmed",
+      "cancelled": "Swarm plan cancelled"
+    },
+    "planSummary": {
+      "workerCount": "{count, plural, one {# worker} other {# workers}}",
+      "expects": "Hands back: {output}",
+      "scope": "May change: {scope}",
+      "estimateBoth": "Up to {usd} · {tokens} tokens",
+      "estimateUsd": "Up to {usd}",
+      "estimateTokens": "Up to {tokens} tokens",
+      "estimateUnbounded": "No budget cap — only the time and try limits apply",
+      "usdEnforced": "Enforced",
+      "usdEstimate": "Estimate",
+      "usdEnforcedHint": "The cost cap is enforced; it may be exceeded by at most one model call per try.",
+      "usdEstimateHint": "This agent cannot enforce a cost cap, so the amount is an estimate.",
+      "limits": "{timeout} per try · {attempts, plural, one {# try} other {# tries}} per worker · waits up to {wait} for a computer",
+      "baseSha": "Starts from"
+    },
+    "modal": {
+      "title": "Swarm",
+      "subtitle": "The swarm's result, its workers and their activity",
+      "refresh": "Refresh",
+      "back": "Back",
+      "listLabel": "Swarm result and workers",
+      "reviewPlan": "Review plan",
+      "openAgentSession": "Open {agent}'s session"
+    },
+    "header": {
+      "progress": "{done} of {total} done",
+      "waitingFor": "waiting {duration}",
+      "budgetPct": "{pct}% of budget",
+      "tokens": "{tokens} tokens",
+      "openTarget": "Open target"
+    },
+    "callout": {
+      "attention": {
+        "stalled": "{worker} stopped responding. Chorus retries it automatically.",
+        "offline": "{worker}'s computer is offline. It resumes when the computer reconnects.",
+        "waiting_daemon": "{worker} is waiting for a free agent computer.",
+        "retrying": "{worker} ended early and is being retried."
+      },
+      "needsConfirmation": "{agent} proposed a plan with {count, plural, one {# worker} other {# workers}}. Review it to start the swarm.",
+      "doneWithFailures": "{count, plural, one {# worker} other {# workers}} did not finish. The other results are below.",
+      "showWorker": "Show worker",
+      "showFailed": "Show failed worker"
+    },
+    "nav": {
+      "result": "Result",
+      "progress": "Progress",
+      "workers": "{count, plural, one {Worker} other {Workers}} ({count})"
+    },
+    "result": {
+      "summary": "Summary",
+      "noSummary": "The agent did not write a summary for this swarm.",
+      "copy": "Copy summary",
+      "copied": "Summary copied",
+      "copyFailed": "The summary could not be copied",
+      "fromWorker": "From worker {index}",
+      "changes": "Code changes",
+      "merged": "Merged",
+      "conflict": "{worker} could not be merged",
+      "retained": "{count, plural, one {# worker branch was kept for you to review} other {# worker branches were kept for you to review}}",
+      "outputs": "Worker outputs",
+      "cancelled": "This swarm was cancelled.",
+      "cancelledBecause": "Cancelled: {reason}"
+    },
+    "progress": {
+      "waiting": "Waiting for {agent} to plan",
+      "expires": "Expires",
+      "expiresIn": "in {duration}",
+      "planExpiresIn": "The plan expires in {duration} if nobody confirms it.",
+      "finishing": "{agent} is reviewing the results",
+      "autoFinalizeIn": "finishes automatically in {duration}",
+      "latest": "Latest from each worker",
+      "queued": "Waiting to start.",
+      "working": "Working…",
+      "plan": "Plan"
+    },
+    "worker": {
+      "output": "Output",
+      "openSession": "Open session",
+      "noSession": "No session yet",
+      "stillWorking": "Still working. The output appears here when the worker hands it back.",
+      "noOutput": "No output.",
+      "reportedFailure": "Reported failure",
+      "failedBecause": "Did not finish: {reason}",
+      "retried": "Retried {count}×",
+      "noAttempts": "Not started yet.",
+      "attempt": "Try {attempt}",
+      "current": "Current",
+      "latestProgress": "Latest ({ago}): {text}"
+    },
+    "details": {
+      "title": "Details",
+      "tokens": "Tokens",
+      "budgetCounted": "{tokens} tokens counted toward the budget",
+      "usageBreakdown": "Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}",
+      "unreportedNote": "{count, plural, one {# turn has} other {# turns have}} no usage report yet",
+      "noUsage": "No usage reported yet.",
+      "caps": "Caps per try: {tokens} tokens · {usd}",
+      "git": "Branch and commit",
+      "branch": "Branch",
+      "commit": "Commit",
+      "shaCheck": "Commit check",
+      "worktree": "Worktree",
+      "path": "Path",
+      "receivedAt": "Received",
+      "startedAt": "Started (ack)",
+      "lastHeartbeatAt": "Last heartbeat",
+      "deadlineAt": "Deadline",
+      "endedAt": "Ended",
+      "readonlyEnforcement": "Read-only enforcement",
+      "budgetEnforcement": "Budget enforcement",
+      "credentialIsolation": "Credential isolation"
+    },
+    "signal": {
+      "connection": "Daemon connection",
+      "connectionNone": "Not assigned yet",
+      "connectionUnknown": "Status not visible to you",
+      "online": "Online",
+      "offline": "Connection offline",
+      "lastSeen": "last seen {ago}",
+      "liveness": "Attempt liveness",
+      "lastHeartbeat": "heartbeat {ago}",
+      "delivery": "Delivery"
+    },
+    "liveness": {
+      "awaiting_receipt": "Not received yet",
+      "awaiting_ack": "Received, not started",
+      "alive": "Alive",
+      "stalled": "Stalled",
+      "ended": "Ended"
+    },
+    "delivery": {
+      "none": "No accepted delivery",
+      "accepted_succeeded": "Accepted · succeeded",
+      "accepted_failed": "Accepted · failed",
+      "late": "{count, plural, one {# late delivery} other {# late deliveries}}",
+      "lateOne": "Late (not accepted)"
+    },
+    "activityPanel": {
+      "title": "Activity ({count})",
+      "showAll": "Show all events",
+      "empty": "Nothing has happened yet.",
+      "workerAttempt": "Worker {index} · try {attempt}"
+    },
+    "activity": {
+      "request_created": "The swarm was requested",
+      "launched": "The agent planned the work and started the swarm",
+      "confirmed": "The plan was confirmed",
+      "retry": "{worker} is being retried",
+      "heartbeat_stalled": "{worker} stopped responding",
+      "no_capable_daemon": "No agent computer could take the work yet",
+      "budget_warning": "The swarm is close to its budget",
+      "worker_succeeded": "{worker} finished",
+      "worker_failed": "{worker} did not finish",
+      "worker_cancelled": "{worker} was cancelled",
+      "attempt_lost": "{worker} lost its computer",
+      "attempt_timed_out": "{worker} ran out of time",
+      "conflict": "{worker}'s changes could not be merged",
+      "worktree_retained": "{worker}'s branch was kept for review",
+      "completed": "All workers are done; the agent is reviewing the results",
+      "finalized": "The agent wrote the final result",
+      "cancelled": "The swarm was cancelled",
+      "withReason": "{text}: {reason}",
+      "executor_revoked": "{worker}'s executor lost access",
+      "revoked_merge_authorized": "The owner allowed merging {worker}'s kept branch",
+      "revoked_branch_head": "The daemon verified the final commit of {worker}'s kept branch",
+      "revoked_branch_unverified": "The daemon could not verify {worker}'s kept branch"
+    },
+    "cancel": {
+      "run": "Cancel run",
+      "worker": "Cancel this worker",
+      "runTitle": "Cancel this swarm run?",
+      "runDescription": "Every unfinished worker is stopped and its credential revoked.",
+      "workerTitle": "Cancel this worker?",
+      "workerDescription": "The worker's live attempt is interrupted and its credential revoked.",
+      "keep": "Keep running",
+      "confirm": "Cancel",
+      "runDone": "Swarm run cancelled",
+      "workerDone": "Worker cancelled",
+      "request": "Cancel request",
+      "requestTitle": "Cancel this swarm request?",
+      "requestDescription": "The main agent will not plan or launch it. Nothing has run yet.",
+      "requestDone": "Swarm request cancelled"
+    },
+    "time": {
+      "never": "never",
+      "secondsAgo": "{count}s ago",
+      "minutesAgo": "{count} min ago",
+      "hoursAgo": "{count}h ago",
+      "seconds": "{count}s",
+      "minutes": "{count} min",
+      "hoursMinutes": "{hours}h {minutes}m",
+      "daysAgo": "{count}d ago",
+      "daysHours": "{days}d {hours}h"
+    },
+    "codes": {
+      "reason": {
+        "budget_exhausted": "the budget was used up",
+        "budget_exceeded": "the budget was exceeded",
+        "attempts_exhausted": "no attempts left",
+        "no_capable_daemon_timeout": "no capable daemon came online in time",
+        "run_cancelled": "the run was cancelled",
+        "worker_cancelled": "the worker was cancelled",
+        "cancelled_from_pending": "cancelled before confirmation",
+        "target_not_actionable": "the target is no longer actionable",
+        "deadline_exceeded": "the deadline passed",
+        "heartbeat_stalled": "the heartbeat stopped",
+        "not_received": "the daemon never received it",
+        "other": "Other",
+        "connection_unreachable": "the daemon connection was lost",
+        "daemon_restart": "the daemon restarted",
+        "superseded": "replaced by a newer attempt",
+        "worktree_busy": "the worktree is busy",
+        "not_a_git_repo": "the working directory is not a git repository",
+        "worktree_conflict": "the worktree conflicts with an existing one",
+        "base_sha_unavailable": "the base commit is unavailable",
+        "sha_not_verified": "the delivered commit could not be verified",
+        "user": "stopped by a user",
+        "crash": "the process crashed",
+        "user_cancelled": "cancelled by a user",
+        "agent_cancelled": "cancelled by the agent",
+        "declined_by_agent": "the agent declined the request",
+        "request_expired": "the request was not launched within 24 hours",
+        "plan_expired": "the plan was not confirmed within 7 days",
+        "queue_stalled": "the daemon received it but never started it",
+        "aggregation_timeout": "the main agent did not finalize within 24 hours",
+        "worktree_dirty": "the worktree has uncommitted changes",
+        "start_head_diverged": "the worktree HEAD no longer descends from the base commit",
+        "writable_requires_yolo": "the daemon runs in chorus mode (readonly only); writable needs a yolo daemon",
+        "executor_revoked": "the executor's access was revoked",
+        "executor_repo_mismatch": "the executor is not on the main agent's repository",
+        "no_capable_daemon": "no capable agent computer",
+        "project_access_lost": "project access was lost"
+      },
+      "worktree": {
+        "active": "active",
+        "merged": "merged",
+        "retained": "retained",
+        "removed": "removed"
+      },
+      "readonly": {
+        "harness_sandbox": "harness sandbox",
+        "tool_denylist": "tool deny list",
+        "credential_only": "credential only"
+      },
+      "budget": {
+        "harness_native": "native cap",
+        "probe": "usage probe",
+        "advisory": "advisory only"
+      },
+      "isolation": {
+        "full": "full",
+        "best_effort": "best effort"
+      },
+      "unknown": "code {code}",
+      "shaVerification": {
+        "pending": "pending",
+        "verified": "verified",
+        "unverified": "not verified"
+      }
+    },
+    "sessionLink": {
+      "partOf": "Part of swarm: {goal}"
+    },
+    "theAgentSubject": "The agent",
+    "executor": {
+      "label": "Executor",
+      "unknown": "Unknown agent",
+      "kind": {
+        "research": "Research",
+        "development": "Development",
+        "review": "Review"
+      },
+      "source": {
+        "plan": "Assigned",
+        "recommended": "Recommended",
+        "default": "Default"
+      },
+      "enforcement": "Read-only: {readonly} · Budget: {budget}",
+      "enforcementPending": "Enforcement known once it starts",
+      "reconfirm": "An executor changed in this plan version. Confirm the plan again before it runs.",
+      "enforcementWritable": "Writable · Budget: {budget}",
+      "teamRole": "Team role",
+      "kindLabel": "Worker kind"
+    },
+    "agents": {
+      "title": "Agents",
+      "hint": "Workers may run on the selected agents. The assignee is always included.",
+      "selected": "{count, plural, one {# agent selected} other {# agents selected}}",
+      "loading": "Loading your agents…",
+      "teamPaused": "The Team is paused for this idea, so the assignee runs every worker.",
+      "group": {
+        "assignee": "Assignee",
+        "worker": "Team · Worker",
+        "development": "Team · Development",
+        "review": "Team · Review",
+        "product": "Team · Product",
+        "other": "Your other agents"
+      },
+      "online": "Online",
+      "offline": "Offline",
+      "fixed": "Always included",
+      "capable": "Swarm-capable",
+      "notCapable": "Not swarm-capable",
+      "load": "{count, plural, =0 {idle} one {# active} other {# active}}",
+      "reason": {
+        "ineligible": "Cannot run here: no project access, or its owner is inactive",
+        "offline": "Offline: start this agent's daemon to select it",
+        "not_capable": "Its daemon cannot run swarm workers for this mode"
+      }
+    },
+    "diagnostic": {
+      "title": "Exit diagnostic",
+      "exitCode": "exit code {code}",
+      "signal": "signal {signal}"
+    },
+    "revoked": {
+      "title": "Branch kept after the executor's access was revoked",
+      "description": "The executor started on {branch} and then lost access. The branch and worktree are kept and are never merged unless the owner allows it.",
+      "merge": "Allow merge",
+      "confirmTitle": "Allow merging this branch?",
+      "confirmDescription": "The main agent will be allowed to merge commit {sha} of {branch} from {worker} when it finalizes the run. It may merge only that exact commit. The work was done by an executor whose access was later revoked, so review it first.",
+      "keep": "Keep it unmerged",
+      "confirmed": "Merge allowed. The main agent merges this commit when it finalizes the run.",
+      "confirmedBadge": "Merge allowed",
+      "ownerOnly": "Only the main agent's owner can allow this merge.",
+      "closed": "This run can no longer merge branches.",
+      "finalizeNote": "Allowing the merge does not merge anything now: the main agent merges the allowed commit itself when it finalizes the run.",
+      "verifiedSha": "Verified commit: {sha}",
+      "pending": "Waiting for the executor's daemon to report the branch's final commit. The merge can be allowed once it is verified.",
+      "noCommits": "The branch has no commit beyond the run's base, so there is nothing to merge."
+    }
+  },
+  "ideaTeamSection": {
+    "title": "Team",
+    "state": {
+      "active": "Active",
+      "paused": "Paused",
+      "unmanaged": "Unmanaged"
+    },
+    "pausedBecause": "Paused: {reason}",
+    "reason": {
+      "orchestrator_ineligible": "the orchestrator can no longer edit this project's ideas",
+      "unknown": "unknown reason"
+    },
+    "orchestrator": "Orchestrator",
+    "productDelegate": "Product delegate",
+    "noProductDelegate": "Not delegated",
+    "none": "None",
+    "onlinePerRole": "Online agents per role",
+    "onlineCount": "{online}/{total} online",
+    "unmanagedHint": "This Idea is not Team-managed. Swarm executor recommendations still come from your Team on this project."
   }
 }

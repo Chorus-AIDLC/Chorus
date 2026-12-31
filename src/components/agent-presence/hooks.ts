@@ -100,8 +100,12 @@ export function useClientTypeLabel() {
           return t("clientDsh");
         case "pi":
           return t("clientPi");
+        case "trae":
+          return t("clientTrae");
         case "hermes":
           return t("clientHermes");
+        case "agy":
+          return t("clientAgy");
         default:
           return t("clientUnknown");
       }

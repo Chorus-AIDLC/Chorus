@@ -80,7 +80,7 @@ export function resolveScriptPath() {
  * / `--chorus-only` posture the operator passed to `install`. The served cwd set
  * is NOT embedded here — it lives in ~/.chorus/daemon.json `cwds` (single source
  * of truth) and is read by the daemon via resolveDaemonCwds. Pure.
- * @param {{ cwds?: string[], agent?: string, chorusOnly?: boolean, scriptPath: string }} spec
+ * @param {{ cwds?: string[], agent?: string, chorusOnly?: boolean, workspace?: boolean, scriptPath: string }} spec
  * @returns {string[]}  e.g. ["/x/chorus.mjs","daemon","--agent","codex"]
  */
 export function buildServiceArgs(spec) {
@@ -113,7 +113,7 @@ export function buildServiceArgs(spec) {
  *
  * @param {{
  *   nodePath: string, scriptPath: string, cwds?: string[], agent?: string,
- *   chorusOnly?: boolean, workingDir: string, home: string, path: string,
+ *   chorusOnly?: boolean, workspace?: boolean, workingDir: string, home: string, path: string,
  *   restartSec?: number, timeoutStopSec?: number,
  * }} spec
  * @returns {string}
@@ -123,6 +123,7 @@ export function renderSystemdUnit(spec) {
     cwds: spec.cwds,
     agent: spec.agent,
     chorusOnly: spec.chorusOnly,
+    workspace: spec.workspace,
     scriptPath: spec.scriptPath,
   });
   // systemd's ExecStart tokenizer splits on UNQUOTED whitespace, so a token
@@ -169,7 +170,7 @@ WantedBy=default.target
  * install manually (no auto-write off Linux).
  * @param {{
  *   nodePath: string, scriptPath: string, cwds?: string[], agent?: string,
- *   chorusOnly?: boolean, workingDir: string, home: string, path: string,
+ *   chorusOnly?: boolean, workspace?: boolean, workingDir: string, home: string, path: string,
  *   logPath: string,
  * }} spec
  * @returns {string}
@@ -179,6 +180,7 @@ export function renderLaunchdPlist(spec) {
     cwds: spec.cwds,
     agent: spec.agent,
     chorusOnly: spec.chorusOnly,
+    workspace: spec.workspace,
     scriptPath: spec.scriptPath,
   });
   const programArgs = [spec.nodePath, ...args]
@@ -521,7 +523,7 @@ export function lingerMessages(outcome) {
  * All IO injected. Never throws — errors surface in the return shape.
  * @param {{
  *   nodePath: string, scriptPath: string, cwds?: string[], agent?: string,
- *   chorusOnly?: boolean, workingDir: string, path: string, noLinger?: boolean,
+ *   chorusOnly?: boolean, workspace?: boolean, workingDir: string, path: string, noLinger?: boolean,
  * }} spec
  * @param {object} [io]
  * @returns {{

@@ -34,6 +34,12 @@ const { mockGroupAccess, mockChildren, mockAccessible } = vi.hoisted(() => ({
 vi.mock("@/services/project-group-access.service", () => ({ getGroupAccess: mockGroupAccess }));
 vi.mock("@/services/project.service", () => ({ getProjectUuidsByGroup: mockChildren }));
 vi.mock("@/services/project-access.service", () => ({ accessibleProjectUuids: mockAccessible }));
+const mockValidateWorkerToken = vi.hoisted(() => vi.fn());
+vi.mock("@/services/swarm-credential.service", () => ({
+  WORKER_TOKEN_PREFIX: "chw_",
+  recordStaleRejection: vi.fn(),
+  validateWorkerToken: mockValidateWorkerToken,
+}));
 
 describe("Stateless MCP Endpoint", () => {
   beforeEach(() => {
@@ -175,6 +181,20 @@ describe("Stateless MCP Endpoint", () => {
 
       const response = await POST(request);
       expect(response.status).toBe(401);
+    });
+
+    it("a rejected worker-token branch is caught by the route (structured 500, not an unhandled rejection)", async () => {
+      const { POST } = await import("@/app/api/mcp/route");
+      const apiKeyLib = await import("@/lib/api-key");
+      vi.mocked(apiKeyLib.extractApiKey).mockReturnValueOnce("chw_worker_token");
+      mockValidateWorkerToken.mockRejectedValueOnce(new Error("db down"));
+      const response = await POST(new NextRequest("http://localhost:3000/api/mcp", {
+        method: "POST",
+        headers: { authorization: "Bearer chw_worker_token" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }));
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: "Internal server error" });
     });
   });
 });

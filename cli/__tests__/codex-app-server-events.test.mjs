@@ -3,6 +3,7 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexAppServerEvents } from "../codex-app-server-events.mjs";
+import { createCodexRateLimitTracker } from "../plan-limit-adapters.mjs";
 import { getCodexUsageSnapshot, setCodexUsageSnapshot } from "../codex-usage-map.mjs";
 import { extractCodexTurnUsage, extractTranscriptText } from "../upload-hooks.mjs";
 
@@ -230,5 +231,44 @@ describe("Codex App Server event bridge", () => {
       inputTokens: null, cacheCreationTokens: null, outputTokens: 10,
     });
     expect(snapshots.at(-1)).toMatchObject({ input_tokens: 1300, cache_write_input_tokens: 150 });
+  });
+
+  it("fills the turn's model from thread setup, and a model/rerouted notification overrides it", () => {
+    const { adapter, messages } = setup({ model: "gpt-6.2-sol" });
+    adapter.accept(frame("model/rerouted", { fromModel: "gpt-6.2-sol", toModel: "gpt-6.2-mini", reason: "highRiskCyberActivity" }));
+    adapter.confirmTurn(turnId);
+    adapter.accept(usage(50));
+    adapter.accept(done());
+    expect(extractCodexTurnUsage(messages.find((m) => m.type === "turn.completed")).model).toBe("gpt-6.2-mini");
+  });
+
+  it("leaves model null when setup reported none", () => {
+    const { adapter, messages } = setup();
+    adapter.confirmTurn(turnId);
+    adapter.accept(usage(50));
+    adapter.accept(done());
+    const completed = messages.find((m) => m.type === "turn.completed");
+    expect(extractCodexTurnUsage(completed).model).toBeNull();
+    expect(completed).not.toHaveProperty("rateLimitSnapshot");
+  });
+
+  it("reads the injected rate-limit tracker on turn.completed and never feeds it itself", () => {
+    const now = new Date("2026-12-09T16:16:09.000Z");
+    const tracker = createCodexRateLimitTracker({ now: () => now });
+    const { adapter, messages } = setup({ rateLimits: tracker });
+    const limits = (rateLimits) => ({ method: "account/rateLimits/updated", params: { rateLimits } });
+    tracker.accept(limits({ limitId: "codex", planType: "plus", primary: { usedPercent: 50, windowDurationMins: 10080, resetsAt: 1 }, secondary: null }));
+    adapter.confirmTurn(turnId);
+    const update = limits({ limitId: "codex", primary: { usedPercent: 57, windowDurationMins: null, resetsAt: null }, secondary: null });
+    tracker.accept(update);
+    // The bridge ignores limit updates: not turn progress, and the tracker is untouched.
+    const before = tracker.snapshot();
+    expect(adapter.accept(update)).toBe(false);
+    expect(tracker.snapshot()).toBe(before);
+    adapter.accept(done());
+    expect(messages.find((m) => m.type === "turn.completed").rateLimitSnapshot).toEqual({
+      observedAt: now,
+      snapshot: { limitId: "codex", planType: "plus", primary: { usedPercent: 57, windowDurationMins: 10080, resetsAt: 1 }, secondary: null },
+    });
   });
 });

@@ -358,6 +358,7 @@ export type ToolCollectionClassification = "collection" | "non-collection";
  */
 export const TOOL_COLLECTION_CLASSIFICATION = {
   chorus_add_comment: "non-collection",
+  chorus_request_review: "non-collection",
   chorus_add_reference: "non-collection",
   chorus_admin_approve_proposal: "non-collection",
   chorus_admin_close_proposal: "non-collection",
@@ -380,6 +381,7 @@ export const TOOL_COLLECTION_CLASSIFICATION = {
   chorus_create_report: "non-collection",
   chorus_create_session: "non-collection",
   chorus_create_tasks: "non-collection",
+  chorus_delegate_team_product: "non-collection",
   chorus_edit_idea: "non-collection",
   chorus_get_activity: "collection",
   chorus_get_available_ideas: "collection",
@@ -390,10 +392,12 @@ export const TOOL_COLLECTION_CLASSIFICATION = {
   chorus_get_elaboration: "non-collection",
   chorus_get_group_dashboard: "collection",
   chorus_get_idea: "non-collection",
+  chorus_get_idea_team_context: "non-collection",
   chorus_get_ideas: "collection",
   chorus_get_my_assignments: "collection",
   chorus_get_notifications: "collection",
   chorus_get_project: "non-collection",
+  chorus_get_project_team: "non-collection",
   chorus_get_project_group: "non-collection",
   chorus_get_project_groups: "collection",
   chorus_get_proposal: "non-collection",
@@ -426,6 +430,7 @@ export const TOOL_COLLECTION_CLASSIFICATION = {
   chorus_pm_update_task_draft: "non-collection",
   chorus_pm_validate_elaboration: "non-collection",
   chorus_pm_validate_proposal: "non-collection",
+  chorus_recommend_team_agent: "non-collection",
   chorus_release_idea: "non-collection",
   chorus_release_task: "non-collection",
   chorus_remove_reference: "non-collection",
@@ -440,6 +445,21 @@ export const TOOL_COLLECTION_CLASSIFICATION = {
   chorus_submit_for_verify: "non-collection",
   chorus_update_reference: "non-collection",
   chorus_update_task: "non-collection",
+  // add-swarm-run-single-agent: event / delivery reads are bounded per run (afterSeq +
+  // limit ≤ 500, ≤ maxWorkers × attempts deliveries), not paginated collections.
+  chorus_swarm_propose_plan: "non-collection",
+  chorus_swarm_update_plan: "non-collection",
+  chorus_swarm_launch: "non-collection",
+  chorus_swarm_get_run: "non-collection",
+  chorus_swarm_list_events: "non-collection",
+  chorus_swarm_get_deliveries: "non-collection",
+  chorus_swarm_cancel: "non-collection",
+  chorus_swarm_finalize: "non-collection",
+  chorus_swarm_list_executors: "non-collection",
+  chorus_swarm_worker_context: "non-collection",
+  chorus_swarm_heartbeat: "non-collection",
+  chorus_swarm_progress: "non-collection",
+  chorus_swarm_deliver: "non-collection",
 } as const satisfies Record<string, ToolCollectionClassification>;
 
 export function assertToolClassificationPolicy(

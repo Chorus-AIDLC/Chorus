@@ -43,8 +43,14 @@ export function AgentInstallGuide({ apiKey }: AgentInstallGuideProps) {
             <TabsTrigger value="codex" className="shrink-0">
               {t("install.tabs.codex")}
             </TabsTrigger>
+            <TabsTrigger value="trae" className="shrink-0">
+              {t("install.tabs.trae")}
+            </TabsTrigger>
             <TabsTrigger value="kiro" className="shrink-0">
               {t("install.tabs.kiro")}
+            </TabsTrigger>
+            <TabsTrigger value="agy" className="shrink-0">
+              {t("install.tabs.agy")}
             </TabsTrigger>
             <TabsTrigger value="pi" className="shrink-0">
               {t("install.tabs.pi")}
@@ -125,6 +131,54 @@ export function AgentInstallGuide({ apiKey }: AgentInstallGuideProps) {
 
           </TabsContent>
 
+          {/* TRAE CLI Tab */}
+          <TabsContent value="trae" className="mt-4 space-y-4">
+            <div>
+              <h3 className="mb-2 text-sm font-medium text-foreground">
+                {t("install.trae.step1Title")}
+              </h3>
+              <CodeBlock
+                language="bash"
+                code={`export CHORUS_URL="${origin}"\nexport CHORUS_API_KEY="${displayKey}"`}
+              />
+              <p className="mt-2 text-xs text-muted-foreground">
+                {t("install.trae.step1Tip")}
+              </p>
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-sm font-medium text-foreground">
+                {t("install.trae.step2Title")}
+              </h3>
+              <CodeBlock
+                language="bash"
+                code={`npm install -g @chorus-aidlc/chorus\nchorus agents add --agents trae`}
+              />
+              <p className="mt-2 text-xs text-muted-foreground">
+                {t("install.trae.step2Tip")}
+              </p>
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-sm font-medium text-foreground">
+                {t("install.trae.step3Title")}
+              </h3>
+              <p className="text-sm text-muted-foreground">
+                {t("install.trae.step3Desc")}
+              </p>
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-sm font-medium text-foreground">
+                {t("install.trae.step4Title")}
+              </h3>
+              <CodeBlock language="bash" code="chorus daemon --agent trae" />
+              <p className="mt-2 text-xs text-muted-foreground">
+                {t("install.trae.step4Tip")}
+              </p>
+            </div>
+          </TabsContent>
+
           {/* Kiro Tab */}
           <TabsContent value="kiro" className="mt-4 space-y-4">
             <div>
@@ -154,6 +208,63 @@ export function AgentInstallGuide({ apiKey }: AgentInstallGuideProps) {
             </div>
 
             {profileStep}
+          </TabsContent>
+
+          {/* Antigravity CLI (agy) Tab */}
+          <TabsContent value="agy" className="mt-4 space-y-4">
+            <div>
+              <h3 className="mb-2 text-sm font-medium text-foreground">
+                {t("install.agy.step1Title")}
+              </h3>
+              <CodeBlock
+                language="bash"
+                code={`curl -fsSL https://antigravity.google/cli/install.sh | bash\nagy --version`}
+              />
+              <p className="mt-2 text-xs text-muted-foreground">
+                {t("install.agy.step1Tip")}
+              </p>
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-sm font-medium text-foreground">
+                {t("install.agy.step2Title")}
+              </h3>
+              <p className="text-sm text-muted-foreground">
+                {t("install.agy.step2Desc")}{" "}
+                <a
+                  href="https://github.com/Chorus-AIDLC/Chorus/blob/main/docs/CONNECT_AGY.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-primary underline-offset-4 hover:underline"
+                >
+                  {t("install.agy.step2Link")}
+                </a>
+              </p>
+              <CodeBlock language="bash" code="agy models" />
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-sm font-medium text-foreground">
+                {t("install.agy.step3Title")}
+              </h3>
+              <CodeBlock
+                language="bash"
+                code={`export CHORUS_URL="${origin}"\nexport CHORUS_API_KEY="${displayKey}"\nnpm install -g @chorus-aidlc/chorus\nchorus agents add --agents agy`}
+              />
+              <p className="mt-2 text-xs text-muted-foreground">
+                {t("install.agy.step3Tip")}
+              </p>
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-sm font-medium text-foreground">
+                {t("install.agy.step4Title")}
+              </h3>
+              <CodeBlock language="bash" code="chorus daemon --agent agy" />
+              <p className="mt-2 text-xs text-muted-foreground">
+                {t("install.agy.step4Tip")}
+              </p>
+            </div>
           </TabsContent>
 
           {/* Pi Tab */}

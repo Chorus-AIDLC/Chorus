@@ -21,7 +21,7 @@ import logger from "@/lib/logger";
 // The `clientType` column also reserves "browser" / "other" (see schema) so
 // browser registration can be added later without a migration, but only these
 // machine daemon types are registered now.
-export const DAEMON_CLIENT_TYPES = ["claude_code", "openclaw", "codex", "kiro", "dsh", "pi", "hermes"] as const;
+export const DAEMON_CLIENT_TYPES = ["claude_code", "openclaw", "codex", "kiro", "dsh", "pi", "trae", "hermes", "agy"] as const;
 export type DaemonClientType = (typeof DAEMON_CLIENT_TYPES)[number];
 
 // Staleness threshold for the liveness rule a downstream reader MUST apply:
@@ -50,6 +50,52 @@ export interface SelfReport {
   // "unknown cwd" has a single consistent representation end to end.
   cwd?: string | null;
   startedAt?: Date | null;
+  // Self-declared capabilities (comma-separated `capabilities` query param), e.g.
+  // `swarmWorker` (add-swarm-run-single-agent). Persisted on every (re)registration,
+  // so a downgraded daemon that stops declaring one loses it.
+  capabilities?: string[];
+}
+
+const CAPABILITY_RE = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
+const MAX_CAPABILITIES = 16;
+
+/** Parse the comma-separated capability list; malformed entries are dropped, duplicates collapsed. */
+export function parseCapabilities(raw: string | null): string[] {
+  if (!raw) return [];
+  const unique = new Set(raw.split(",").map((item) => item.trim()).filter((item) => CAPABILITY_RE.test(item)));
+  return [...unique].slice(0, MAX_CAPABILITIES);
+}
+
+/**
+ * add-swarm-cross-agent-delegation §5: the daemon reports the realpath of
+ * `git rev-parse --git-common-dir` for the cwd it serves (the `gitCommonDir` query param).
+ * It is persisted as ONE `capabilities` entry `gitCommonDir=<path>` (no migration; the
+ * swarm dispatcher reads it through {@link gitCommonDirOf}). A writable delegation requires
+ * the executor's value to equal the main agent's — the repository identity check.
+ */
+export const GIT_COMMON_DIR_CAPABILITY_PREFIX = "gitCommonDir=";
+const MAX_GIT_COMMON_DIR_LENGTH = 1024;
+
+/** An absolute POSIX or Windows path without control characters, else null. */
+export function parseGitCommonDir(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!value || value.length > MAX_GIT_COMMON_DIR_LENGTH) return null;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return null;
+  if (!value.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(value)) return null;
+  return value;
+}
+
+/** Append the validated `gitCommonDir=<path>` entry (never counted against the identifier cap). */
+function withGitCommonDir(capabilities: string[], raw: string | null): string[] {
+  const dir = parseGitCommonDir(raw);
+  return dir ? [...capabilities, `${GIT_COMMON_DIR_CAPABILITY_PREFIX}${dir}`] : capabilities;
+}
+
+/** The connection's reported git common dir (the `gitCommonDir=` capability entry), or null. */
+export function gitCommonDirOf(capabilities: readonly string[] | null | undefined): string | null {
+  const entry = capabilities?.find((item) => item.startsWith(GIT_COMMON_DIR_CAPABILITY_PREFIX));
+  return entry ? parseGitCommonDir(entry.slice(GIT_COMMON_DIR_CAPABILITY_PREFIX.length)) : null;
 }
 
 /**
@@ -229,7 +275,7 @@ interface DaemonConnectionRow {
  * `now` is injected (defaulting to `Date.now()`) so callers that already
  * captured a timestamp can pass it for internal consistency.
  */
-function isEffectivelyOnline(status: string, lastSeenAt: Date, now: number = Date.now()): boolean {
+export function isEffectivelyOnline(status: string, lastSeenAt: Date, now: number = Date.now()): boolean {
   return status === "online" && now - lastSeenAt.getTime() <= STALE_THRESHOLD_MS;
 }
 
@@ -332,6 +378,7 @@ export function parseSelfReport(searchParams: URLSearchParams): SelfReport {
     host: host ?? null,
     cwd: cwd ?? null,
     startedAt,
+    capabilities: withGitCommonDir(parseCapabilities(searchParams.get("capabilities")), searchParams.get("gitCommonDir")),
   };
 }
 
@@ -635,6 +682,7 @@ export async function registerConnection(
       // Link to the durable instance materialized above (null if it could not be
       // resolved — the link is additive and never blocks registration).
       agentInstanceUuid,
+      capabilities: report.capabilities ?? [],
     };
     const refreshData = {
       // Multi-tenancy: re-affirm companyUuid from the authenticated context.
@@ -649,6 +697,7 @@ export async function registerConnection(
       // AgentInstance migration (agentInstanceUuid=null) gets linked on this
       // handshake, and a row whose instance was resolved stays linked.
       agentInstanceUuid,
+      capabilities: report.capabilities ?? [],
     };
 
     if (cwd === null) {
@@ -670,6 +719,7 @@ export async function registerConnection(
           data: refreshData,
           select: { uuid: true, connectedAt: true },
         });
+        scheduleCliSessionBinding(companyUuid, row.uuid);
         return { uuid: row.uuid, connectedAt: row.connectedAt };
       }
 
@@ -677,6 +727,7 @@ export async function registerConnection(
         data: createData,
         select: { uuid: true, connectedAt: true },
       });
+      scheduleCliSessionBinding(companyUuid, row.uuid);
       return { uuid: row.uuid, connectedAt: row.connectedAt };
     }
 
@@ -732,6 +783,7 @@ export async function registerConnection(
           );
         });
     }
+    scheduleCliSessionBinding(companyUuid, row.uuid);
     return { uuid: row.uuid, connectedAt: row.connectedAt };
   } catch (err) {
     logger.error(
@@ -740,6 +792,22 @@ export async function registerConnection(
     );
     return null;
   }
+}
+
+/**
+ * cli-agent-session-sync D5: after a connection (re)registers, bind any unbound CLI session
+ * of the same agent + host whose launch cwd it serves. Fire-and-forget + lazily imported
+ * (like the orphan reconcile above): registration must never fail, slow, or cycle on the
+ * session services.
+ */
+export function scheduleCliSessionBinding(companyUuid: string, connectionUuid: string): void {
+  void import("@/services/daemon-cli-session.service")
+    .then(({ bindUnboundCliSessionsForConnection }) =>
+      bindUnboundCliSessionsForConnection(companyUuid, connectionUuid),
+    )
+    .catch((err) => {
+      logger.error({ err, companyUuid, connectionUuid }, "CLI session binding failed to dispatch");
+    });
 }
 
 /**

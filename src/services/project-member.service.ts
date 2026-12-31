@@ -14,6 +14,7 @@ import { prisma } from "@/lib/prisma";
 import { eventBus } from "@/lib/event-bus";
 import { ApiError } from "@/lib/api-handler";
 import * as activityService from "@/services/activity.service";
+import { revokeForExecutor, type ExecutorRevocationResult } from "@/services/swarm-revocation.service";
 import {
   invalidateProjectAccessCache,
   isProjectMemberRole,
@@ -47,6 +48,7 @@ export interface ProjectMemberResponse {
   userUuid: string;
   name: string | null;
   email: string | null;
+  avatarSeed?: string | null;
   role: ProjectMemberRole;
   createdAt: string;
   source?: "project" | "group" | "both";
@@ -119,10 +121,16 @@ async function mutateUnderLock<T>(
 ): Promise<T> {
   await requireProjectOperation(auth, projectUuid, op);
 
-  const { result, publish, changedUserUuids } = await prisma.$transaction(async (tx) => {
+  const { result, publish, changedUserUuids, revocation } = await prisma.$transaction(async (tx) => {
     await lockProjectAccess(tx, auth.companyUuid, projectUuid);
     const project = await assertOperationUnderLock(tx, auth, projectUuid, op);
     const out = await fn(tx, project);
+    // Every committed ACL change (membership, demotion, visibility, the first explicit Admin
+    // ending the implicit one) re-checks every owner behind a live swarm run of the project:
+    // whoever fell below viewer has the workers of their agents revoked in this transaction.
+    const revocation: ExecutorRevocationResult | undefined = out.changedUserUuids
+      ? await revokeForExecutor(tx, { companyUuid: auth.companyUuid, projectUuid, source: "project_access" })
+      : undefined;
     let publish: (() => void) | undefined;
     if (out.activity) {
       ({ publish } = await activityService.createActivityInTx(tx, {
@@ -136,7 +144,7 @@ async function mutateUnderLock<T>(
         value: out.activity.value,
       }));
     }
-    return { result: out.result, publish, changedUserUuids: out.changedUserUuids };
+    return { result: out.result, publish, changedUserUuids: out.changedUserUuids, revocation };
   });
 
   if (changedUserUuids) {
@@ -152,6 +160,7 @@ async function mutateUnderLock<T>(
     });
   }
   publish?.();
+  await revocation?.afterCommit();
   return result;
 }
 
@@ -170,7 +179,7 @@ export async function listMembers(auth: AuthContext, projectUuid: string): Promi
     where: { companyUuid: auth.companyUuid, uuid: { in: [...new Set([
       ...members.map((m) => m.userUuid), ...(automaticProjectAdmin ? [automaticProjectAdmin] : []),
     ])] } },
-    select: { uuid: true, name: true, email: true },
+    select: { uuid: true, name: true, email: true, avatarSeed: true },
   });
   const byUuid = new Map(users.map((u) => [u.uuid, u]));
   const directRows: ProjectMemberResponse[] = members.map((m) => ({
@@ -178,6 +187,7 @@ export async function listMembers(auth: AuthContext, projectUuid: string): Promi
     userUuid: m.userUuid,
     name: byUuid.get(m.userUuid)?.name ?? null,
     email: byUuid.get(m.userUuid)?.email ?? null,
+    avatarSeed: byUuid.get(m.userUuid)?.avatarSeed ?? null,
     role: m.userUuid === automaticProjectAdmin ? "admin" : isProjectMemberRole(m.role) ? m.role : "viewer",
     createdAt: m.createdAt.toISOString(),
     ...(m.userUuid === automaticProjectAdmin ? {
@@ -189,6 +199,7 @@ export async function listMembers(auth: AuthContext, projectUuid: string): Promi
     directRows.unshift({
       uuid: `implicit:${projectUuid}:${automaticProjectAdmin}`, userUuid: automaticProjectAdmin,
       name: byUuid.get(automaticProjectAdmin)?.name ?? null, email: byUuid.get(automaticProjectAdmin)?.email ?? null,
+      avatarSeed: byUuid.get(automaticProjectAdmin)?.avatarSeed ?? null,
       role: "admin", createdAt: project.createdAt.toISOString(), source: "project",
       directRole: null, inheritedRole: null, effectiveRole: "admin", implicit: true, automaticAdmin: true,
     });
@@ -215,7 +226,7 @@ export async function listMembers(auth: AuthContext, projectUuid: string): Promi
   }
   const extraUsers = await prisma.user.findMany({
     where: { companyUuid: auth.companyUuid, uuid: { in: inherited.map((m) => m.userUuid) } },
-    select: { uuid: true, name: true, email: true },
+    select: { uuid: true, name: true, email: true, avatarSeed: true },
   });
   for (const user of extraUsers) byUuid.set(user.uuid, user);
   const byMember = new Map(directRows.map((m) => [m.userUuid, m]));
@@ -225,6 +236,7 @@ export async function listMembers(auth: AuthContext, projectUuid: string): Promi
       byMember.set(m.userUuid, {
         uuid: `inherited:${m.uuid}`, userUuid: m.userUuid,
         name: byUuid.get(m.userUuid)?.name ?? null, email: byUuid.get(m.userUuid)?.email ?? null,
+        avatarSeed: byUuid.get(m.userUuid)?.avatarSeed ?? null,
         role: isProjectMemberRole(m.role) ? m.role : "viewer", createdAt: m.createdAt.toISOString(),
       });
     }
@@ -256,7 +268,7 @@ export async function addMember(
       throw badRequest("Cannot remove or demote the automatic project Admin");
     }
     const user = await tx.user.findFirst({
-      where: { uuid: userUuid, companyUuid: auth.companyUuid },
+      where: { uuid: userUuid, companyUuid: auth.companyUuid, status: "active", deletedAt: null },
       select: { uuid: true },
     });
     if (!user) throw badRequest("User not found in this company");
@@ -304,6 +316,14 @@ export async function updateMemberRole(
     });
     if (!member) throw memberNotFound();
     if (member.role === role) return { result: { uuid: member.uuid, userUuid, role } };
+    // Inactive historical members can still be demoted or removed, not promoted.
+    if (!levelAtLeast(member.role as ProjectMemberRole, role)) {
+      const user = await tx.user.findFirst({
+        where: { uuid: userUuid, companyUuid: auth.companyUuid, status: "active", deletedAt: null },
+        select: { uuid: true },
+      });
+      if (!user) throw badRequest("User not found in this company");
+    }
 
     const updated = await tx.projectMember.update({
       where: { uuid: member.uuid },

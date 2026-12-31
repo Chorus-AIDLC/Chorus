@@ -39,7 +39,7 @@ chorus agents run --name work --type codex -- resume # override the backend, the
   `chorus agents add`, so they are not re-handled here.
 - **Which binary.** The backend defaults to the agent's stored `agentType`;
   `--type <type>` overrides it. Types map to binaries: `claude-code`/`claude` →
-  `claude`, `codex` → `codex`, `kiro` → `kiro-cli`, `pi` → `pi`, `opencode` →
+  `claude`, `codex` → `codex`, `trae` → `traecli`, `kiro` → `kiro-cli`, `pi` → `pi`, `agy` → `agy`, `opencode` →
   `opencode`, `openclaw` → `openclaw`, `dsh` → `dsh`. Agents stored as
   `offline` have no concrete backend, so pass `--type` explicitly for them.
 - **Passthrough.** Everything after the first `--` is handed to the agent
@@ -47,6 +47,38 @@ chorus agents run --name work --type codex -- resume # override the backend, the
   (see below); the explicit tokens themselves are never rewritten or rejected by
   the persistent-config validator. Interactive resume/subcommands remain available.
   The agent inherits your terminal, and `chorus agents run` exits with its exit code.
+- **Session sync (default on).** The run is registered as a Chorus daemon session
+  before launch: its transcript (user/assistant text only) appears live in Chorus,
+  and messages sent from Chorus while it runs are queued, then continued by the
+  local daemon serving the same machine + directory once you exit. Claude Code is
+  launched with a derived `--session-id` (the same id the daemon resumes); passing
+  your own `--session-id` / `-r`/`--resume` / `-c`/`--continue` (or `--fork-session`,
+  `--from-pr`, `--bg`, `-w`/`--worktree`) keeps the run visible but not continuable.
+  Claude subcommands and `--version`/`--help` are not synced. `--idea <uuid>`
+  anchors the session to an Idea; `--no-sync` launches exactly as before with no
+  Chorus session calls. Sync never blocks the launch: at most one warning line is
+  printed before launch (e.g. *no daemon running here; session can be continued
+  once a daemon runs in this directory*, or *server too old*) and one after exit if
+  the transcript could not be fully uploaded; details go to
+  `~/.chorus/logs/cli-session-sync.log` (API key redacted). Other backends are
+  registered as not-continuable until their adapters land.
+- **agy session sync needs the agy Chorus plugin.** agy generates its own
+  conversation id and its brain dir records no cwd, so another agy running in a
+  second terminal looks exactly like this launch's conversation. `chorus agents run
+  agy` therefore never guesses from the brain dir: it creates a private per-launch
+  file (`~/.chorus/run/agy-launch-*.ids`, 0600) and passes its path to agy as
+  `CHORUS_AGY_LAUNCH_FILE`; the plugin's root `SessionStart` hook appends the
+  conversation id to it (even when Chorus is unreachable). Only conversations
+  recorded there are uploaded (all of them, in order, since `/new` can add more);
+  the last one is mapped for the daemon to resume and sent as `backendSessionId` in
+  the release body (`POST /api/daemon-sessions/cli/:sessionUuid/release`), which
+  overwrites the id the first heartbeat reported, so **Copy session ID** shows the
+  conversation the daemon continues. The exit-time check is authoritative: if the
+  launch file no longer confirms a conversation, nothing is uploaded, the map entry an
+  earlier poll wrote is withdrawn, and the release clears the id
+  (`backendSessionId: null`). Without the plugin nothing is uploaded and the run is
+  released not continuable (`ownership_unconfirmed`); install it with
+  `chorus agents add --agents agy`.
 
 See `chorus agents run --help`.
 
@@ -149,6 +181,7 @@ forms and known short aliases/attached forms. Examples:
 | Claude | `-p/--print`, output/input format, session/resume/continue (`-r`, `-c`), MCP config, permissions/allowed tools, settings, system prompt, worktree (`-w`), remote/background modes |
 | Codex | App Server transport (`--listen`, code-mode host), JSON/output (`-o`, `--experimental-json`), sandbox (`-s`, `--yolo`), approvals (`-a`, `--not-so-yolo`), cwd (`-C`), profile (`-p`), remote/session controls; `-c`/`--config` keys rooted at `listen`, `code_mode_host*`, `mcp_servers`, `sandbox*`, `approval_policy`, `approvals_reviewer`, `cwd`, `permissions`, `developer_instructions`, `model_instructions_file`, `experimental_instructions_file`, `base_instructions` |
 | Kiro | non-interactive/engine/UI mode, agent, trust (`-a`), resume (`-r`), session operations/output (`-l`, `-d`, `-f`) |
+| agy | `-p/--print`, prompt/stream transport (`--input-format`, `--output-format`, `-i`), conversation/resume/continue (`-r`, `-c`), `--dangerously-skip-permissions`, sandbox/mode/settings, remote and project modes |
 | Pi | `-p/--print`, mode, session/resume/continue (`-r`, `-c`), session directory, system prompt, export, model inspection (`--list-models`, with or without a search filter) |
 | dsh | SDK profile, patch overlays, config dumps, session/cwd/protocol/prompt controls |
 | OpenCode/OpenClaw | Known foreground session, prompt/message, agent and connection controls |
@@ -199,6 +232,7 @@ Codex `-c`/`--config` keys apply across scopes:
 | `claude-code` / `claude` | `--model`, `--effort` |
 | `codex` | `--model` / `-m` / config key `model`; config key `model_reasoning_effort` |
 | `kiro` | `--model`, `--effort` |
+| `agy` | `--model`, `--effort` |
 | `pi` | `--model`, `--thinking`, `--provider` |
 | `opencode` | `--model` / `-m` |
 | `openclaw` | `--model`, `--thinking` (agent subcommand options) |
@@ -254,7 +288,7 @@ the actual retained configured tokens, regardless of where they were inserted.
 
 This registry recognizes spelling, not CLI-version compatibility. Checked against
 local help: Claude Code **2.1.267**, Codex **0.153.4** (including `exec resume`),
-Kiro **2.12.1**, Pi **0.85.1**, dsh **0.1.2-rc.1**, and OpenCode `--help`.
+Kiro **2.12.1**, agy **1.5.25**, Pi **0.85.1**, dsh **0.1.2-rc.1**, and OpenCode `--help`.
 Pi 0.85.1's `dist/cli/args.js` accepts **separated** `--model`/`--thinking`/
 `--provider` forms; use those, not equals syntax, with that version. Its
 `dist/main.js` exits on `--list-models` before reading the wake prompt, even with
@@ -342,6 +376,7 @@ The woken agent's permission posture determines what it may do:
 | Mode | What the woken agent may do | How to select |
 |------|------------------------------|----------------|
 | **`yolo`** (default) | Full autonomy — Bash, file writes, any command, under the daemon's API key (`--dangerously-skip-permissions`) | default; `--yolo`; `CHORUS_YOLO=1` |
+| `workspace` | Write code, run tests and commit inside the served directory (Claude Code only) | `--workspace`; `CHORUS_WORKSPACE=1` |
 | `chorus-only` | Chorus MCP tools only (comment / claim / report / status) — no Bash, no file edits | `--chorus-only`; `CHORUS_CHORUS_ONLY=1` |
 
 > ⚠ **YOLO is the default** because the daemon exists to do real code-writing
@@ -358,7 +393,45 @@ credential change no longer wipes unrelated fields.
 **Unattended (non-TTY).** When YOLO starts on a non-terminal (systemd / nohup /
 CI / the detached `-d` child), it runs directly and prints one prominent `⚠`
 warning line — no confirmation is possible or required. To keep an unattended
-daemon restricted, pass `--chorus-only` (or set `CHORUS_CHORUS_ONLY=1`).
+daemon restricted, pass `--workspace` or `--chorus-only`.
+
+When several are given, `--chorus-only` wins over `--workspace`, which wins over
+`--yolo`. A `daemon.json` agent entry may set `permissionMode` to `yolo`,
+`workspace` or `chorus`, overriding the flags.
+
+### Workspace mode
+
+`--workspace` is a guard against agent mistakes. **It is not a security
+boundary**: do not rely on it against hostile repositories or prompts.
+
+| Tools | What confines them |
+|-------|--------------------|
+| Bash | Claude Code's OS sandbox: writes and reads are limited, unsandboxed retries are off, and only package registries and GitHub are reachable |
+| Read, Glob, Grep | `permissions.blockReadsOutsideWorkingDirectories` |
+| Write, Edit | `--permission-mode acceptEdits`, which approves edits in the working directory only |
+
+Requirements, checked rather than assumed:
+
+- The **Claude Code** backend. Other backends refuse the mode.
+- macOS, Linux or WSL2. Linux and WSL2 need `bubblewrap` and `socat`; if the
+  sandbox cannot start, the wake fails (`sandbox.failIfUnavailable`).
+- Claude Code **2.1.257** or newer; an older version's wake is killed.
+- A served directory that does not contain your home directory.
+
+Limits to know about:
+
+- Your own Claude Code settings and the repository's `.claude/settings*.json`
+  still load. Their allow rules, `excludedCommands`, readable or writable paths
+  and hooks can widen what a wake may do.
+- Bash can still read most files outside your home directory, and it inherits the
+  daemon's environment variables, including API keys.
+- Commands that need something outside the served directory fail. A global git
+  hook in your home directory blocks `git commit`; a package store or cache
+  outside the project blocks installs. Grant what you need in
+  `~/.claude/settings.json` (`sandbox.filesystem.allowRead` / `allowWrite`,
+  `sandbox.network.allowedDomains`).
+- `chorus mcp` from Bash cannot read `~/.chorus`; the woken agent uses the
+  Chorus MCP tools instead.
 
 ---
 
@@ -380,20 +453,173 @@ surfaces the missing-binary error when one arrives.
 
 ```
 [Chorus] ▶ wake: task_assigned → task:<uuid>
-[Chorus] spawning new session <idea-uuid> — take over with: claude --resume <idea-uuid>
+[Chorus] spawning new session <backend-uuid> (Chorus anchor task:<uuid>) — take over with: claude --resume <backend-uuid>
 [Chorus] ✓ wake done: task:<uuid> (exit=0, 1234ms)
 ```
 
-The `claude --resume <idea-uuid>` hint lets you attach to the session from the
+The `claude --resume <backend-uuid>` hint lets you attach to the agent's session from the
 daemon's working directory. Pass `--verbose` (or `CHORUS_VERBOSE=1`) for extra
 per-wake detail.
+
+### Backend session isolation
+
+The upgraded **CLI daemon** separates conversation purpose from Idea attribution.
+The server chooses the conversation business anchor at wake creation and delivers
+it as `sessionId`; it is not the Agent Session `sessionUuid` used by check-in tools.
+
+| Purpose | Business anchor (`sessionId`) |
+| --- | --- |
+| Idea orchestration | Bare direct Idea UUID |
+| Development of an Idea-backed task | `task:<taskUuid>` |
+| Task review | `review:task:<taskUuid>` |
+| Proposal review | `review:proposal:<proposalUuid>` |
+| Whole-Idea code review | `review:idea:<ideaUuid>` |
+| Quick task without an Idea / ad-hoc conversation | Existing entity/session UUID, unchanged |
+
+Task assignment and reopening use the task anchor even when the developer is also
+the Idea orchestrator. Ordinary task mentions to its developer use the task anchor;
+ordinary mentions to the orchestrator stay in the Idea conversation. Only a
+structured `chorus_request_review` call selects a review anchor: the server validates
+the target, reviewer and round, posts the `Team review request — <kind>, round N`
+comment, and applies the review anchor to the named reviewer's wake alone, before
+task ownership routing (including when the developer is also the reviewer). Comment
+text never selects a review anchor, so a hand-written, quoted or example envelope in
+an ordinary comment keeps default routing. Re-review resumes the same review anchor. Idea-stage actions remain
+in the Idea session; ordinary non-owner notifications retain Idea routing. When the
+developer is also the Idea orchestrator, only task assignment and reopening use the
+task anchor; its task comments, mentions, VERDICT replies and Team handoffs stay in
+the Idea session. Human instructions, operations (for example conversational Idea
+creation) and research requests always use the Idea session, so task and review child
+conversations in the chat UI do not offer an instruction composer.
+
+Live SSE notifications and reconnect backfill carry the resolved `sessionId`.
+The CLI consumes a nonempty delivered anchor before attempting lineage lookup:
+queue serialization, native backend identity, transcripts, turn reports, execution
+tracking and targeted interrupts all use that same anchor. Sibling task anchors can
+run concurrently up to the daemon's concurrency limit; wakes of one anchor remain
+serialized. Execution identity includes `(connectionUuid, entityType, entityUuid,
+sessionId)`, so development and review of the same task cannot overwrite each other.
+Legacy execution rows retain `sessionId=""`; a scoped interrupt never falls back to
+that legacy row or another purpose's execution.
+
+Task and review sessions have no Idea-session development memory. Fetch the task,
+proposal, source Ideas and comments explicitly. Review sessions are read-only.
+Orchestration keeps its Idea conversation. Session separation does **not** isolate
+files: when sibling sessions share a cwd, create your own git worktree before editing.
+Direct/root Idea UUIDs remain attribution and grouping fields, not queue keys.
+The native resume ID is separately reported as `backendSessionId`; use that value,
+not a business anchor, for takeover.
+
+**Compatibility boundary.** When `sessionId` is absent or empty (for example an old
+server), the upgraded CLI falls back to its existing direct-Idea/entity resolution.
+An old daemon ignores the new field and keeps its previous Idea-based queue/session
+behavior; upgrading only the server does not provide purpose isolation. Existing
+Idea conversations remain intact, but newly scoped task/review conversations do not
+import their transcripts. Native non-CLI consumers (including OpenClaw, Hermes and
+dsh integrations) are not upgraded by this change and may retain their previous
+session behavior. This documents CLI-host routing, not new non-CLI support or a
+reactivation of the de-listed dsh daemon backend.
+
+**Legacy report settlement.** A client without `turnUuid` may still report a bare
+Idea `sessionId` after the server creates a task/review turn. The server searches
+only that agent's, company-scoped direct-Idea family. Turn reports match the wake
+entity and lifecycle edge (pending for running; running for ended/interrupted),
+prefer a matching scoped anchor, and fall back to the original Idea-session FIFO
+only when no scoped turn matches and the report is attributable to the Idea (the
+Idea entity itself or an entity-matching Idea wake). That fallback retains the
+existing research/operation protocol and origin filters: an unrelated scoped
+sibling must not skip a legacy research/operation turn or admit an isolated one.
+FIFO applies within a single matching conversation, not across purposes. When an
+Idea wake and `review:idea:I` both match entity idea/I, the scoped review wins;
+legacy reports cannot distinguish those two purposes, so an Idea mention can be
+attributed to review. Use exact-turn reporting to disambiguate. If both `task:T` and `review:task:T` match, the server returns the usual
+non-disclosing 404 and changes neither: entity T alone cannot identify the purpose.
+Reports missing the entity also fail closed when scoped conversations exist.
+
+Legacy transcript bodies have neither entity nor purpose. A bare-Idea upload goes
+to the **sole running conversation** in the same owned family; newer pending turns
+do not steal its output. A late flush with no running turn is accepted only if
+settled turns belong to one conversation, targeting its latest settled turn.
+Multiple running/settled conversations are ambiguous and return 404 without
+writing into the Idea conversation. Clients should use the `turnUuid` returned by
+the running report (or upgrade to exact-turn reporting) for ambiguous uploads and
+reports. Exact-turn reports, explicit scoped keys, and families with no scoped
+sessions retain their existing behavior. Successfully settled scoped turns are no
+longer pending and therefore are not replayed by reconnect backfill.
+
+For daemon agents with a resolved `agentUuid`, `cli/backend-session-identity.mjs`
+derives a stable UUIDv5 from the logical agent UUID and the business anchor.
+Different agents sharing one cwd/config therefore do not share a conversation.
+Repeated wakes of the same agent/anchor derive the same key across restarts:
+
+| Backend | Isolated identity |
+| --- | --- |
+| Claude | Derived UUID for `--session-id` / `--resume` and the transcript filename |
+| Codex / TRAE | Derived UUID as the key in their separate thread and usage maps; the stored native thread ID is reported for takeover |
+| Kiro | Fresh headless session by default; map entries cannot establish native ownership. Independently verified native handles may resume under the agent-scoped key |
+| Pi | Derived UUID passed to `--session-id` |
+| agy | Derived UUID as the key in `~/.chorus/agy-sessions.json`; the agy-generated `conversation_id` captured from the woken child's stream is resumed with `--conversation <id>` |
+| dsh | A fresh SDK-native session per wake; no old session is resumed |
+
+Unbound programmatic spawner callers without an agent UUID keep their existing
+key derivation; Kiro still refuses unverified native ownership. A configured
+daemon resolves the logical agent identity before creating its spawner. Do not
+strip `agentUuid` from daemon credentials.
+
+Kiro's shared native-store snapshots cannot prove which process created a session,
+even when exactly one new file appears. The default headless adapter therefore
+never captures a store delta or resumes/reconstructs a mapped session. It logs
+the limitation, relays only that process's stdout, reports a null native ID, and
+starts fresh on the next wake. Bare-anchor and older agent-scoped mappings remain
+available for explicit manual recovery, not automatic reuse. Programmatic
+integrations may supply `verifySessionOwnershipFn` only with independent proof
+of agent, anchor, cwd and native-store ownership; the daemon supplies no such
+verifier by default. This fail-closed restriction also prevents an older unsafe
+scoped mapping from reintroducing another agent's context after restart.
+
+**Upgrade and legacy recovery.** Older releases used the bare anchor as a
+transcript/session-map key. Those records contain no trustworthy ownership
+metadata and may already contain several agents' turns. The daemon does **not**
+automatically copy or resume that context under an isolated reviewer identity.
+It starts a new isolated conversation and leaves the original files/map entries
+untouched. When an old Claude transcript or mapped Codex/TRAE/Kiro handle is found
+without an isolated counterpart, a warning identifies the retained legacy
+conversation and the manual recovery path. Pi has no daemon session map to
+attribute old sessions; treat its existing bare-anchor sessions the same way.
+
+On the first reported isolated wake, a server session's legacy `backendSessionId`
+equal to its bare business anchor is replaced with the new native handle so the
+UI takeover/copy control does not point back to the mixed conversation. Historical
+turn IDs stay unchanged; same-turn conflict guards still apply, and a retry of an
+already completed old turn cannot revert the upgraded session metadata. This is
+metadata migration only, never a transcript copy or context import.
+
+Session list/detail APIs expose the newest ordinary turn's reported native ID
+as the current copy/takeover handle, independently of the stored first-wake
+compatibility value. This also covers Codex/TRAE legacy native thread IDs, which
+are not equal to the business anchor. Research and dedicated operation threads
+cannot replace this handle. Older transcript pages and delayed old-turn reports
+do not move it back to an older turn; retained maps and history are unchanged.
+
+Before upgrading, finish or interrupt active work and preserve the backend's
+config/session directory and `~/.chorus/*-sessions.json` files. After upgrading,
+inspect any required legacy conversation using the same cwd and backend config:
+Claude can still use `claude --resume <old-anchor>`; Codex/TRAE/Kiro can use their
+native resume command with the handle saved under the old key; Pi's native
+session selector can open the old session. Keep this manual recovery separate
+from the new daemon conversation. Summarize only the necessary verified work
+into Chorus or an explicit human instruction for the intended agent; never copy
+a mixed O/R/D transcript into a reviewer's isolated session. No legacy records
+are deleted, rewritten, or silently assigned to whichever agent wakes first.
 
 ---
 
 ## Agent backend (`--agent`)
 
-`--agent <type>` selects which local agent backend the daemon wakes. Three
-backends are available: `claude-code` (the default), `codex`, and `kiro`. (A `dsh`
+`--agent <type>` selects which local agent backend the daemon wakes. The
+backends are `claude-code` (the default), `codex`, `trae` (TRAE CLI, see
+[CONNECT_TRAE.md](CONNECT_TRAE.md)), `kiro`, `pi`, and `agy` (Google Antigravity CLI, see
+[CONNECT_AGY.md](CONNECT_AGY.md)). (A `dsh`
 DeepSeek Harness backend exists in the codebase but is temporarily offline — not
 offered; see [CONNECT_DSH.md](CONNECT_DSH.md).) An unknown value is a hard error
 (no silent fallback).
@@ -408,7 +634,9 @@ The backend is resolved in this precedence (first defined source wins):
 ```bash
 chorus daemon --agent claude-code   # explicit (same as default)
 chorus daemon --agent codex         # wake a local Codex CLI
+chorus daemon --agent trae          # wake a local TRAE CLI (traecli)
 chorus daemon --agent kiro          # wake a local Kiro CLI
+chorus daemon --agent agy           # wake a local Antigravity CLI (agy)
 ```
 
 To make a backend the persistent default without re-passing the flag or
@@ -449,7 +677,7 @@ agent **overrides** it for that agent only. Per-agent fields:
 |-------|---------|
 | `apiKey` | *(required)* the agent's `cho_` key — determines its identity |
 | `url` | Chorus server (may differ per agent — different server/company) |
-| `agentType` | `claude-code` \| `codex` \| `kiro` \| `pi` \| `dsh` \| `offline` (backends may be mixed; `offline` is never woken) |
+| `agentType` | `claude-code` \| `codex` \| `trae` \| `kiro` \| `pi` \| `agy` \| `dsh` \| `offline` (backends may be mixed; `offline` is never woken) |
 | `cwds` | working directories this agent serves (one connection each) |
 | `permissionMode` | `yolo` \| `chorus` |
 | `maxConcurrency` | this agent's own wake-concurrency cap (default `4`) |
@@ -492,6 +720,23 @@ How each agent's Chorus key reaches its woken subprocess differs by backend:
   `bearer_token_env_var = "CHORUS_API_KEY"`. The key is delivered through the
   environment, never the App Server command line. Distinct config/plugin sets or
   Chorus URLs can use separate per-agent `CODEX_HOME` directories.
+  Note that Codex's `CODEX_HOME/.env` (written by `chorus agents add`) **overrides**
+  the daemon-exported values, so two Codex agents that share one home wake with the
+  identity stored in that file.
+- **TRAE CLI** — same model as Codex. `chorus agents add --agents trae` writes a
+  keyless `[mcp_servers.chorus]` (`bearer_token_env_var = "CHORUS_API_KEY"`) into
+  `$TRAE_HOME/traecli.toml` and the credentials into `$TRAE_HOME/.env` (default
+  `~/.trae`). traecli loads that `.env` at startup and it **overrides** the
+  daemon-exported `CHORUS_*` values, so **give each TRAE daemon agent its own
+  `TRAE_HOME`** (set it in the agent's `env`, and run `chorus agents add --agents trae`
+  once with that `TRAE_HOME` exported); otherwise every agent sharing the home wakes
+  as the identity stored in its `.env`.
+- **agy (Antigravity CLI)** — **one global identity per machine.** agy does not
+  expand env vars in MCP configs, so `chorus agents add --agents agy` registers the
+  key literally in `~/.gemini/config/mcp_config.json` (0600) via `agy mcp add`. Every
+  woken agy process uses that key for MCP calls; the daemon-exported
+  `CHORUS_API_KEY` reaches only the plugin hooks. Run at most one agy daemon agent
+  per machine (or per `HOME`).
 
 ### Claude Code daemon: stream-json transport
 
@@ -500,8 +745,8 @@ its turn ends; processes are never reused across wakes. The daemon talks to it
 with the bidirectional stream-json protocol (`--input-format stream-json
 --output-format stream-json`): the prompt is sent as one message, and stdin stays
 open until the turn's result so the daemon can answer control requests. There is
-no plain-text fallback or switch. Session resume (`claude --resume <idea-uuid>`)
-and existing sessions are unaffected.
+no plain-text fallback or switch. Session resume uses the agent-scoped backend
+UUID; see [Backend session isolation](#backend-session-isolation) for legacy recovery.
 
 - **Interrupt.** An authorized interrupt from the UI is sent to Claude as a
   protocol interrupt, so the turn ends cleanly and can be resumed. If the process
@@ -528,7 +773,7 @@ not a live Windows run (the same limitation as the Codex backend).
 
 ### Pi daemon: RPC transport
 
-Each Pi wake launches one `pi --mode rpc --session-id <idea-uuid>` process, which
+Each Pi wake launches one `pi --mode rpc --session-id <backend-uuid>` process, which
 exits once the run is settled; processes are never reused across wakes. The
 prompt is sent as an RPC command and stdin stays open until pi reports the run is
 fully settled (after any automatic retry or compaction). There is no fallback to
@@ -598,26 +843,34 @@ Native approval/elicitation requests receive a negative response where the
 protocol supports one; requests without a safe negative response fail the wake.
 No terminal prompt is opened. Failed, interrupted, or missing terminal outcomes
 are never reported as a successful turn just because the process exits zero.
-The restricted mode remains read-only with interactive approvals disabled. On
-Codex 0.157.1, a Chorus MCP tool that requires approval is rejected under this
-policy; this was also observed for `chorus_checkin` with the previous `exec`
-backend. A successful turn exit alone does not mean its MCP calls succeeded.
+The restricted mode remains read-only with interactive approvals disabled. The
+read-only sandbox gates every MCP tool on approval, and approval policy `never`
+turns that into a refusal ("MCP tool call requires approval, but approval policy
+is never"). So in restricted mode the daemon pre-approves exactly one MCP
+server, the Chorus one, for the woken thread only. When your Codex config
+(`~/.codex/config.toml`, or the agent's `CODEX_HOME/config.toml`; for TRAE CLI,
+`traecli.toml` under `TRAE_HOME` or `~/.trae`) declares `[mcp_servers.chorus]`,
+`thread/start` and `thread/resume` carry this per-thread override:
 
-Operators can explicitly allow a selected tool in their Codex configuration
-(`~/.codex/config.toml`, or the agent's `CODEX_HOME/config.toml`):
-
-```toml
-[mcp_servers.chorus.tools.chorus_checkin]
-approval_mode = "approve"
+```json
+"config": { "mcp_servers.chorus.default_tools_approval_mode": "approve" }
 ```
 
-The exact override was verified with real new and resumed App Server threads:
-`chorus_checkin` completed while `approvalPolicy: never`, `sandbox: read-only`
-and the turn's `networkAccess: false` remained in effect. Without that tool
-allowance, both calls were denied. Other Chorus tools need their own operator
-choice and verification; this does not automatically allow comments or task
-updates. Put these rules in Codex configuration, not daemon `args` (which protect
-`mcp_servers` overrides). The daemon itself never approves native requests.
+The sandbox stays read-only, so writes and other side-effecting commands are
+still blocked. Tools of other MCP servers, and shell, file-change and permission
+approvals, are still refused. The override is never written to your config
+file. YOLO mode does not send it. Without a declared `[mcp_servers.chorus]`
+table it is omitted, because the App Server would reject it. Verified live on
+codex-cli 0.162.1 and traecli 0.209.1, for new and resumed threads
+([record](verification/trae-app-server-0.209.1.md#chorus-only-mcp-pre-approval-d8)).
+Two limits apply:
+- Every tool of the server named `chorus` is pre-approved, including write and admin tools. What the woken agent can change in Chorus is therefore bounded only by its API key's permissions, so give a restricted daemon an agent key with only the permissions it needs.
+- The daemon trusts whatever `[mcp_servers.chorus]` points at. Keep that entry pointed at your Chorus MCP endpoint, as `chorus agents add` writes it.
+
+Only the plain `[mcp_servers.chorus]` table header is detected. Inline-table or dotted-key forms are not detected, so for them the override is not sent.
+Put any other MCP rules in the Codex configuration, not in daemon `args`
+(which protect `mcp_servers` overrides). A successful turn exit alone does not mean its MCP
+calls succeeded.
 The verified YOLO-mode smoke also successfully ran Chorus check-in.
 
 Diagnostics report fixed failure classifications without provider payloads,
@@ -635,6 +888,59 @@ warnings. A missing-MCP warning appears once per spawner instance.
 Protocol details and verification evidence are in
 [the protocol contract](verification/codex-app-server-protocol.md) and
 [the integration record](verification/codex-app-server-integration.md).
+
+### TRAE CLI daemon
+
+`chorus daemon --agent trae` (or `"agentType": "trae"` on an `agents[]` entry)
+wakes TRAE CLI through the **same** Codex App Server implementation. Each wake
+launches one isolated `traecli app-server --listen stdio://` process and uses
+the same thread resume, interruption, cleanup and permission-mode mapping
+described above. The **minimum tested version is traecli 0.209.1**. Earlier
+versions are unverified. Differences from Codex:
+
+- Binary `traecli` (override with `CHORUS_TRAE_PATH`); home `TRAE_HOME`
+  (default `~/.trae`; Chorus reads `TRAE_HOME` only, not `TRAECLI_HOME`);
+  config `traecli.toml`.
+- Thread IDs and usage are stored in `~/.chorus/trae-sessions.json` and
+  `~/.chorus/trae-usage.json`, separate from Codex, so threads never cross.
+- Wake errors and daemon connections report `trae` as their source and client type.
+- Per-agent `args` follow the Codex rules (`-m`, `-c key=value`, same protected
+  keys). `--permission-mode` is not used; the daemon applies posture over RPC.
+- traecli runs plugin hooks only after they are trusted. If the hooks are
+  untrusted, a woken TRAE process still runs but skips the SessionStart check-in.
+
+Setup, including the per-agent `TRAE_HOME` requirement, is in
+[CONNECT_TRAE.md](CONNECT_TRAE.md).
+
+### Antigravity CLI (agy) daemon
+
+`chorus daemon --agent agy` (or `"agentType": "agy"` on an `agents[]` entry) wakes
+Google Antigravity CLI headlessly. The **tested version is agy 1.5.25**. Each wake runs
+one turn:
+
+```bash
+agy --input-format stream-json --output-format stream-json [--conversation <id>] [--dangerously-skip-permissions]
+```
+
+- Binary `agy` (override with `CHORUS_AGY_PATH`), cwd = the wake cwd. The prompt is
+  written to stdin as one `{"event":"user","message":{"content":…}}` line and stdin is
+  closed; `-p` is never used (it takes its value as the prompt).
+- The `conversation_id` from the NDJSON stream (`init` → `step_update` → `result`) is
+  stored in `~/.chorus/agy-sessions.json` and resumed with `--conversation <id>` —
+  never `-c`/`--continue`, which would pick the cwd's most recent conversation. An id
+  agy no longer knows starts a fresh conversation.
+- Permission posture: `yolo` passes `--dangerously-skip-permissions`; `chorus` passes no
+  skip flag and exports `CHORUS_PERMISSION_MODE=chorus`, so the plugin's `PreToolUse`
+  hook auto-approves Chorus MCP calls, `read_file` and `send_message` only from a subagent to its own root conversation, and denies the
+  rest. Actions that still need approval are auto-denied headless and logged from
+  `result.denied_actions`.
+- Wake errors, daemon connections and per-turn token usage report `agy` as their source
+  and client type (shown as **Antigravity CLI** in the UI).
+- agy has no `SessionEnd` hook; sessions close on `Stop` or by server-side inactivity,
+  and post-tool reminders arrive on the next model call (`PreInvocation`).
+
+Setup (including model configuration) is in
+[CONNECT_AGY.md](CONNECT_AGY.md).
 
 ---
 
@@ -736,7 +1042,7 @@ lingering enabled, since other user services may rely on it (turn it off yoursel
 with `loginctl disable-linger` if you want).
 
 On a terminal, `install` prompts interactively for the agent backend (Claude Code
-/ Codex / Kiro — Enter accepts the Claude Code default) unless you pass `--agent`
+/ Codex / TRAE CLI / Kiro / … — Enter accepts the Claude Code default) unless you pass `--agent`
 (or export `CHORUS_AGENT`, or already have one stored), then checks the selected
 CLI is on `PATH` and warns if it is missing. Pass `-y` / `--yes` — or run on a
 non-TTY — to skip the prompt and take the default.
@@ -860,7 +1166,7 @@ unattended posture.
 | Restrict the woken agent | `--chorus-only` / `CHORUS_CHORUS_ONLY=1` |
 | Force full autonomy | `--yolo` / `CHORUS_YOLO=1` (also the default) |
 | Verbose per-wake logs | `--verbose` / `CHORUS_VERBOSE=1` |
-| Choose agent backend | `--agent claude-code|codex|kiro` / `CHORUS_AGENT` |
+| Choose agent backend | `--agent claude-code|codex|trae|kiro|pi|agy` / `CHORUS_AGENT` |
 | Point at a `claude` binary | `CHORUS_CLAUDE_PATH=/path/to/claude` |
 | Save credentials | `chorus login` (or interactive on first `chorus daemon`) |
 | Call MCP tools directly | `chorus mcp call|whoami|list` — see [MCP_CLIENT.md](./MCP_CLIENT.md) (reuses these same credentials + `--agent`) |

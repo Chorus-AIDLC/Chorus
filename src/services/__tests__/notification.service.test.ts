@@ -4,6 +4,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const mockPrisma = vi.hoisted(() => ({
   agent: { findFirst: vi.fn() },
   comment: { findMany: vi.fn() },
+  proposal: { findMany: vi.fn() },
+  task: { findMany: vi.fn() },
+  elaborationRound: { findMany: vi.fn() },
   notification: {
     create: vi.fn(),
     findFirst: vi.fn(),
@@ -79,6 +82,9 @@ import {
   getUnreadCount,
   archive,
   emitAgentCheckin,
+  resolveStillPending,
+  getPreferences,
+  updatePreferences,
 } from "@/services/notification.service";
 
 // ===== Helpers =====
@@ -982,5 +988,128 @@ describe("emitAgentCheckin", () => {
         entityUuid: agentUuid,
       })
     );
+  });
+});
+
+// ===== Staleness badge (add-pending-actions-view D8) =====
+
+describe("resolveStillPending", () => {
+  const wait = (uuid: string, action: string, entityType: string, entityUuid: string) => ({
+    uuid, action, entityType, entityUuid,
+  });
+
+  it("issues no query when no notification is wait-type", async () => {
+    const result = await resolveStillPending(companyUuid, [
+      wait("n1", "task_assigned", "task", "t1"),
+      wait("n2", "comment_added", "comment", "c1"),
+    ]);
+    expect(result.size).toBe(0);
+    expect(mockPrisma.proposal.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.task.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.elaborationRound.findMany).not.toHaveBeenCalled();
+  });
+
+  it("proposal_submitted: true while pending, false once it left pending or was deleted", async () => {
+    mockPrisma.proposal.findMany.mockResolvedValue([{ uuid: "p-open" }]);
+    const result = await resolveStillPending(companyUuid, [
+      wait("n-open", "proposal_submitted", "proposal", "p-open"),
+      wait("n-approved", "proposal_submitted", "proposal", "p-approved"),
+    ]);
+    expect(mockPrisma.proposal.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.proposal.findMany).toHaveBeenCalledWith({
+      where: { companyUuid, uuid: { in: ["p-open", "p-approved"] }, status: "pending" },
+      select: { uuid: true },
+    });
+    expect(result.get("n-open")).toBe(true);
+    expect(result.get("n-approved")).toBe(false);
+  });
+
+  it("task_submitted_for_verify: true while to_verify, false after verify/reopen (one batched query)", async () => {
+    mockPrisma.task.findMany.mockResolvedValue([{ uuid: "t-open" }]);
+    const result = await resolveStillPending(companyUuid, [
+      wait("n1", "task_submitted_for_verify", "task", "t-open"),
+      wait("n2", "task_submitted_for_verify", "task", "t-done"),
+      wait("n3", "task_submitted_for_verify", "task", "t-open"),
+    ]);
+    expect(mockPrisma.task.findMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.task.findMany).toHaveBeenCalledWith({
+      where: { companyUuid, uuid: { in: ["t-open", "t-done"] }, status: "to_verify" },
+      select: { uuid: true },
+    });
+    expect(result.get("n1")).toBe(true);
+    expect(result.get("n2")).toBe(false);
+    expect(result.get("n3")).toBe(true);
+  });
+
+  it("elaboration_requested: follows the idea's LATEST round status", async () => {
+    mockPrisma.elaborationRound.findMany.mockResolvedValue([
+      { ideaUuid: "i-open", roundNumber: 1, status: "answered" },
+      { ideaUuid: "i-open", roundNumber: 2, status: "pending_answers" },
+      { ideaUuid: "i-answered", roundNumber: 2, status: "validated" },
+      { ideaUuid: "i-answered", roundNumber: 1, status: "pending_answers" },
+    ]);
+    const result = await resolveStillPending(companyUuid, [
+      wait("n-open", "elaboration_requested", "idea", "i-open"),
+      wait("n-answered", "elaboration_requested", "idea", "i-answered"),
+      wait("n-none", "elaboration_requested", "idea", "i-no-rounds"),
+    ]);
+    expect(mockPrisma.elaborationRound.findMany).toHaveBeenCalledTimes(1);
+    expect(result.get("n-open")).toBe(true);
+    expect(result.get("n-answered")).toBe(false);
+    expect(result.get("n-none")).toBe(false);
+  });
+
+  it("ignores a wait action whose entityType does not match its source", async () => {
+    const result = await resolveStillPending(companyUuid, [
+      wait("n1", "task_submitted_for_verify", "idea", "i1"),
+    ]);
+    expect(result.size).toBe(0);
+    expect(mockPrisma.task.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("list stillPending projection", () => {
+  it("adds stillPending only to wait-type notifications and never touches read state", async () => {
+    const waiting = makeNotifRecord({ uuid: "n-wait", action: "task_submitted_for_verify", entityUuid: "t-1" });
+    const stale = makeNotifRecord({ uuid: "n-stale", action: "proposal_submitted", entityType: "proposal", entityUuid: "p-1" });
+    const plain = makeNotifRecord({ uuid: "n-plain", action: "task_assigned" });
+    mockPrisma.notification.findMany.mockResolvedValue([waiting, stale, plain]);
+    mockPrisma.notification.count.mockResolvedValue(3);
+    mockPrisma.task.findMany.mockResolvedValue([{ uuid: "t-1" }]);
+    mockPrisma.proposal.findMany.mockResolvedValue([]);
+
+    const result = await list({ companyUuid, recipientType: "user", recipientUuid });
+
+    const byUuid = new Map(result.notifications.map((n) => [n.uuid, n]));
+    expect(byUuid.get("n-wait")?.stillPending).toBe(true);
+    expect(byUuid.get("n-stale")?.stillPending).toBe(false);
+    expect(byUuid.get("n-plain")).not.toHaveProperty("stillPending");
+    expect(byUuid.get("n-stale")?.readAt).toBeNull();
+    expect(mockPrisma.notification.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe("pendingDigest preference", () => {
+  const prefRow = {
+    uuid: "pref-1", companyUuid, ownerType: "user", ownerUuid: recipientUuid,
+    taskAssigned: true, taskStatusChanged: true, taskVerified: true, taskReopened: true,
+    proposalSubmitted: true, proposalApproved: true, proposalRejected: true, ideaClaimed: true,
+    commentAdded: true, elaborationRequested: true, elaborationAnswered: true, mentioned: true,
+    pendingDigest: true,
+  };
+
+  it("getPreferences exposes pendingDigest (default on)", async () => {
+    mockPrisma.notificationPreference.findUnique.mockResolvedValue(prefRow);
+    const prefs = await getPreferences(companyUuid, "user", recipientUuid);
+    expect(prefs.pendingDigest).toBe(true);
+  });
+
+  it("updatePreferences persists and returns pendingDigest", async () => {
+    mockPrisma.notificationPreference.upsert.mockResolvedValue({ ...prefRow, pendingDigest: false });
+    const prefs = await updatePreferences(companyUuid, "user", recipientUuid, { pendingDigest: false });
+    expect(mockPrisma.notificationPreference.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ update: { pendingDigest: false } }),
+    );
+    expect(prefs.pendingDigest).toBe(false);
   });
 });

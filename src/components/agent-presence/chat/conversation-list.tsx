@@ -16,7 +16,7 @@
 // relative `lastTurnAt`. Reuses the warm-deck vocabulary + the StatusDot pulse.
 
 import { useTranslations } from "next-intl";
-import { MessageCirclePlus, PauseCircle, Sparkles, TriangleAlert } from "lucide-react";
+import { MessageCirclePlus, PauseCircle, Sparkles, SquareTerminal, TriangleAlert } from "lucide-react";
 import { AgentAvatar } from "@/components/ui/agent-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -32,6 +32,7 @@ import {
 import { useNowTick, useRelativeTime } from "../hooks";
 import type { SessionTarget } from "../send-instruction-box";
 import type { SessionExecStatus } from "./session-execution";
+import { conversationKey, groupConversationRows } from "./conversation-groups";
 
 // One selectable agent for the Select: its uuid + a display name resolved from the
 // connection list (the session list carries no agentName).
@@ -50,12 +51,24 @@ export interface ConversationRow {
   title: string;
   ideaAnchored: boolean;
   status: SessionExecStatus;
+  // cli-agent-session-sync D7: a terminal (`chorus agents run`) holds this conversation
+  // right now (live CLI lease). Takes precedence over the daemon execution status.
+  inTerminal?: boolean;
 }
 
 // The per-conversation status indicator: a running pulse (terracotta), a paused glyph
 // for a user-interrupt, an alert glyph for a crash/error, or a quiet idle dot. This is
 // the SESSION's state, so two conversations on the same agent can read differently.
-function SessionStatusIndicator({ status }: { status: SessionExecStatus }) {
+function SessionStatusIndicator({
+  status,
+  inTerminal = false,
+}: {
+  status: SessionExecStatus;
+  inTerminal?: boolean;
+}) {
+  if (inTerminal) {
+    return <SquareTerminal aria-hidden className="h-3.5 w-3.5 text-primary" />;
+  }
   if (status === "running") {
     return (
       <span aria-hidden className="relative inline-flex h-2.5 w-2.5 items-center justify-center">
@@ -68,10 +81,10 @@ function SessionStatusIndicator({ status }: { status: SessionExecStatus }) {
     return <PauseCircle aria-hidden className="h-3.5 w-3.5 text-[#B45309] dark:text-[#E0A34E]" />;
   }
   if (status === "error") {
-    return <TriangleAlert aria-hidden className="h-3.5 w-3.5 text-[#DC2626] dark:text-[#F08078]" />;
+    return <TriangleAlert aria-hidden className="h-3.5 w-3.5 text-destructive" />;
   }
   // Idle: a quiet flat dot (no pulse) so the row still has a leading marker.
-  return <span aria-hidden className="h-2 w-2 rounded-full bg-[#D7D2C9] dark:bg-[#2a2822]" />;
+  return <span aria-hidden className="h-2 w-2 rounded-full bg-muted-foreground/40" />;
 }
 
 function Row({
@@ -79,18 +92,21 @@ function Row({
   selected,
   onSelect,
   nowMs,
+  child = false,
 }: {
   row: ConversationRow;
   selected: boolean;
   onSelect: () => void;
   nowMs: number;
+  child?: boolean;
 }) {
   const t = useTranslations("daemonChat");
   const formatRelative = useRelativeTime();
   // A short status word under the title when the conversation is not idle, so the
   // indicator's meaning is never icon-only (accessible + scannable).
-  const statusLabel =
-    row.status === "running"
+  const statusLabel = row.inTerminal
+    ? t("statusInTerminal")
+    : row.status === "running"
       ? t("running")
       : row.status === "interrupted"
         ? t("statusInterrupted")
@@ -102,9 +118,11 @@ function Row({
       variant="ghost"
       onClick={onSelect}
       aria-current={selected ? "true" : undefined}
+      data-conversation-key={conversationKey(row.session)}
+      data-session-status={row.inTerminal ? "terminal" : row.status ?? "idle"}
       className={`relative h-auto w-full justify-start gap-0 rounded-none px-0 py-0 text-left transition-colors ${
         selected
-          ? "bg-[#FBF4EF] dark:bg-[#221e1b] hover:bg-[#FBF4EF] dark:hover:bg-[#26241f]"
+          ? "bg-accent hover:bg-accent"
           : "bg-card hover:bg-background"
       }`}
     >
@@ -114,9 +132,9 @@ function Row({
           className="absolute inset-y-0 left-0 w-[3px] bg-primary"
         />
       )}
-      <span className="flex w-full items-center gap-3 px-4 py-3.5">
+      <span className={`flex w-full items-center gap-3 py-3.5 ${child ? "pl-8 pr-4" : "px-4"}`}>
         <span className="flex w-2.5 shrink-0 justify-center">
-          <SessionStatusIndicator status={row.status} />
+          <SessionStatusIndicator status={row.status} inTerminal={row.inTerminal} />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
@@ -137,10 +155,10 @@ function Row({
             {statusLabel && (
               <span
                 className={`text-[10px] font-semibold uppercase tracking-wide ${
-                  row.status === "running"
+                  row.inTerminal || row.status === "running"
                     ? "text-primary"
                     : row.status === "error"
-                      ? "text-[#DC2626] dark:text-[#F08078]"
+                      ? "text-destructive"
                       : "text-[#B45309] dark:text-[#E0A34E]"
                 }`}
               >
@@ -268,8 +286,8 @@ export function ConversationList({
           aria-current={composing ? "true" : undefined}
           className={`h-9 w-full justify-center gap-1.5 rounded-lg text-[13px] font-medium ${
             composing
-              ? "bg-primary text-white hover:bg-[#B56A44]"
-              : "border border-[#E5D2C2] dark:border-[#33302a] bg-[#FBF4EF] dark:bg-[#221e1b] text-primary hover:bg-[#F6E9DF] dark:hover:bg-[#26241f]"
+              ? "bg-primary text-primary-foreground hover:bg-primary/90"
+              : "border border-border bg-accent text-primary hover:bg-accent/80"
           }`}
         >
           <MessageCirclePlus className="h-4 w-4" aria-hidden />
@@ -296,7 +314,7 @@ export function ConversationList({
             </span>
           )}
         </div>
-        <div className="h-px w-full bg-[#EFEBE4] dark:bg-[#201e1b]" />
+        <div className="h-px w-full bg-border" />
         {loading ? (
           // Loading: skeleton placeholder rows, shaped like real rows, INSTEAD of the
           // empty state — so an in-flight load is never mistaken for an empty list.
@@ -308,7 +326,7 @@ export function ConversationList({
               <div key={idx}>
                 <SkeletonRow />
                 {idx < SKELETON_ROW_COUNT - 1 && (
-                  <div className="h-px w-full bg-[#F2EEE7] dark:bg-[#201e1a]" />
+                  <div className="h-px w-full bg-border" />
                 )}
               </div>
             ))}
@@ -324,16 +342,36 @@ export function ConversationList({
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-            {rows.map((row, idx) => (
-              <div key={row.session.uuid}>
-                <Row
-                  row={row}
-                  selected={selectedSessionUuid === row.session.uuid}
-                  onSelect={() => onSelectSession(row.session.uuid)}
-                  nowMs={nowMs}
-                />
-                {idx < rows.length - 1 && (
-                  <div className="h-px w-full bg-[#F2EEE7] dark:bg-[#201e1a]" />
+            {groupConversationRows(rows).map((group) => (
+              <div key={group.key} data-idea-group={group.ideaUuid ?? undefined} className="border-b border-border last:border-b-0">
+                {group.parents.length === 0 && group.ideaUuid && (
+                  <div className="flex items-center gap-2 bg-muted/50 px-4 py-3 text-[13px] font-semibold text-foreground">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="truncate">{group.ideaTitle ?? t("conversationIdea", { id: group.ideaUuid.slice(0, 8) })}</span>
+                  </div>
+                )}
+                {group.parents.map((row) => (
+                  <Row
+                    key={row.session.uuid}
+                    row={row}
+                    selected={selectedSessionUuid === row.session.uuid}
+                    onSelect={() => onSelectSession(row.session.uuid)}
+                    nowMs={nowMs}
+                  />
+                ))}
+                {group.children.length > 0 && (
+                  <div className="ml-4 border-l border-border" data-testid="child-conversations">
+                    {group.children.map((row) => (
+                      <Row
+                        key={conversationKey(row.session)}
+                        row={row}
+                        child
+                        selected={selectedSessionUuid === row.session.uuid}
+                        onSelect={() => onSelectSession(row.session.uuid)}
+                        nowMs={nowMs}
+                      />
+                    ))}
+                  </div>
                 )}
               </div>
             ))}
@@ -344,7 +382,7 @@ export function ConversationList({
                   size="sm"
                   onClick={onLoadMore}
                   disabled={loadingMore}
-                  className="h-8 w-full rounded-lg text-[12px] font-medium text-primary hover:bg-[#FBF4EF] dark:hover:bg-[#26241f] hover:text-primary"
+                  className="h-8 w-full rounded-lg text-[12px] font-medium text-primary hover:bg-accent hover:text-primary"
                 >
                   {loadingMore ? t("loadingMore") : t("loadMore")}
                 </Button>

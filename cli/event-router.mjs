@@ -10,7 +10,28 @@ const ACTION_TO_TURN_TRIGGER = {
   idea_creation_requested: "idea_creation_requested", research_requested: "research_requested",
   task_reopened: "task_assigned", task_verified: "task_assigned", idea_claimed: "task_assigned",
   proposal_approved: "task_assigned", proposal_rejected: "task_assigned",
+  // add-swarm-run-single-agent: the main agent's completion wake (a persisted
+  // notification turn), and one worker attempt (payload-only turn, never a notification).
+  swarm_run_completed: "swarm_run_completed", swarm_worker: "swarm_worker",
+  // simplify-swarm-goal-entry: the main agent's goal-request wake (plan + launch or decline).
+  swarm_requested: "swarm_requested",
 };
+// Swarm worker attempts arrive only as payload-carrying pending turns (deliver_turn /
+// backfill). Execution is the daemon's swarm worker path; a router without one
+// (`opts.dispatchSwarmWorker`) leaves the turn pending instead of waking a normal session.
+const SWARM_WORKER_TRIGGER = "swarm_worker";
+const SWARM_ANCHOR_RE = /^swarm:([^:\s]+):([1-9]\d*)$/;
+
+/** Validate the server→daemon swarm attempt contract; returns the payload's `swarm` or null. */
+export function parseSwarmWorkerTurn(pending) {
+  const swarm = pending?.operationPayload?.swarm;
+  const anchor = SWARM_ANCHOR_RE.exec(pending?.sessionId ?? "");
+  if (!anchor || !swarm || typeof swarm !== "object" || swarm.version !== 1) return null;
+  if (swarm.sessionId !== pending.sessionId || swarm.workerUuid !== anchor[1] || String(swarm.attempt) !== anchor[2]) return null;
+  if (!nonempty(swarm.runUuid) || !nonempty(swarm.attemptUuid) || !["readonly", "writable"].includes(swarm.mode)) return null;
+  if (pending.directIdeaUuid != null && swarm.rootIdeaUuid !== pending.directIdeaUuid) return null;
+  return swarm;
+}
 const nonempty = (value) => typeof value === "string" && value.length > 0;
 
 export class EventRouter {
@@ -20,6 +41,7 @@ export class EventRouter {
     this.queue = opts.queue;
     this.wakeActions = opts.wakeActions;
     this.getConnectionUuid = opts.getConnectionUuid ?? (() => null);
+    this.dispatchSwarmWorker = opts.dispatchSwarmWorker ?? null;
     this.logger = opts.logger ?? NOOP_LOGGER;
     this.seen = opts.seen ?? new Set();
     this.acceptedAliases = new Map();
@@ -202,6 +224,7 @@ export class EventRouter {
 
   #transport(source) {
     return {
+      ...(typeof source.sessionId === "string" ? { sessionId: source.sessionId } : {}),
       ...(typeof source.runtimeCwd === "string" ? { runtimeCwd: source.runtimeCwd } : {}),
       ...(typeof source.targetConnectionUuid === "string" ? { targetConnectionUuid: source.targetConnectionUuid } : {}),
       ...(source.suppressWake === true ? { suppressWake: true } : {}),
@@ -250,6 +273,7 @@ export class EventRouter {
     const keys = [`turn:${pending.turnUuid}`, ...(notification ? [notification.uuid] : [])];
     return this.#track(keys, scope, pending, () => {
       if (OPERATION_ACTIONS.has(pending.trigger)) return this.#dispatchOperation(pending, scope);
+      if (pending.trigger === SWARM_WORKER_TRIGGER) return this.#dispatchSwarmWorker(pending, scope);
       if (pending.trigger === "human_instruction") {
         const instruction = typeof pending.promptText === "string" ? pending.promptText.trim() : "";
         if (!instruction) {
@@ -302,6 +326,18 @@ export class EventRouter {
     };
     const key = `idea:${pending.directIdeaUuid}`;
     return this.#enqueue(notification, { key, rootIdeaUuid: pending.directIdeaUuid, directIdeaUuid: pending.directIdeaUuid }, scope, pending, true);
+  }
+
+  #dispatchSwarmWorker(pending, scope) {
+    const swarm = parseSwarmWorkerTurn(pending);
+    if (!swarm) {
+      this.logger.warn(`[Chorus] swarm worker turn ${pending.turnUuid} has an invalid payload — left pending`);
+      return { status: "blocked", reason: "invalid_swarm_payload" };
+    }
+    if (!this.dispatchSwarmWorker) return { status: "blocked", reason: "swarm_worker_unsupported" };
+    const invalid = this.#guard(scope, pending);
+    if (invalid) return invalid;
+    return this.dispatchSwarmWorker({ ...pending, swarm, key: `session:${pending.sessionId}` });
   }
 
   async #resolveAndEnqueue(notification, scope, transport) {

@@ -18,6 +18,8 @@ Agents may use a **role preset** (`developer_agent`, `pm_agent`, `admin_agent`) 
 
 Discovery and collaboration tools (`chorus_get_*`, `chorus_list_*`, `chorus_checkin`, `chorus_search*`, comments, elaboration answers, session management, `chorus_create_tasks`, `chorus_update_task`) are **public** and registered for every preset — they are listed under "Public Tools" and "Session Tools" below without a Required Permission row. Commenting requires the target resource's `read` capability plus project `editor` access; answering elaboration similarly requires `idea:read` plus project `editor`. Thus `developer_agent` can participate without `idea:write`, `proposal:write`, or `document:write`. Public task creation/update still requires `task:write`, and reads/searches are filtered by resource read capabilities.
 
+Exception to the discovery-tool visibility shorthand: `chorus_get_project_team` requires `project:read`, plus project `viewer` access and personal-owner scoping at read time. Team membership never grants permissions or project access.
+
 > Note: `chorus_create_tasks` and `chorus_update_task` field edits are public because handler-level assignee / authorship guards enforce who can actually mutate state. Operational status transitions (`in_progress`, `to_verify`) still require the caller to be the task's assignee at the service layer — the permission gate is about tool visibility, not operation authorization.
 
 ### Gated Tool → Required Permission Matrix
@@ -26,6 +28,10 @@ The following table summarizes every permission-gated MCP tool. Each tool has ex
 
 | Tool | Required Permission |
 |------|---------------------|
+| `chorus_get_project_team` | `project:read` |
+| `chorus_get_idea_team_context` | `idea:read` |
+| `chorus_recommend_team_agent` | `idea:read` |
+| `chorus_delegate_team_product` | `idea:write` |
 | `chorus_claim_idea` | `idea:write` |
 | `chorus_release_idea` | `idea:write` |
 | `chorus_move_idea` | `idea:write` |
@@ -72,6 +78,17 @@ The following table summarizes every permission-gated MCP tool. Each tool has ex
 | `chorus_admin_delete_task` | `task:admin` |
 | `chorus_admin_delete_idea` | `idea:admin` |
 | `chorus_admin_delete_document` | `document:admin` |
+| `chorus_swarm_propose_plan` | `task:write` |
+| `chorus_swarm_update_plan` | `task:write` |
+| `chorus_swarm_launch` | `task:write` |
+| `chorus_swarm_get_run` | `task:read` |
+| `chorus_swarm_list_events` | `task:read` |
+| `chorus_swarm_get_deliveries` | `task:read` |
+| `chorus_swarm_cancel` | `task:write` |
+| `chorus_swarm_finalize` | `task:write` |
+| `chorus_swarm_list_executors` | `task:write` |
+
+The swarm worker tools (`chorus_swarm_worker_context`, `chorus_swarm_heartbeat`, `chorus_swarm_progress`, `chorus_swarm_deliver`) are not permission-gated: they exist only for a swarm worker token (`chw_`). See [Swarm Tools](#swarm-tools).
 
 ### Legacy Role → Tool Set View
 
@@ -104,7 +121,7 @@ Agents can filter results by project(s) using HTTP headers during MCP connection
 ### Affected Tools
 
 The following tools respect project filtering:
-- `chorus_checkin` - Returns filtered assignments
+- `chorus_checkin` - Returns filtered `activeProjects` counts and personal `projectTeams` for active/request-scoped projects
 - `chorus_get_my_assignments` - Returns filtered idea/task tracker (grouped by project)
 
 ### Usage Example
@@ -200,7 +217,7 @@ The Agent-level **AgentSession** model (used for swarm-mode observability via `c
 
 ### Client surfaces
 
-Chorus ships **six first-class agent-runtime plugin surfaces** that all speak to this same `/api/mcp` endpoint, plus a runtime-agnostic standalone skill for any other MCP-capable client:
+Chorus ships **seven first-class agent-runtime plugin surfaces** that all speak to this same `/api/mcp` endpoint, plus a runtime-agnostic standalone skill for any other MCP-capable client:
 
 All surfaces are configured with the one-command CLI — install it globally, then run `chorus agents add`: `npm install -g @chorus-aidlc/chorus` then `chorus agents add` (see each CONNECT guide). The legacy per-agent `curl … | bash` installers (`public/install-{codex,opencode,kiro}.sh`, `public/dsh-credentials.sh`) are retired to deprecation stubs that point to `chorus agents add`.
 
@@ -210,6 +227,7 @@ All surfaces are configured with the one-command CLI — install it globally, th
 4. **Kiro CLI** — `public/kiro-plugin/.kiro/` template tree, installed by `chorus agents add` (native cross-platform file-template; global `~/.kiro/` or `<cwd>/.kiro/`). See [CONNECT_KIRO.md](./CONNECT_KIRO.md).
 5. **dsh** — public npm bundle `@chorus-aidlc/chorus-dsh`, installed into a dsh profile with `dsh plugin --profile <name> add` (orchestrated by `chorus agents add`). See [CONNECT_DSH.md](./CONNECT_DSH.md). (Unattended daemon wakes via `--agent dsh` are temporarily offline.)
 6. **Hermes Agent** — `packages/chorus-hermes/` (a native plugin `chorus/` + a portable MCP package `chorus-mcp/`), installed from GitHub pinned to the release tag's commit SHA by `chorus agents add --agents hermes`. Scheduled online through its own gateway platform (client type `hermes`), not the daemon. See [CONNECT_HERMES.md](./CONNECT_HERMES.md).
+7. **Antigravity CLI (agy)** — `public/agy-plugin/` (skills, read-only reviewer agents, hooks; no plugin MCP config), installed by `chorus agents add --agents agy` via `agy plugin install`, with the Chorus MCP server registered globally via `agy mcp add`. Wakeable by the daemon (`--agent agy`, client type `agy`). See [CONNECT_AGY.md](./CONNECT_AGY.md).
 
 For any other MCP-capable agent (Cursor, Continue, custom), see the standalone skill at `public/skill/` and [CONNECT_OTHER_AGENTS.md](./CONNECT_OTHER_AGENTS.md).
 
@@ -221,7 +239,7 @@ Tools available to all Agents.
 
 ### chorus_checkin
 
-**Description**: Agent check-in. Returns agent identity (including owner info), the resource-aggregated effective permission set, an `activeProjects` distribution (which projects the agent is advancing ideas in + an active-idea count per project — not a per-idea list), and a notification summary. Recommended at session start. Side effects: updates `agent.lastActiveAt`, emits the first-checkin notification to the owner once, and marks the 5 returned recent notifications as read.
+**Description**: Agent check-in. Returns agent identity (including owner info), the resource-aggregated effective permission set, an `activeProjects` distribution (which projects the agent is advancing ideas in + an active-idea count per project — not a per-idea list), a separate owner-private `projectTeams` map, and a notification summary. Recommended at session start. Side effects: updates `agent.lastActiveAt`, emits the first-checkin notification to the owner once, and marks the 5 returned recent notifications as read.
 
 **Project Filtering**: Results can be filtered by project using HTTP headers during MCP connection:
 - `X-Chorus-Project`: Single or multiple project UUIDs (comma-separated)
@@ -251,6 +269,9 @@ Tools available to all Agents.
   "activeProjects": {
     "<project-uuid>": { "name": "Project name", "activeIdeaCount": 2 }
   },
+  "projectTeams": {
+    "<project-uuid>": null
+  },
   "notifications": {
     "unread": 0,
     "recent": []
@@ -259,6 +280,8 @@ Tools available to all Agents.
 ```
 
 `activeProjects` is a location map — which projects the agent is advancing ideas in and how many active ideas each holds — NOT a per-idea list. "Active" = assigned to the agent (or its instance/owner), not `closed`, not rolled-up `done`; the count is derived uncapped from the same computation `chorus_get_my_assignments` uses. For per-idea detail (titles, UUIDs, derived status, `parentUuid`, proposal/task counts), call `chorus_get_my_assignments`. (Working-style guidance is injected by each harness's session-start hook, not returned in this payload.)
+
+`projectTeams` is a separate map keyed by project UUID, bounded to the union of `activeProjects` keys and request-scoped projects resolved from the headers above, subject to `project:read` and project `viewer` checks. Each value is the calling agent owner's `ProjectAgentTeamDto` or `null` when no personal configuration exists; it is not a `{team: ...}` wrapper. Request-scoped projects can appear even with no active Ideas. With no request scope, this does not enumerate every company project. Ownerless agents receive `{}`; no other user's configuration or template metadata is exposed. This addition leaves `activeProjects` counts and existing guidance unchanged. Use `chorus_get_project_team({projectUuid})` for a direct read outside this bounded set.
 
 > The legacy 0.6.x shape (`roles: ["developer"]`, `assignments`, `pending`) was replaced in 0.6.6 by a project-grouped idea tracker and in 0.7.0 by the resource-aggregated `permissions` object. In 0.17.0 the checkin idea surface became `activeProjects` (a project→count distribution) + `guidance`; the full per-idea list now lives only in `chorus_get_my_assignments`. The old fields are no longer returned.
 
@@ -292,6 +315,74 @@ Tools available to all Agents.
 
 A project the caller cannot see returns the same `Project not found` error as a nonexistent UUID.
 
+### chorus_get_project_team
+
+**Description**: Read the calling agent owner's personal Team configuration for one project. This is a detail read, not a paginated collection, and may target a project outside checkin's active/request-scoped set.
+
+**Required Permission**: `project:read`, plus at least project `viewer` access. The owner is resolved from authenticated agent identity, never from an input parameter. Configuration is private to the `(projectUuid, ownerUuid)` pair within the company; project administrators cannot bypass ownership. Hidden projects use the normal not-found response without foreign metadata.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| projectUuid | string | Yes | Project UUID |
+
+**Output**: `{ "team": ProjectAgentTeamDto | null }`. An accessible project with no personal binding returns `{ "team": null }`; ownerless agents also receive `{ "team": null }`, never another user's Team. Source of truth: `src/types/project-agent-team.ts`.
+
+| DTO field | Type | Description |
+|-----------|------|-------------|
+| projectUuid | string | Project UUID |
+| templateUuid | string \| null | Owned template UUID; null after template deletion |
+| templateName | string | Template display name, retained for a frozen configuration |
+| frozen | boolean | Template deletion froze the last effective memberships; current eligibility is still checked |
+| revision | number | Configuration revision; treat as opaque, not as assignment authority |
+| overrides | Partial<Record<Role, string[]>> | Whole-role overrides using agent UUIDs; an absent role inherits, `[]` explicitly empties it |
+| roles | Record<Role, ProjectTeamMember[]> | All four role arrays: `product`, `development`, `review`, `lead`; agents may hold multiple roles |
+| myRoles | Role[] | Only the calling agent's currently eligible memberships, not all bound roles |
+| handoffWarning | object \| null | Optional warning state: `{ agentUuid, agentName: string \| null, reason: "removed_from_lead" \| "ineligible" \| "deleted" }` for the previous confirmed recipient; null when there is no warning |
+
+Each `ProjectTeamMember` contains `agentUuid`, `agentName`, `eligible`, `missingPermissions: string[]`, `hasProjectAccess`, `online`, and `activeCount`. Eligibility requires same-company personal ownership, the role's minimum permissions and project collaboration access (`editor`, including reviewers). Retained members that lose permissions/access remain visible as ineligible with explanations; deleted/foreign agents are filtered out. `online` and `activeCount` describe connectivity/load, not eligibility: an offline agent can still be eligible.
+
+Team roles grant **no permissions or project access**. All roles may be empty, preserving the manual workflow. Saving, overriding, template changes/deletion and unbinding never automatically assign/reassign Ideas or Tasks or undo prior assignments. A `handoffWarning` remains relevant even if another eligible lead exists; it calls for explicit human repair, not automatic reassignment.
+
+**Human UI/REST only**: Binding, whole-role overrides/reset and unbinding use the personal project Team UI or human-session `PUT`/`DELETE /api/projects/:uuid/team`. Handoff uses human-session `POST /api/projects/:uuid/team/handoff`: select one owned eligible lead, preview with `{leadAgentUuid, preview: true}`, then confirm with `{leadAgentUuid, confirmationToken}`. It requires editor access and applicable assignment authority; viewer access suffices only for personal configuration. Only unfinished project Ideas currently assigned to the user or their owned agents/instances qualify, regardless of creator; unassigned, foreign-assigned and derived-done Ideas are excluded. Stale/tampered previews require a fresh preview with no partial changes. Handoff preserves lifecycle and Task execution/assignments. These are **not new MCP write tools**; agent keys cannot write Team configuration or confirm this handoff.
+
+### Idea Team orchestration (Agent Team ③–④)
+
+Team management is **derived, not stored**: an Idea is Team-managed when its logical agent assignee A was assigned by A's owner (a human) after the owner bound a personal Team to the project, or — for a child Idea — by one of the owner's agents under a managed parent Idea of the same owner. A is that Idea's **orchestrator**; it does not need to be in the Team's lead role. Creation, self-claim, assignment by anyone else, assignment before the Team was bound, and unbinding all keep (or return to) the legacy workflow. Reassigning a parent does not stop already-assigned managed children.
+
+The Team decides **who does which work** (product, development and review), the same with or without YOLO. Existing action permissions and linked Idea gates still apply; human-confirmed YOLO only decides whether proposal approval needs a human. Team review PASS gates are a prompt-enforced protocol, not new server-side VERDICT enforcement.
+
+Lifecycle handoffs (proposal submitted / approved, task submitted for verification) wake the orchestrator with a `mentioned` notification. Each wake should re-read `chorus_get_idea_team_context` before acting.
+
+#### chorus_get_idea_team_context
+**Input**: `{ ideaUuid }`. **Output**: `{ ideaUuid, managed, state: "active"|"paused"|"unmanaged", reason, orchestrator, yolo, routing }`. `routing` (owner, product delegate, Team roles) is returned only to the Team owner and the owner's agents.
+
+#### chorus_recommend_team_agent
+**Input**: `{ ideaUuid, role: "product"|"development"|"review", taskUuid?, proposalUuid? }`. **Output**: `{ decision: "recommended"|"lead_decision"|"manual"|"paused", agentUuid, candidates, reason }`. Owner-private; does not assign or wake. Only the current active orchestrator dispatches managed reviews; a recommendation grants no permissions.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| ideaUuid | string (UUID) | Yes | Source Idea whose live Team context governs routing |
+| role | enum | Yes | `product`, `development` or `review` |
+| taskUuid | string (UUID) | No | Related Task; for review, selects task review |
+| proposalUuid | string (UUID) | No | Related Proposal; for review, selects proposal review |
+
+**Review target resolution:** `taskUuid` only → that task; `proposalUuid` only → that proposal; neither → the Idea itself (whole-change review). Both targets return **400** (`Supply at most one of taskUuid and proposalUuid`). A task not belonging to the Idea returns **403** (`Task does not belong to this Idea`); a foreign/non-source proposal returns **403** (`Proposal does not belong to this Idea`). Membership follows all source Ideas through proposal inputs, including document-input ancestry, not just the first input.
+
+**Review recommendation order:**
+1. Unmanaged Ideas return `manual` with reason `unmanaged`; paused Ideas return `paused` with their current state reason. These paths are unchanged.
+2. Keep eligible review members, then online members. Nobody is excluded: the developer, proposal author and orchestrator can be recommended.
+3. No eligible online member (empty role, all ineligible or all offline) → `recommended`, `agentUuid` = current orchestrator, `candidates: []`, reason **`review_orchestrator_subagent_fallback`**. This differs deliberately from product/development: the orchestrator runs the matching reviewer sub-agent in the same turn, with no roster eligibility/liveness requirement for this fallback.
+4. Find the target's latest valid **agent-authored** comment with a line matching `/^VERDICT: (PASS WITH NOTES|PASS|FAIL)\b/m`. Human comments and mid-line forwarded verdicts do not count. If its author is an eligible online review member, recommend that agent with **`rereview_affinity`**; if the author is the current orchestrator outside the online roster, recommend the orchestrator with the same reason (its sub-agent reviewed previously).
+5. Otherwise choose minimum `activeCount`: a unique candidate returns `recommended` with `minimum_load`; a tie returns `lead_decision` with `equal_candidates`, for the current orchestrator to resolve among `candidates`.
+
+Product/development behavior is unchanged: eligible → online, development reopen affinity → minimum load → dependency affinity → `lead_decision` on ties. Their empty/ineligible and offline cases retain manual handling (`role_empty_or_ineligible`, `role_offline`) or their eligible-online orchestrator fallback; do not apply the review fallback to those roles.
+
+**Dispatch protocol:** self → fresh matching reviewer sub-agent now; another agent → one review-request comment on the target mentioning the reviewer, then end the turn. Requests/forwarded findings never start a line with `VERDICT:`. For VERDICT mention recipients, current-round approval/verification gates, last-task aggregate review, stable finding IDs, the 3-round cap and no acknowledgement-only mentions, see [Team review routing](../public/chorus-plugin/skills/orchestrate/SKILL.md#team-review-routing).
+
+#### chorus_delegate_team_product
+**Input**: `{ ideaUuid, agentUuid }`. The current orchestrator (or the Team owner) delegates elaboration and proposal authoring to an eligible product member and @mentions it. The delegate may start elaboration and create/submit the Idea's proposal; it cannot claim/release/reassign the Idea, resolve elaboration, approve or verify. Reassigning the Idea revokes the delegation.
+
 ### chorus_get_ideas
 
 **Description**: Get the list of Ideas for a project. Each row includes `reportCount` — number of completion reports for the idea — plus lineage fields `parentUuid` (the single-parent edge, or null) and `childCount` (number of **direct** children, for the `+N derived` rollup). Build the lineage forest client-side from `parentUuid`.
@@ -323,7 +414,9 @@ A project the caller cannot see returns the same `Project not found` error as a 
 |-----------|------|----------|-------------|
 | ideaUuid | string | Yes | Idea UUID |
 
-**Output**: Idea details JSON, with `reports: DocumentResponse[]` (full Markdown content, sorted by `createdAt` desc; empty when none), `references: ReferenceArtifact[]` (inline reference artifacts linked to the idea, oldest-first; empty when none), `parent`, `children[]`, and `descendantUuids[]` lineage fields.
+**Output**: Idea details JSON, with `reports: DocumentResponse[]` (full Markdown content, sorted by `createdAt` desc; empty when none), `references: ReferenceArtifact[]` (inline reference artifacts linked to the idea, oldest-first; empty when none), `parent`, `children[]`, and `descendantUuids[]` lineage fields. It also carries the server-computed `derivedStatus` (`todo` / `in_progress` / `human_conduct_required` / `done`) and `badgeHint` — the same computation as the tracker and dashboard (`ideaService.getIdeaWithDerivedStatus`): the union of the idea's approved-proposal tasks and Quick Tasks linked directly via `Task.ideaUuid`; a theme with children rolls up from its children (plus `childProgress`).
+
+> Plugin post-verify hooks (Claude Code, Codex/TRAE, Kiro, Hermes) gate the whole-Idea code-review gateway on `derivedStatus == "done"`, so a mixed idea (proposal tasks + linked Quick Tasks) only triggers the final review once both sides are complete. Older servers without the field fall back to the hooks' own task-count check.
 
 > Entity → root-idea lineage resolution is **not** an MCP tool. It is a standalone REST endpoint, `GET /api/entities/{type}/{uuid}/root-idea`, callable with any valid auth (including an agent API key) — see `docs/API.md` / the route at `src/app/api/entities/[type]/[uuid]/root-idea/`.
 
@@ -377,7 +470,7 @@ A project the caller cannot see returns the same `Project not found` error as a 
 | section | string | No | One of `basic` \| `documents` \| `tasks` \| `full`. Default `basic`. |
 
 **Sections**:
-- `basic` (default): proposal metadata + a lightweight index of the drafts — `documentDraftIndex` (`uuid`, `type`, `title`, `contentLength`), `taskDraftIndex` (`uuid`, `title`, `priority`, `storyPoints`, `acceptanceCriteriaCount`, `dependsOnDraftUuids`), and `documentDraftCount` / `taskDraftCount`. No document content or full task descriptions.
+- `basic` (default): proposal metadata + a lightweight index of the drafts — `documentDraftIndex` (`uuid`, `type`, `title`, `contentLength`), `taskDraftIndex` (`uuid`, `title`, `kind`, `priority`, `storyPoints`, `acceptanceCriteriaCount`, `dependsOnDraftUuids`), and `documentDraftCount` / `taskDraftCount`. No document content or full task descriptions.
 - `documents`: proposal metadata + the full `documentDrafts` (with `content`).
 - `tasks`: proposal metadata + the full `taskDrafts` (with descriptions and acceptance criteria).
 - `full`: the entire proposal — both `documentDrafts` and `taskDrafts` in one payload (the pre-`section` behavior).
@@ -397,10 +490,13 @@ A project the caller cannot see returns the same `Project not found` error as a 
 | status | enum | No | Filter by status: `open` \| `assigned` \| `in_progress` \| `to_verify` \| `done` \| `closed` |
 | priority | enum | No | Filter by priority: `low` \| `medium` \| `high` |
 | proposalUuids | string[] | No | Filter tasks by proposal UUIDs |
+| ideaUuid | string | No | Filter to Quick Tasks directly linked to this Idea (`Task.ideaUuid`). Proposal tasks of the Idea are **not** included — list those with `proposalUuids`. |
 | page | number | No | Page number |
-| pageSize | number | No | Items per page |
+| pageSize | number | No | Items per page (maximum 100) |
 
-**Output**: Task list JSON
+**Output**: Task list JSON (`{ tasks, total, page, pageSize }`)
+
+> The plugin post-verify hooks use `chorus_list_tasks({ projectUuid, ideaUuid, pageSize: 100 })` to decide whether the last Quick Task linked to an Idea has been verified (code-review gateway), treating `total > tasks.length` as "not complete".
 
 ### chorus_get_task
 
@@ -415,6 +511,8 @@ A project the caller cannot see returns the same `Project not found` error as a 
 - `acceptanceCriteriaItems`: Array of structured acceptance criteria (each with `uuid`, `description`, `required`, `devStatus`, `devEvidence`, `status`, `evidence`, etc.)
 - `acceptanceStatus`: Computed status — `"not_started"` | `"in_progress"` | `"passed"` | `"failed"`
 - `acceptanceSummary`: `{ total, required, passed, failed, pending, requiredPassed, requiredFailed, requiredPending }`
+- `proposalUuid`: The task's proposal, or `null` for a Quick Task
+- `ideaUuid`: The Idea a Quick Task is directly linked to, or `null` (always `null` for proposal tasks, whose Idea is reached via the proposal's `inputUuids`)
 
 ### chorus_get_activity
 
@@ -754,6 +852,29 @@ Each task in the response includes the full TaskResponse format (with dependsOn,
 
 **Output**: Created comment JSON
 
+### chorus_request_review
+
+**Description**: Request a Team review from one reviewer agent. The server checks the request, then posts a `Team review request — <kind>, round N` comment on the target. The comment lists the target, the reviewer protocol, one reviewer @mention, and who receives the result on PASS and on FAIL. Only that reviewer is woken, in an isolated review session (`review:<type>:<uuid>`); a re-review of the same target resumes that session. This is the only way to open a review session: plain comments never do, whatever their text. A `review_requested` activity is logged. Uses the same permission gate as `chorus_add_comment`.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| targetType | enum | Yes | `task`, `proposal`, or `idea` (whole-Idea code review) |
+| targetUuid | string | Yes | Target UUID (it must belong to an Idea) |
+| reviewerUuid | string | Yes | Reviewer agent UUID; must have project access and differ from the caller |
+| round | integer | Yes | Current review round, 1–3 |
+| note | string | No | Extra instructions appended to the request |
+
+Recipients come from the current assignments:
+- **PASS:** goes to the Idea's agent orchestrator.
+- **FAIL on a task:** goes to the task's agent developer.
+- **FAIL on a proposal:** goes to the current product delegate, or the orchestrator if there is none.
+- **Missing assignee:** if a required assignee is missing, the request is rejected; no recipient is invented.
+
+The named reviewer is notified even if they have muted casual @mention notifications. Success means a pending wake turn has been queued on the reviewer's `review:<type>:<uuid>` session, and the result includes its `turnUuid`. If the notification can't be created, or no review turn is queued, the call returns an error and never reports success. A review turn can fail to be queued because the reviewer is offline or notify-only, or because creating the wake failed. Retry when the reviewer is online.
+
+**Output**: `{ commentUuid, targetType, targetUuid, reviewerUuid, round, sessionId, turnUuid }`. An invalid request returns an `isError` result, and no comment is posted.
+
 ### chorus_get_comments
 
 **Description**: Get paginated comments for an Idea/Proposal/Task/Document, newest first. There is no single-comment get tool, so each row includes the full `content` and resolved `author`.
@@ -772,7 +893,7 @@ Each task in the response includes the full TaskResponse format (with dependsOn,
 
 **Description**: Batch create tasks in a project. Public tool — available to any agent (no permission gate). Supports two modes:
 
-- **Quick Task** (skip Idea → Proposal): omit `proposalUuid`. Ideal for bug fixes, small features, or post-delivery patches. Lifecycle: create → claim → execute → verify → done.
+- **Quick Task** (skip Idea → Proposal): omit `proposalUuid`. Ideal for bug fixes, small features, or post-delivery patches. Lifecycle: create → claim → execute → verify → done. Optionally pass a top-level `ideaUuid` to link every task in the batch directly to an Idea: the Idea's derived status then follows those tasks (it reaches `done` when all linked tasks are `done`/`closed`) without any proposal, and the plugins' code-review gateway fires when the last linked Quick Task is verified.
 - **Proposal-linked** (traditional AI-DLC): pass `proposalUuid` to associate the new tasks with an approved proposal.
 
 Supports intra-batch dependencies via `draftUuid` + `dependsOnDraftUuids`, and dependencies on existing tasks via `dependsOnTaskUuids`.
@@ -784,6 +905,7 @@ Supports intra-batch dependencies via `draftUuid` + `dependsOnDraftUuids`, and d
 |-----------|------|----------|-------------|
 | projectUuid | string | Yes | Project UUID |
 | proposalUuid | string | No | Associated Proposal UUID (omit for Quick Task mode) |
+| ideaUuid | string | No | Quick Task mode only: link every task in the batch to this Idea. The Idea must be in the same project and must not be a theme (`isContainer`). Rejected when combined with `proposalUuid`; an invalid link rejects the whole call (no task is created). |
 | tasks | array | Yes | Task list |
 
 **tasks array item fields**:
@@ -798,6 +920,7 @@ Supports intra-batch dependencies via `draftUuid` + `dependsOnDraftUuids`, and d
 | dependsOnDraftUuids | string[] | No | Intra-batch draftUuids this task depends on |
 | dependsOnTaskUuids | string[] | No | Existing Task UUIDs this task depends on |
 | references | array | No | Reference artifacts to attach to this task inline: `[{ type, url, title, notes? }]`. Fail-soft per item — a bad ref is skipped and reported in the response `referenceErrors`, not created. |
+| ideaUuid | — | Not allowed | A per-task `ideaUuid` is rejected (validation error pointing to the top-level `ideaUuid`) instead of being silently dropped. Use the top-level `ideaUuid` to link the batch. |
 
 **Quick Task example**:
 ```json
@@ -811,6 +934,22 @@ Supports intra-batch dependencies via `draftUuid` + `dependsOnDraftUuids`, and d
       "storyPoints": 0.5,
       "acceptanceCriteriaItems": [
         { "description": "Submit button is centered at the 375px mobile breakpoint", "required": true }
+      ]
+    }
+  ]
+}
+```
+
+**Quick Task linked to an Idea** (the Idea completes when its linked tasks are done — no proposal needed):
+```json
+{
+  "projectUuid": "8c16d9aa-...",
+  "ideaUuid": "4f2a91c0-...",
+  "tasks": [
+    {
+      "title": "Fix duplicate toast on save",
+      "acceptanceCriteriaItems": [
+        { "description": "Saving shows exactly one success toast", "required": true }
       ]
     }
   ]
@@ -916,7 +1055,7 @@ By default the tool refuses to create a second report on a proposal that already
 
 ## Session Tools
 
-Available to all Agents. Used to manage Agent work sessions (e.g., sub-agent workers in swarm mode).
+Available to all Agents. Used to manage Agent work sessions (e.g., in-host sub-agents such as Claude Code Agent Teams). Sub-agents are not swarm workers; see [Swarm Tools](#swarm-tools).
 
 ### Lifecycle and staleness
 
@@ -1170,13 +1309,18 @@ logical agent without emitting a duplicate `assigned` Activity.
 | E3 | error | At least one task draft required |
 | E4 | error | inputUuids must be non-empty |
 | E5 | error | All input Ideas must have elaborationStatus = 'resolved' |
+| E-DEP-UNKNOWN | error | Every dependency UUID must reference a task draft in this proposal |
+| E-DEP-SELF | error | A task draft must not depend on itself |
+| E-DEP-CYCLE | error | Task draft dependencies must be acyclic; reports the cycle path |
 | W1 | warning | At least one tech_design document draft recommended |
 | W2 | warning | Every task draft should have a description |
 | W3 | warning | Every task draft should have acceptance criteria |
 | W4 | warning | When >= 2 tasks, at least one should declare dependencies |
 | W5 | warning | Proposal description should be non-empty |
+| W-IMPL | warning | Some drafts declare a kind, but none is `implementation` |
 | I1 | info | Every task draft should have priority set |
 | I2 | info | Every task draft should have storyPoints set |
+| I-KIND | info | No task draft declares a kind, so implementation coverage cannot be checked |
 
 **Usage**: Call before `chorus_pm_submit_proposal` to preview issues. Errors will block submission; warnings and info are advisory. `submitProposal` also runs this validation internally and rejects if errors are found.
 
@@ -1306,6 +1450,7 @@ logical agent without emitting a duplicate `assigned` Activity.
 |-----------|------|----------|-------------|
 | proposalUuid | string | Yes | Proposal UUID |
 | title | string | Yes | Task title |
+| kind | enum | No | Task purpose: `implementation`, `verification`, `docs`, or `other`. Omit for legacy drafts with unknown purpose. |
 | description | string | No | Task description |
 | storyPoints | number | No | Effort estimate (Agent hours) |
 | priority | enum | No | Priority: low, medium, high |
@@ -1345,6 +1490,7 @@ logical agent without emitting a duplicate `assigned` Activity.
 | proposalUuid | string | Yes | Proposal UUID |
 | draftUuid | string | Yes | Task draft UUID |
 | title | string | No | Task title |
+| kind | enum | No | Task purpose: `implementation`, `verification`, `docs`, or `other`. Omit to preserve the existing value. |
 | description | string | No | Task description |
 | storyPoints | number | No | Effort estimate |
 | priority | enum | No | Priority |
@@ -1474,7 +1620,13 @@ logical agent without emitting a duplicate `assigned` Activity.
 
 **Description**: Move an Idea to a different Project within the same company. Cascade-migrates the Idea itself **and its full lineage subtree** (all descendant Ideas; the moved root is detached from any parent left behind so no cross-project lineage edge remains), all linked Proposals in the source project (any status; a proposal in another project that cites a moved Idea stays in its own project), their materialized Documents and Tasks, and all related Activities atomically. Comments, TaskDependency, AcceptanceCriterion, AgentSession, SessionTaskCheckin, Notification history, and Task assignees are NOT modified. Requires `idea:write` plus Editor access on both the source and the target project (a hidden project reads as not found).
 
-**Required Permission**: `idea:write`
+**Required Permission**: `idea:write` only — no `project:*` bit. On top of the permission gate, the caller MUST be Editor or higher on the Idea's current project and on the target project (for an agent, its owner's effective level), the same rule as the REST route and the UI.
+
+**Errors** (returned as `isError: true` text; nothing is migrated):
+- `Target project not found` — the target is missing **or** hidden from the caller (indistinguishable by design).
+- `Idea not found` — the Idea is missing or hidden from the caller.
+- `Insufficient project access` — the caller can see the Idea's project or the target but is below Editor there.
+- `Failed to move Idea: Assignee does not have access to this project: <name> (<n> ideas + <m> tasks), ...` — one or more live assignees in the moved set (root + descendant Ideas, cascaded Tasks) lack Editor on the target. Every blocked assignee is named (uuid when the name is unknown) with the count of moved items it holds. Dangling assignees (deleted user/agent) are skipped, not blocking. Reassign or release those items, or grant the assignees access to the target, then retry.
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -1595,7 +1747,7 @@ Tools gated by `task:write`. Available to any agent whose effective permissions 
 
 Three distinct edit modes can be combined in a single call:
 
-- **Field editing** (any agent): `title`, `description`, `priority`, `storyPoints`, `addDependsOn`, `removeDependsOn`.
+- **Field editing** (any agent): `title`, `description`, `priority`, `storyPoints`, `ideaUuid`, `addDependsOn`, `removeDependsOn`.
 - **Acceptance criteria editing** (any agent): `acceptanceCriteriaItems` — **replaces** the task's acceptance criteria with the provided non-empty set. Omit it to leave criteria untouched.
 - **Status update** (assignee only): `status` (`in_progress` requires all dependencies resolved; `to_verify` submits for human verification).
 
@@ -1607,6 +1759,7 @@ Three distinct edit modes can be combined in a single call:
 | description | string | No | New task description (supports @mentions) |
 | priority | enum | No | New priority: low, medium, high |
 | storyPoints | number | No | New effort estimate (agent hours) |
+| ideaUuid | string \| null | No | Quick Tasks only: link the task to an Idea (same project, not a theme), change the link, or pass `null` to clear it. Omit to leave unchanged. Rejected on proposal tasks. |
 | acceptanceCriteriaItems | array | No | Replace the task's acceptance criteria with this non-empty set: `[{ description: string, required?: boolean }]`. Omit to leave AC unchanged; an empty or all-blank array is rejected (cannot clear AC). |
 | addDependsOn | string[] | No | Task UUIDs to add as dependencies (incremental) |
 | removeDependsOn | string[] | No | Task UUIDs to remove from dependencies (incremental) |
@@ -1917,6 +2070,312 @@ Therefore, after approval there is **no need** to manually call `chorus_create_t
   "groupUuid": "Group UUID or null"
 }
 ```
+
+---
+
+## Swarm Tools
+
+Source: `src/mcp/tools/swarm.ts`. A swarm run fans one Task, Idea or Proposal out to at most 8 parallel swarm workers. The target's **main agent** plans, launches, aggregates and finalizes the run and receives the completion wake. Each worker runs on the Chorus CLI daemon of its **executor**, on a connection that advertises the `swarmWorker` capability: the main agent by default, or another agent with the same owner (`Agent.ownerUuid`) that the plan delegates it to (add-swarm-cross-agent-delegation). Workers are executions, not assignees; the Task assignee does not change.
+
+| Term | Meaning |
+|------|---------|
+| **Main agent** | The target's assignee agent. It plans, launches, aggregates and finalizes, and receives the completion wake. |
+| **Executor** | The agent whose daemon runs one worker. Defaults to the main agent. |
+| **Candidate pool** | `candidateAgentUuids`: the agents a run's workers may be assigned to. Always the main agent plus the agents selected in the request form or plan card. |
+| **Chorus Team** | The owner's per-project role configuration (product / development / review / lead / worker). |
+| **sub-agent** | An in-host child agent (Claude Code Agent Teams, Codex subagents). Not a Chorus concept. |
+| **swarm worker** | One daemon-executed shard of a SwarmRun. |
+
+Same owner is the authorisation: there is no grant table and no opt-in switch.
+
+There are two tool groups:
+
+- **Main-agent tools** are permission-gated (rows in the matrix above). The service also authorises each call: `propose_plan`, `update_plan`, `launch`, `cancel` and `finalize` require the caller to be the run's main agent (`not_main_agent` otherwise) with editor access to the project; `get_run`, `list_events` and `get_deliveries` require read access to the run's target.
+- **Worker tools** are registered only for a request authenticated with a swarm worker token (`chw_`). They carry no permission bit; they are authorised by the token's attempt binding. A worker context gets **only** these four tools plus the read tools `chorus_get_idea`, `chorus_get_proposal`, `chorus_get_task` and `chorus_get_document` (`src/lib/swarm-worker-guard.ts`). Each read goes through the normal project-access check with the **executor's** identity and its five `:read` bits, so a worker reads anything its executor can read in any project the executor's owner can access. The phase-1 limit to the run's root-Idea subtree is lifted for every run (add-swarm-cross-agent-delegation §6; `assertInSwarmScope` remains as a no-op hook). Every write, approve, verify, comment, elaboration, claim and spawn tool stays forbidden. Every other tool and every REST route outside `/api/swarm-worker/*` returns 403 `swarm_worker_forbidden`.
+
+There is deliberately **no agent-side start or confirm** tool. An agent-proposed run waits in `pending_confirmation` until a human confirms it in the web UI (`POST /api/swarm-runs/[uuid]/confirm`); a human can also start a run directly (`POST /api/swarm-runs` with a `plan`). When every worker is terminal the run moves to `aggregating` and the main agent receives exactly one `swarm_run_completed` notification wake in the run's anchor session (`task:<taskUuid>` for a Task target, the Idea session for an Idea or Proposal target).
+
+**Goal requests** (simplify-swarm-goal-entry). A human may instead submit only a goal and a budget tier (`POST /api/swarm-runs` with `{ targetType, targetUuid, request: { goal, budgetTier }, idempotencyKey }`; users only, idempotent on the key). That creates a run in `requested` with no workers and wakes the main agent once with a `swarm_requested` notification in the same anchor session; the message carries the run UUID, the tier and the goal. The request is the authorisation: the main agent plans the shards, chooses the mode and starts the run with `chorus_swarm_launch` (no human confirmation), or declines it with `chorus_swarm_cancel` and a reason (default `declined_by_agent`; the requester is notified). A request not launched within 24 hours is cancelled by the sweeper with `request_expired`. A `requested` run is not a pending human action. An agent-proposed plan not confirmed within 7 days is cancelled `plan_expired`. A `received` attempt never times out because of its queue position while its connection is reachable; only when nothing on that connection has acked, heartbeated or exited for longer than its longest active `workerTimeoutSec` plus 5 minutes (a wedged daemon queue) is it lost `queue_stalled` and retried. Run budgets (`budgetTokens`, the budget bar) count input + output + cache-creation tokens, like the daemon's per-worker probe; cache reads are reported in the known total but never count against a budget.
+
+| Tier | Run USD | Run tokens |
+|------|---------|------------|
+| `small` | 1 | 200 000 |
+| `medium` (default) | 5 | 1 000 000 |
+| `large` | 20 | 4 000 000 |
+| `unlimited` | — | — |
+
+At launch, with `n` workers and `a` = the plan's `maxAttemptsPerWorker`: `budgetTokens` = the tier's tokens (the run-level dispatch stop). `workerBudgetTokens` and `workerBudgetUsd` are both per-attempt caps (the daemon's probe counts one attempt), so the tier is split over every attempt that can run: `a` is first clamped to floor(usd / (n × 0.05)) (at least 1), then `workerBudgetTokens` = floor(tokens / (n × a)) and `workerBudgetUsd` = floor(usd × 100 / (n × a)) / 100 (minimum 0.05). So n × a × `workerBudgetTokens` never exceeds the tier's tokens and n × a × `workerBudgetUsd` never exceeds the tier's USD; with at most 8 workers the clamp only applies to Small with 8 workers (attempts ≤ 2). `unlimited` sets the three budgets to null and keeps the plan's attempts. Budget fields in the agent's plan are ignored. A null tier means `medium`.
+
+Errors are returned as an MCP error result whose text is `{ "error": "<code>", "status": <http>, "message": "..." }`. Codes include `invalid_plan`, `invalid_summary`, `invalid_transition`, `not_main_agent`, `no_agent_owner`, `target_not_actionable`, `writable_requires_yolo`, `no_capable_daemon`, `forbidden`, `not_found`, `attempt_not_found`, `credential_revoked`, `revoked_merge_unconfirmed`, `revoked_branch_unverified` and `revoked_merge_unauthorized` (409, see `chorus_swarm_finalize`), and the executor validation codes `executor_not_same_owner` (403), `executor_not_in_pool` (422) and `executor_ineligible` (422) described under **Executors** below.
+
+**Chorus-mode daemons** (`writable_requires_yolo`). A daemon in the default `chorus` permission mode self-reports `swarmReadonlyOnly` next to `swarmWorker`: its workers have no file-edit or shell tools, and it is never escalated for a swarm. It runs readonly attempts only. A writable plan whose only capable online connection is such a daemon is refused up front by `propose_plan`, plan start / confirmation and `launch` with `writable_requires_yolo` (409; nothing is created or dispatched; plan `readonly`, or restart the daemon in `yolo` mode). A writable run is never dispatched to a `swarmReadonlyOnly` connection; if its daemon reconnects in chorus mode mid-run, its undispatched workers fail `writable_requires_yolo`, and a daemon that refuses a writable attempt anyway reports that exit reason, which is not retried. The `swarm_requested` wake message says so when it applies, and `GET /api/swarm-runs/eligibility` reports `writableAvailable: false`.
+
+**Plan card** (the `plan` object of `propose_plan` / `update_plan` / `launch`):
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| goal | string (1-4000) | Yes | Run goal |
+| mode | `"readonly"` \| `"writable"` | Yes | Writable workers commit on their own branch in their own git worktree |
+| maxWorkers | integer 1-8 | Yes | Concurrent workers; `workers.length` must not exceed it |
+| workerTimeoutSec | integer 60-14400 | Yes | Per-attempt time limit, counted from the daemon's ack |
+| maxAttemptsPerWorker | integer 1-5 | No | Default 2; a lost or timed-out attempt is retried until this limit |
+| dispatchWaitSec | integer 60-86400 | No | Default 1800; how long a worker may wait for a capable daemon before it fails (`no_capable_daemon_timeout`) |
+| budgetTokens | integer > 0 | No | Run-level advisory token budget; dispatch stops when known usage exceeds it |
+| workerBudgetTokens | integer > 0 | No | Per-attempt token budget of each worker (enforced by the daemon's usage probe; every attempt gets the full figure) |
+| workerBudgetUsd | number (0, 10000] | No | Per-worker USD budget (native cap on Claude Code) |
+| baseSha | string | Writable only | Base commit, 7-40 lowercase hex |
+| candidateAgentUuids | string[] (max 50) | No | The run's candidate pool; the main agent is always added. Omitted on `propose_plan`: the main agent plus the owner's Team `worker` members. Omitted on `launch`: the request's pool |
+| workers | array (1-8) | Yes | `{ goal, expectedOutput, input?, writeScope?, executorAgentUuid?, kind? }`; `goal` and `expectedOutput` are 1-4000 chars; `writeScope` (up to 50 globs) is required and non-empty for every writable worker; `executorAgentUuid` names the worker's executor (omitted / null = filled by the recommendation, else the main agent; on `update_plan`, omitted or unchanged keeps the worker's current executor, `null` moves it to the main agent); `kind` is `research` \| `development` \| `review` |
+
+Unknown plan keys (for example a client-supplied `mainAgentUuid`) are stripped; the main agent, wake anchor and every execution place (host / cwd, fixed per worker at first dispatch) are resolved server-side.
+
+**Executors** (add-swarm-cross-agent-delegation). `propose_plan`, `update_plan`, plan start / confirmation and `launch` validate the pool and every worker's executor, in this order, and never substitute another executor:
+
+1. every pool member and every executor shares the main agent's owner, else `executor_not_same_owner` (403);
+2. every executor is in the pool, and on `launch` the plan's pool is within the request's pool (a plan may narrow it, never widen it), else `executor_not_in_pool` (422);
+3. every delegated executor is eligible (its owner is an active account and it has at least viewer access to the run's project), else `executor_ineligible` (422).
+
+Only the main agent's owner may select a pool beyond the main agent in the web UI (request form, plan card) or confirm a plan that delegates workers (`forbidden` otherwise); the main agent may widen its own pending plan, which then waits for that confirmation. Changing any worker's executor or adding an agent to the pool counts as an escalation: it clears an existing confirmation, as switching to writable or raising a limit or budget does.
+
+At propose / start (including `launch`) the server fills every worker left without an executor from the owner's project Team, using the algorithm of `chorus_swarm_list_executors`, and records `executorSource` (`plan` | `recommended` | `default`) and `recommendReason`. Update and confirm never re-run it, so a later Team change never rewrites a plan. The plan payload (`plan_created` / `plan_updated` events) and the run detail carry `candidateAgentUuids` and, per worker, `executorAgentUuid`, `executorName`, `kind`, `executorSource` and `recommendReason`; the worker DTOs also carry `executionHost`, `executionCwd` and `revokedBranch`, and attempts carry `executorAgentUuid`.
+
+Dispatch resolves each worker's place from its executor's connections. A delegated worker never waits: with no capable connection it fails in the same pass with the non-retryable `no_capable_daemon`. A writable delegate must be on the main agent's host and report the same `gitCommonDir` (realpath of `git rev-parse --git-common-dir`, reported by `cli/daemon.mjs` at connect time); a mismatch, or a side that does not report it, fails the worker with the non-retryable `executor_repo_mismatch`. Workers on the main agent keep the `dispatchWaitSec` wait. Retries reuse the worker's executor. Each delegated dispatch logs a `swarm_delegation_dispatched` event `{ initiatorAgentUuid, executorAgentUuid, connectionUuid, executionHost, executionCwd }`.
+
+**Credential checks and revocation.** `validateWorkerToken` re-checks every worker request. Besides the phase-1 stale reasons (`revoked`, `expired`, `superseded`, `worker_terminal`, `run_not_running`, `worker_missing`, `agent_ineligible`) it adds two:
+
+- `project_access_lost`: the main agent's owner or the executor's owner no longer has at least viewer access to `run.projectUuid`.
+- `executor_revoked`: the attempt was revoked by `revokeForExecutor`.
+
+A stale token gets 401, and the reason is recorded in a metadata-only `delivery_rejected_stale` run event. The four worker tools authenticate through this check, so a worker can no longer read or deliver once access is lost.
+
+`revokeForExecutor` runs in the same transaction as the triggering change. For every non-terminal worker of a running run that it matches, it:
+
+1. fails the worker `executor_revoked` (non-retryable, never reassigned) and ends its live attempt;
+2. revokes and scrubs the attempt's credential;
+3. conservatively sets `revokedBranch: true` on every writable worker that started (a worktree, an acked attempt / start HEAD, or a delivered commit), even with no delivery: branch and worktree stay `retained` pending verification (the event payload carries `pendingVerification: true`);
+4. writes an `executor_revoked` run event with `{ source }`;
+5. after commit, interrupts the attempts and delivers the completion wake if that completes the run.
+
+Accepted deliveries are kept.
+
+**Retained revoked branches (merge path).** A `revokedBranch` worker is merged only through three server-enforced steps:
+
+1. **Verify.** Once the writer exited, the executor's daemon reports the branch's final HEAD (`POST /api/daemon/swarm-workers/<workerUuid>/retained-head` with `{ headSha, descendsFromBase, hasCommits }`, executor key only). It does this after a late exit report and on every worktree cleanup pass. That writes a `revoked_branch_head` event. A HEAD that is not a full SHA descending from the run's base writes `revoked_branch_unverified` instead. The branch's verifiable SHA is the newest reported HEAD, else the newest daemon-verified delivery of the worker. Until one exists, the branch is retained pending verification. An executor whose key no longer authenticates cannot report, so its branch stays retained.
+2. **Authorise.** The main agent's human owner, who must also be a project editor, chooses **Allow merge** in the run's UI (`POST /api/swarm-runs/<runUuid>/revoked-merge { workerUuid, sha? }`). This writes a `revoked_merge_authorized` event (actor = the owner, `payload.sha` = the verifiable SHA) and posts a comment on the target naming that SHA. It merges nothing. `GET` on the same route returns `{ canConfirm, confirmedWorkerUuids, branches: [{ workerUuid, verifiedSha, source, hasCommits, authorized }] }`. `canConfirm` uses the POST's own owner + editor predicate. A newer HEAD report voids an earlier authorisation.
+3. **Finalize.** The main agent merges exactly that SHA, then finalizes with `confirmRevokedMerge: true` and `merged: [{ workerUuid, sha }]`. These checks run inside the run lock, and every failure is a 409 that leaves the branch retained:
+   - no flag fails `revoked_merge_unconfirmed`;
+   - no verifiable SHA, or no commits, fails `revoked_branch_unverified`;
+   - no authorisation from the main agent's current owner for that SHA, or a merged `sha` that differs from it, fails `revoked_merge_unauthorized`.
+| `source` | Trigger |
+|----------|---------|
+| `project_access` | ProjectMember / ProjectGroupMember removal or demotion below viewer of the main agent's or an executor's owner. Matched by owner + project, and only when the owner, re-read in the transaction, has lost access. |
+| `agent_deleted` | Deletion of the executor agent |
+| `owner_ineligible` | Deletion or deactivation of the owner |
+| `api_key_revoked` | Revocation of any of the executor's API keys |
+
+Removal from a Chorus Team is **not** a source.
+
+**Audit, usage and diagnostics.**
+
+- The worker's label is `<executor> · worker n`, plus ` (delegated by <main agent>)` when delegated. Worker events use the executor as actor.
+- Usage links sessions by `attempt.daemonSessionUuid`, falling back to the attempt's executor + `swarm:<worker>:<n>`. The run detail reports `executorUsage` (known usage per executing agent) next to `usage` and `workerUsage`. The run total, and so the advisory budget, includes every executor.
+- Failure, timeout, lost and revoked events carry `diagnostic: { exitCode, signal, reason, summary }`. `summary` is the daemon's stderr tail, redacted again server-side: `chw_` / `cho_` tokens and secret-like keys, `KEY=value` env pairs and absolute paths outside the attempt's worktree are stripped, then it is cut to 500 characters. A server-side end without a daemon report has `summary: null`.
+
+### chorus_swarm_propose_plan
+
+**Who**: main agent. **Gate**: `task:write`; the caller must be the target's main agent: the agent assignee of the Task, the assignee of the Idea, or the assignee of the Proposal's first input Idea (`no_agent_owner` when the target has no agent owner).
+
+**Description**: Propose a swarm plan on a Task, Idea or Proposal you own. The run is created in `pending_confirmation`; nothing is dispatched until a human confirms it (YOLO does not auto-confirm it). Workers without `executorAgentUuid` are filled by the Team recommendation; without `candidateAgentUuids` the pool is the main agent plus the owner's Team `worker` members, which the confirmation shows.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| targetType | `"task"` \| `"proposal"` \| `"idea"` | Yes | Entity the run attaches to |
+| targetUuid | string | Yes | Target UUID |
+| plan | object | Yes | Plan card (see above) |
+| idempotencyKey | string (8-200) | No | A retry with the same key (same agent and target, unique per company) returns the same pending run instead of creating a duplicate |
+
+**Output**: Run detail JSON (run, workers, attempts, deliveries, usage)
+
+### chorus_swarm_update_plan
+
+**Who**: main agent, only while the run is `pending_confirmation` (`invalid_transition` otherwise). **Gate**: `task:write`.
+
+**Description**: Replace the plan of a run awaiting confirmation. Bumps `planVersion`; switching to `writable`, raising any limit or budget, changing a worker's executor or adding an agent to the pool clears an existing confirmation. Executors are revalidated; the recommendation is not re-run. A worker whose `executorAgentUuid` is omitted or unchanged keeps its stored executor, `executorSource` and `recommendReason`. A worker is matched to the stored one with the same goal + kind (so reordering keeps executors), else, when the list keeps its length, to the one at the same position with the same kind; a changed kind or a reordered / shortened list without a goal match keeps nothing, and a mode change keeps only `plan` executors (recommended / default workers go back to the main agent with no reason); `null` moves it to the main agent (`default`), the main agent's UUID makes it a `plan` assignment. A kept executor the edited pool no longer contains falls back to the main agent. If a concurrent edit changed a kept executor, the call fails `stale_plan_version`.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+| plan | object | Yes | Full plan card (see above) |
+
+**Output**: Run detail JSON
+
+### chorus_swarm_list_executors
+
+**Who**: the target's main agent only (`not_main_agent` otherwise). REST twin for the main agent's owner: `GET /api/swarm-runs/executors?targetType=&targetUuid=&mode=&runUuid=&candidateAgentUuids=&kinds=` (`forbidden` for anyone else). **Gate**: `task:write` (read-only, like `chorus_swarm_propose_plan`).
+
+**Description**: The agents the main agent may delegate swarm workers to: its owner's agents, each with `teamRoles[]`, `eligible`, `online`, `swarmCapable`, `readPermissions` (the five `:read` bits), `writableCapable` (writable dispatch would accept it: the same repository reference as dispatch — the main agent's connection at the run's fixed host + cwd, or the connection dispatch would fix the run on; the main agent needs an online non-readonly-only swarm connection there, a delegate one on that host reporting the same `gitCommonDir`), `load` (running/queued executions plus live swarm attempts as executor) and `inDefaultPool` (main agent + Team `worker` members). Also returns `teamState` (`none`: the owner has no Team on the project; `paused`: the run's root Idea is Team-managed and its Team automation is paused, for example `orchestrator_ineligible`; `active` otherwise, including an unmanaged Idea) and a per-kind (`research` | `development` | `review`) recommendation `{ executorAgentUuid, executorSource, effectiveKind, recommendReason }` for ONE worker (null with no Team). With `runUuid` or `candidateAgentUuids` the recommendations are made within that pool (`pool` in the output); with `kinds` the output also has `workers[]`, one recommendation per planned worker in order, with in-plan load accounting. Do not copy a single recommendation into several workers: that skips the load balancing. Use `workers[]`, or leave the executors empty and let the server fill them. At propose / start time the server fills every worker left without an executor with the same algorithm and records `executorSource` + `recommendReason`; update and confirm never re-run it:
+
+- kind = the worker's `kind`, else `development` for a writable run and `research` for a readonly run; kind → Team role: `research` → product, `development` → development, `review` → review (`lead` is never used);
+- role candidates = the pool members in that role or in `worker` that are eligible, online and capable for the mode (`swarmCapable`, or `writableCapable` for a writable run);
+- none → fallback to the pool members that are eligible, online and capable and that may be auto-selected: a Team member only when it is eligible in a role it is listed in, an agent outside the Team only with the five `:read` bits (never the orchestrator path). A human may still name any eligible executor;
+- `paused` is taken only from a root Idea managed under the main agent's owner's Team; a Team or Idea read error fails the call (logged) instead of being recorded as `no_team` / active;
+- the unique minimum `load` wins (`role_minimum_load` / `pool_fallback_minimum_load` / `main_agent_minimum_load`); a tie (`tie_main_agent`) or no candidate (`no_candidate`) → the main agent; each pick adds 1 to that agent's load for the rest of the plan;
+- `teamState: none` (`no_team`) or `paused` (`team_paused`) → every unfilled worker gets the main agent (`executorSource: default`).
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| targetType | `task` \| `proposal` \| `idea` | Yes, unless `runUuid` | Target entity type |
+| targetUuid | string | Yes, unless `runUuid` | Target UUID |
+| runUuid | string | No | Preview within this run: its pool, mode and fixed place (for example the `requested` run of a `swarm_requested` wake); the target defaults to the run's (`invalid_plan` if a different target is given) |
+| mode | `readonly` \| `writable` | No | Mode for the capability checks (default: the run's mode, else `readonly`) |
+| candidateAgentUuids | string[] (max 50) | No | Preview within this pool (the main agent is always added); on a `requested` run it can only narrow the request's pool |
+| kinds | (`research` \| `development` \| `review` \| null)[] (1-8) | No | The planned workers' kinds in order (null = mode default); returns `workers[]` |
+
+**Output**: `{ targetType, targetUuid, runUuid, mainAgentUuid, mode, teamState, candidates[], pool, recommendation, workers }` (`pool` null = every listed agent; `workers` null without `kinds`). REST: `candidateAgentUuids` and `kinds` are comma-separated; an empty or `default` kind entry is the mode default.
+
+### chorus_swarm_launch
+
+**Who**: the run's main agent, only while the run is `requested` (`not_main_agent` / `invalid_transition` otherwise). **Gate**: `task:write`. Not available to swarm workers.
+
+**Description**: Plan and start a human's goal request after the `swarm_requested` wake. Validates the plan card and the hard limits, validates its executors against the request's human-selected pool (the plan may narrow it with `candidateAgentUuids`, never widen it), replaces its budget fields with the values derived from the request's tier, creates the workers, moves the run `requested → running` (`planVersion` and `confirmedVersion` become 2; the requesting user is recorded as the confirmer) with a `launched` event carrying the tier and derived budgets, and dispatches. A repeated launch returns the same run without dispatching again. If the target is no longer actionable the run is cancelled with `target_not_actionable` and the call fails with that code. The owner is re-resolved as the caller: if the target was reassigned (or unassigned) since the request, the run is cancelled with `owner_changed`, the requester is notified, and the call fails `not_main_agent`. The new assignee cannot launch it either (the run belongs to the agent that was woken); the requester submits a new request.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID (from the `swarm_requested` wake message) |
+| plan | object | Yes | Full plan card (see above); budget fields are ignored |
+
+**Output**: Run detail JSON (includes `requestGoal` and `budgetTier`)
+
+### chorus_swarm_get_run
+
+**Who**: main agent or any reader of the target. **Gate**: `task:read`.
+
+**Description**: Get a swarm run (with `candidateAgentUuids`, `usage`, `workerUsage` and `executorUsage`) with its workers (status, `failureReason`, `branch`, `worktreePath`, `worktreeState`, `acceptedDeliveryUuid`, `executorAgentUuid`, `executorName`, `kind`, `executorSource`, `recommendReason`, `executionHost`, `executionCwd`, `revokedBranch`), attempts, deliveries and known vs unreported token usage. Known totals include prompt-cache reads and writes, also reported apart (`knownCacheReadTokens`, `knownCacheCreationTokens`).
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+
+**Output**: Run detail JSON
+
+### chorus_swarm_list_events
+
+**Who**: main agent or any reader of the target. **Gate**: `task:read`.
+
+**Description**: List the run's events with `seq > afterSeq`, in order. The event log is the replay source of truth.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+| afterSeq | integer >= 0 | No | Return events after this seq (default 0) |
+| limit | integer 1-500 | No | Max events (default 200) |
+
+**Output**: `{ events: [...], lastSeq }`; pass `lastSeq` as the next `afterSeq`
+
+### chorus_swarm_get_deliveries
+
+**Who**: main agent (for aggregation); any reader of the target may call it. **Gate**: `task:read`.
+
+**Description**: List every delivery of the run, oldest first. Each has `uuid`, `workerUuid`, `attempt`, `accepted`, `outcome` (`succeeded` | `failed`), `summary`, `detail`, `commitSha`, `shaVerification` (`pending` | `verified` | `unverified`, writable only), `verifiedSha` and `createdAt`. `accepted: false` marks a late delivery (its worker was already terminal); it changes no state and cannot be cited by `finalize`.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+
+**Output**: `{ deliveries: [...] }`
+
+### chorus_swarm_cancel
+
+**Who**: main agent. **Gate**: `task:write`.
+
+**Description**: Cancel the whole run, or only one of its workers. Cancelling revokes the affected worker tokens and interrupts running attempts. Cancelling one worker requires the run to be `running`. On a `requested` goal request this declines it (default reason `declined_by_agent`) and notifies the requesting user.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+| workerUuid | string | No | Cancel only this worker (must belong to the run) |
+| reason | string (max 500) | No | Cancellation reason (whole-run cancel) |
+
+**Output**: Run detail JSON
+
+### chorus_swarm_finalize
+
+**Who**: main agent, only while the run is `aggregating`. **Gate**: `task:write`.
+
+**Description**: Finalize an aggregating run. Every summary item must link an accepted delivery and its attempt; for a writable run every item also needs `sha` (7-40 lowercase hex), equal to the delivery's `commitSha`, and the delivery must be daemon-`verified` (`shaVerification`); a failed delivery without `commitSha` is cited without `sha`. For a writable run, `merged` lists each worker whose commit was merged together with the SHA that was actually merged, and that SHA must equal the worker's accepted delivery `verifiedSha` (otherwise `invalid_summary`): merge exactly that commit (`git merge --no-ff <verifiedSha>`), never the branch tip, because a worker may commit again after it delivers. The deprecated `mergedWorkerUuids` (no SHA) is accepted for readonly runs only and rejected `invalid_summary` for writable runs; `merged` is rejected for readonly runs. Workers in `merged` are marked `merged`; every other worker with a worktree is marked `retained`. Repeating a finalize with the same status is a no-op. A run left `aggregating` for 24 hours is finalized `partially_failed` by the system (summary citing every accepted delivery as unreviewed, nothing merged, worktrees `retained`, a `finalized` event with `auto: true, reason: "aggregation_timeout"`), and its human is notified (`swarm_run_auto_finalized`).
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| runUuid | string | Yes | Swarm run UUID |
+| status | `"completed"` \| `"partially_failed"` \| `"failed"` | Yes | Final run status |
+| summary | array (max 100) | Yes | `{ text, deliveryUuid, attempt, sha? }` items |
+| merged | array (max 8) | No | Writable: `{ workerUuid, sha }` per merged worker; `sha` is the full 40-hex commit you merged and must equal the delivery's `verifiedSha` (default `[]`) |
+| mergedWorkerUuids | string[] | No | **Deprecated.** Readonly runs only; rejected for writable runs (default `[]`) |
+| confirmRevokedMerge | boolean | No | Default `false`. Required to list a worker with `revokedBranch: true` (executor revoked, branch retained) in `merged`; without it finalize fails 409 `revoked_merge_unconfirmed`. The flag alone is **not sufficient**. The required human path is the owner's **Allow merge** in the UI: a `revoked_merge_authorized` event for the branch's daemon-verified SHA. The merged `sha` must equal that SHA, else 409 `revoked_branch_unverified` / `revoked_merge_unauthorized` (see "Retained revoked branches" above). |
+| conflicts | array (max 8) | No | Writable: `{ workerUuid, files?, detail? }` for each worker whose branch could not be merged. Each becomes one `conflict` run event; a worker cannot be both a conflict and merged |
+
+**Output**: Run detail JSON
+
+### chorus_swarm_worker_context
+
+**Who**: worker only (`chw_` token). **Gate**: worker allow-list (no permission bit).
+
+**Description**: The worker's own assignment, without secrets: run goal, mode, target, root Idea, base SHA, time limit, budgets, the worker's shard (`goal`, `input`, `expectedOutput`, `writeScope`, `branch`, `worktreePath`) and the current attempt.
+
+**Input**: none
+
+**Output**: Worker context JSON
+
+### chorus_swarm_heartbeat
+
+**Who**: worker only. **Gate**: worker allow-list.
+
+**Description**: Optional liveness ping for the worker's attempt. The daemon already heartbeats with the worker token every 30 s, so workers do not need to call it.
+
+**Input**: none
+
+**Output**: `{ accepted, lastHeartbeatAt }`
+
+### chorus_swarm_progress
+
+**Who**: worker only, while its attempt is live. **Gate**: worker allow-list.
+
+**Description**: Post a short progress note to the run's event log.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| text | string (1-4000) | Yes | Progress note |
+| dedupeKey | string (max 200) | No | Repeating a key records the note once |
+
+**Output**: Progress event JSON
+
+### chorus_swarm_deliver
+
+**Who**: worker only. **Gate**: worker allow-list.
+
+**Description**: Deliver the shard's result exactly once. The delivery is accepted only for the worker's current attempt while the worker is not terminal; it then moves the worker to `succeeded` or `failed`. A retry with the same `dedupeKey` counts once. A delivery that arrives after the worker is terminal is stored as `accepted: false` (late); a revoked or superseded token is rejected with 401.
+
+**Input**:
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| outcome | `"succeeded"` \| `"failed"` | Yes | Shard outcome |
+| summary | string (1-20000) | Yes | Concise result |
+| detail | any | No | Structured detail |
+| commitSha | string | Writable `succeeded`: Yes | Commit SHA of the worker branch head (7-40 lowercase hex). A succeeded writable delivery without it is rejected (`invalid_delivery`, 400); a failed one may omit it. The delivery starts `shaVerification: "pending"`; after the worker exits the daemon checks the commit in the worktree (it exists, is reachable from the worker branch and descends from the attempt's startHead) and the server records `verified` (`delivery_verified`) or `unverified` (`delivery_unverified`, worker state unchanged). `finalize` cites and merges only `verified` deliveries |
+| descendsFromStartHead | boolean | Writable `succeeded`: Yes (`true`) | `git merge-base --is-ancestor "$CHORUS_SWARM_START_HEAD" <commitSha>` exited 0. `CHORUS_SWARM_START_HEAD` is the worktree HEAD the daemon recorded under the worktree lock, so commits of an earlier attempt never count as this one's delivery. A succeeded writable delivery without `true` is rejected. This is only the worker's claim; the daemon's own check decides `shaVerification` |
+| dedupeKey | string (1-200) | Yes | Stable key for retries |
+
+**Output**: `{ delivery, accepted, duplicate }`
 
 ---
 

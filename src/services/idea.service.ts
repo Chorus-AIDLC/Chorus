@@ -3,7 +3,7 @@
 // UUID-Based Architecture: All operations use UUIDs
 
 import { prisma } from "@/lib/prisma";
-import { formatAssigneeComplete, formatCreatedBy, buildAssigneeMatch, type AssigneeCondition, type AssigneeInstanceInfo } from "@/lib/uuid-resolver";
+import { formatAssigneeComplete, formatCreatedBy, buildAssigneeMatch, batchResolveActorIdentities, type ActorIdentityMap, type AssigneeCondition, type AssigneeInstanceInfo } from "@/lib/uuid-resolver";
 import type { AuthContext } from "@/types/auth";
 import { eventBus } from "@/lib/event-bus";
 import { AlreadyClaimedError, NotClaimedError, isPrismaNotFound } from "@/lib/errors";
@@ -12,8 +12,21 @@ import * as mentionService from "@/services/mention.service";
 import * as activityService from "@/services/activity.service";
 import * as documentService from "@/services/document.service";
 import * as proposalService from "@/services/proposal.service";
-import { assertAssigneeProjectAccess } from "@/services/task.service";
+import {
+  assertAssigneeProjectAccess,
+  resolveLiveAssignee,
+  AssigneeAccessError,
+  ASSIGNEE_ACCESS_DENIED_MESSAGE,
+  type AssigneeLookupClient,
+} from "@/services/task.service";
+import { canActorAccessProject, type ProjectAccessClient } from "@/services/project-access.service";
 import logger from "@/lib/logger";
+import {
+  emptyIdeaTaskContext,
+  ideaTaskStatuses,
+  loadIdeaTaskContexts,
+  type IdeaTaskContext,
+} from "@/services/idea-task-context.service";
 
 // ===== Derived Status =====
 
@@ -103,8 +116,9 @@ export interface IdeaResponse {
     type: string;
     uuid: string;
     name: string;
+    avatarSeed?: string | null;
     assignedAt: string | null;
-    assignedBy: { type: string; uuid: string; name: string } | null;
+    assignedBy: { type: string; uuid: string; name: string; avatarSeed?: string | null } | null;
     // Present only when type === "agent_instance": the pinned (host, cwd) place +
     // owning agent uuid, so the UI can render the instance and gate ownership.
     instance?: AssigneeInstanceInfo;
@@ -112,7 +126,7 @@ export interface IdeaResponse {
   project?: { uuid: string; name: string };
   elaborationStatus?: string;
   elaborationDepth?: string;
-  createdBy: { type: string; uuid: string; name: string } | null;
+  createdBy: { type: string; uuid: string; name: string; avatarSeed?: string | null } | null;
   createdAt: string;
   updatedAt: string;
   // Number of completion-report Documents (type="report") under this idea's
@@ -159,6 +173,31 @@ export interface MoveIdeaResponse extends IdeaResponse {
 
 export interface MoveIdeaPreviewResult {
   moved: MoveIdeaCounts;
+  blockedAssignees: BlockedAssignee[];
+}
+
+// A live assignee in the move cascade that lacks Editor on the target project,
+// with every moved entity it holds (fix-idea-move-dangling-assignee D2).
+export interface BlockedAssigneeEntity {
+  type: "idea" | "task";
+  uuid: string;
+  title: string;
+}
+
+export interface BlockedAssignee {
+  assigneeType: string; // as stored: "user" | "agent" | "agent_instance"
+  assigneeUuid: string;
+  name: string | null;
+  entities: BlockedAssigneeEntity[];
+}
+
+// One moved entity, tagged for the blocked-assignee report.
+export interface MoveAssigneeRow {
+  entityType: "idea" | "task";
+  uuid: string;
+  title: string;
+  assigneeType?: string | null;
+  assigneeUuid?: string | null;
 }
 
 // Idea status transition rules — simplified 3-state model
@@ -264,7 +303,8 @@ async function formatIdeaResponse(
     createdAt: Date;
     updatedAt: Date;
     project?: { uuid: string; name: string };
-  }
+  },
+  identities?: ActorIdentityMap,
 ): Promise<IdeaResponse> {
   const [assignee, createdBy] = await Promise.all([
     formatAssigneeComplete(
@@ -274,8 +314,9 @@ async function formatIdeaResponse(
       idea.assignedByUuid,
       idea.assignedByType,
       idea.companyUuid,
+      identities,
     ),
-    formatCreatedBy(idea.createdByUuid),
+    formatCreatedBy(idea.createdByUuid, undefined, idea.companyUuid, identities),
   ]);
 
   return {
@@ -363,7 +404,22 @@ export async function listIdeas({
     prisma.idea.count({ where }),
   ]);
 
-  const ideas = await Promise.all(rawIdeas.map(formatIdeaResponse));
+  const actors = rawIdeas.flatMap(idea => {
+    const identities = [
+      { type: "user", uuid: idea.createdByUuid },
+      { type: "agent", uuid: idea.createdByUuid },
+    ];
+    if (idea.assigneeType && idea.assigneeUuid) {
+      identities.push({ type: idea.assigneeType, uuid: idea.assigneeUuid });
+      if (idea.assignedByUuid) {
+        const types = idea.assignedByType == null ? ["user", "agent"] : [idea.assignedByType];
+        identities.push(...types.map(type => ({ type, uuid: idea.assignedByUuid! })));
+      }
+    }
+    return identities;
+  });
+  const identities = await batchResolveActorIdentities(companyUuid, actors);
+  const ideas = await Promise.all(rawIdeas.map(idea => formatIdeaResponse(idea, identities)));
   // Carry the stored lineage edge onto every row so the client can build the
   // forest. (formatIdeaResponse omits it; set it from the raw row by index.)
   rawIdeas.forEach((raw, i) => {
@@ -689,16 +745,18 @@ export async function getDescendantUuids(
 
 // Same BFS, also returning each descendant's assignee (used by moveIdea so the
 // subtree's assignees can be access-checked without an extra query).
+type DescendantRow = { uuid: string; title?: string; assigneeType?: string | null; assigneeUuid?: string | null };
+
 async function getDescendants(
   uuid: string,
   companyUuid: string,
-): Promise<{ uuid: string; assigneeType?: string | null; assigneeUuid?: string | null }[]> {
-  const descendants = new Map<string, { uuid: string; assigneeType?: string | null; assigneeUuid?: string | null }>();
+): Promise<DescendantRow[]> {
+  const descendants = new Map<string, DescendantRow>();
   let frontier = [uuid];
   while (frontier.length > 0) {
     const children = (await prisma.idea.findMany({
       where: { companyUuid, parentUuid: { in: frontier } },
-      select: { uuid: true, assigneeType: true, assigneeUuid: true },
+      select: { uuid: true, title: true, assigneeType: true, assigneeUuid: true },
     })) ?? [];
     const next: string[] = [];
     for (const child of children) {
@@ -1009,19 +1067,49 @@ export async function deleteIdea(uuid: string) {
     where: { uuid },
     select: { companyUuid: true },
   });
-  // Orphan direct children to top-level BEFORE deleting the parent (weak
-  // lineage: a parent does not own its children). Doing this first also means
-  // the Restrict referential action on the self-relation never fires, since no
-  // child references the parent by delete time.
-  if (target) {
-    await prisma.idea.updateMany({
-      where: { companyUuid: target.companyUuid, parentUuid: uuid },
-      data: { parentUuid: null },
-    });
-  }
-  const idea = await prisma.idea.delete({ where: { uuid } });
+  // One transaction: orphan children + unlink Quick Tasks + delete the Idea.
+  const idea = await prisma.$transaction(async (tx) => {
+    // Orphan direct children to top-level BEFORE deleting the parent (weak
+    // lineage: a parent does not own its children). Doing this first also means
+    // the Restrict referential action on the self-relation never fires, since no
+    // child references the parent by delete time.
+    if (target) {
+      await tx.idea.updateMany({
+        where: { companyUuid: target.companyUuid, parentUuid: uuid },
+        data: { parentUuid: null },
+      });
+      // Directly linked Quick Tasks survive as plain (unlinked) Quick Tasks
+      // (link-quick-task-to-idea D7) — Task.ideaUuid is a scalar, no FK cascade.
+      await tx.task.updateMany({
+        where: { companyUuid: target.companyUuid, ideaUuid: uuid },
+        data: { ideaUuid: null },
+      });
+    }
+    return tx.idea.delete({ where: { uuid } });
+  });
   eventBus.emitChange({ companyUuid: idea.companyUuid, projectUuid: idea.projectUuid, entityType: "idea", entityUuid: idea.uuid, action: "deleted" });
   return idea;
+}
+
+// Detach lineage ahead of a project-level delete. Project → Idea cascades, but
+// the IdeaLineage self-relation is Restrict (emulated by Prisma under
+// relationMode = "prisma"), so cascading into a parent idea that still has
+// children fails with P2014. Orphan every child whose parent lives in one of
+// the projects being deleted — wherever the child itself lives — mirroring
+// deleteIdea's weak-lineage semantics. Must run inside the caller's delete
+// transaction, after its permission checks, so a rejected/failed delete rolls
+// this back too.
+export async function detachIdeaLineageForProjects(
+  tx: Pick<typeof prisma, "idea">,
+  companyUuid: string,
+  projectUuids: string[],
+): Promise<number> {
+  if (projectUuids.length === 0) return 0;
+  const { count } = await tx.idea.updateMany({
+    where: { companyUuid, parentUuid: { not: null }, parent: { projectUuid: { in: projectUuids } } },
+    data: { parentUuid: null },
+  });
+  return count;
 }
 
 // Move Idea to a different project — performs the full AI-DLC cascade migration.
@@ -1043,20 +1131,100 @@ export async function deleteIdea(uuid: string) {
 //
 // Every where clause carries `companyUuid` so a same-uuid row in another
 // company cannot be touched (cross-company isolation scenario).
-// Check every distinct assignee in `rows` against the target project.
-async function assertAssigneesCanAccess(
+// Every distinct LIVE assignee in `rows` that lacks Editor on the target project,
+// each with the moved entities it holds (deduplicated by `type:uuid`, first-seen
+// order). A dangling assignee (deleted user / agent / agent instance) is treated
+// as unassigned and skipped — fix-idea-move-dangling-assignee D1/D2. Agents are
+// judged by their owner's effective access via canActorAccessProject.
+export async function collectBlockedAssignees(
   companyUuid: string,
-  rows: { assigneeType?: string | null; assigneeUuid?: string | null }[],
-  projectUuid: string,
-): Promise<void> {
-  const seen = new Set<string>();
+  rows: MoveAssigneeRow[],
+  targetProjectUuid: string,
+  client: ProjectAccessClient & AssigneeLookupClient = prisma,
+): Promise<BlockedAssignee[]> {
+  const groups = new Map<string, { assigneeType: string; assigneeUuid: string; entities: BlockedAssigneeEntity[] }>();
   for (const r of rows) {
     if (!r.assigneeType || !r.assigneeUuid) continue;
     const key = `${r.assigneeType}:${r.assigneeUuid}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    await assertAssigneeProjectAccess(companyUuid, { type: r.assigneeType, uuid: r.assigneeUuid }, projectUuid);
+    let group = groups.get(key);
+    if (!group) {
+      group = { assigneeType: r.assigneeType, assigneeUuid: r.assigneeUuid, entities: [] };
+      groups.set(key, group);
+    }
+    group.entities.push({ type: r.entityType, uuid: r.uuid, title: r.title });
   }
+
+  const blocked: BlockedAssignee[] = [];
+  for (const group of groups.values()) {
+    const live = await resolveLiveAssignee(
+      companyUuid, { type: group.assigneeType, uuid: group.assigneeUuid }, client,
+    );
+    if (!live) continue;
+    const allowed = await canActorAccessProject(
+      companyUuid, { type: live.type, uuid: live.uuid }, targetProjectUuid, "editor", client,
+    );
+    if (!allowed) blocked.push({ ...group, name: live.name });
+  }
+  return blocked;
+}
+
+function pluralize(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+// "Assignee does not have access to this project: Bob (2 tasks), Leo (1 idea)".
+// Keeps the ASSIGNEE_ACCESS_DENIED_MESSAGE prefix for existing string matching.
+export function formatBlockedAssigneesMessage(blocked: BlockedAssignee[]): string {
+  const parts = blocked.map((b) => {
+    const ideas = b.entities.filter((e) => e.type === "idea").length;
+    const tasks = b.entities.length - ideas;
+    const counts = [
+      ...(ideas ? [pluralize(ideas, "idea")] : []),
+      ...(tasks ? [pluralize(tasks, "task")] : []),
+    ].join(" + ");
+    return `${b.name ?? b.assigneeUuid} (${counts})`;
+  });
+  return `${ASSIGNEE_ACCESS_DENIED_MESSAGE}: ${parts.join(", ")}`;
+}
+
+function ideaAssigneeRows(
+  root: { uuid: string; title: string; assigneeType: string | null; assigneeUuid: string | null },
+  descendants: DescendantRow[],
+): MoveAssigneeRow[] {
+  return [root, ...descendants].map((i) => ({
+    entityType: "idea" as const,
+    uuid: i.uuid,
+    title: i.title ?? "",
+    assigneeType: i.assigneeType,
+    assigneeUuid: i.assigneeUuid,
+  }));
+}
+
+function taskAssigneeRows(
+  tasks: { uuid: string; title?: string; assigneeType?: string | null; assigneeUuid?: string | null }[],
+): MoveAssigneeRow[] {
+  return tasks.map((t) => ({
+    entityType: "task" as const,
+    uuid: t.uuid,
+    title: t.title ?? "",
+    assigneeType: t.assigneeType,
+    assigneeUuid: t.assigneeUuid,
+  }));
+}
+
+// Tasks that follow a moved Idea subtree: tasks of the moved proposals plus
+// Quick Tasks linked directly to a moved Idea (task.ideaUuid). Linked tasks are
+// scoped to the source project (the link invariant keeps them there anyway).
+function movedTaskWhere(
+  companyUuid: string,
+  fromProjectUuid: string,
+  proposalUuids: string[],
+  movedIdeaUuids: string[],
+) {
+  const linked = { projectUuid: fromProjectUuid, ideaUuid: { in: movedIdeaUuids } };
+  return proposalUuids.length > 0
+    ? { companyUuid, OR: [{ proposalUuid: { in: proposalUuids } }, linked] }
+    : { companyUuid, ...linked };
 }
 
 export async function moveIdea(
@@ -1084,16 +1252,6 @@ export async function moveIdea(
     throw new ApiError("BAD_REQUEST", "Idea is already in the target project", 400);
   }
 
-  // The current assignee keeps the idea after a move, so they must have editor
-  // access to the target project (private project isolation).
-  if (idea.assigneeType && idea.assigneeUuid) {
-    await assertAssigneeProjectAccess(
-      companyUuid,
-      { type: idea.assigneeType, uuid: idea.assigneeUuid },
-      targetProjectUuid,
-    );
-  }
-
   const fromProjectUuid = idea.projectUuid;
 
   // Lineage: the move carries the whole subtree. Resolve the moved root's
@@ -1111,8 +1269,9 @@ export async function moveIdea(
   const descendantUuids = descendants.map((d) => d.uuid);
   const movedIdeaUuids = [ideaUuid, ...descendantUuids];
 
-  // Descendant ideas carry their assignees along too (root checked above).
-  await assertAssigneesCanAccess(companyUuid, descendants, targetProjectUuid);
+  // Moved ideas keep their assignees (root + descendants). Gathered here and
+  // access-checked together with the cascaded tasks inside the transaction.
+  const ideaRows = ideaAssigneeRows(idea, descendants);
 
   // Transaction: cascade-update the moved Idea subtree + their linked Proposals
   // + those Proposals' Documents/Tasks + the Activity stream that targets any of
@@ -1139,6 +1298,34 @@ export async function moveIdea(
     });
     const proposalUuids = proposals.map((p) => p.uuid);
 
+    // Resolve Document UUIDs via proposalUuid (D2) — skipped when no proposals
+    // are linked. Tasks = proposal tasks ∪ Quick Tasks linked to a moved Idea,
+    // so the task lookup always runs (a proposal-less Idea can own tasks).
+    const [documentRows, taskRows] = await Promise.all([
+      proposalUuids.length > 0
+        ? tx.document.findMany({
+          where: { companyUuid, proposalUuid: { in: proposalUuids } },
+          select: { uuid: true },
+        })
+        : Promise.resolve([] as { uuid: string }[]),
+      tx.task.findMany({
+        where: movedTaskWhere(companyUuid, fromProjectUuid, proposalUuids, movedIdeaUuids),
+        select: { uuid: true, title: true, assigneeType: true, assigneeUuid: true },
+      }),
+    ]);
+    const documentUuids = documentRows.map((d) => d.uuid);
+    const taskUuids = taskRows.map((t) => t.uuid);
+
+    // Moved ideas and tasks keep their assignees: every LIVE one must be able to
+    // edit the target project (dangling ones are skipped). Checked once, on the
+    // tx snapshot, before any write; throwing rolls the whole move back.
+    const blockedAssignees = await collectBlockedAssignees(
+      companyUuid, [...ideaRows, ...taskAssigneeRows(taskRows)], targetProjectUuid, tx,
+    );
+    if (blockedAssignees.length > 0) {
+      throw new AssigneeAccessError(formatBlockedAssigneesMessage(blockedAssignees), { blockedAssignees });
+    }
+
     // Idea rows — move the whole subtree. Then detach the moved ROOT from a
     // parent that is NOT moving (a parent is always an ancestor, never in the
     // moved set), so no cross-project lineage edge survives. Descendants keep
@@ -1155,34 +1342,16 @@ export async function moveIdea(
       });
     }
 
-    // Short-circuit when no proposals are linked: skip the proposal/document/
-    // task lookups and updateMany calls that would all return count 0 anyway.
-    // Activity still runs because idea-targeting activity rows can exist
-    // independent of any proposal (e.g. created/assigned/released events).
+    // Short-circuit when no proposals are linked: skip the proposal/document
+    // updateMany calls (and the task one when no tasks were resolved) that
+    // would all return count 0 anyway. Activity
+    // still runs because idea-targeting activity rows can exist independent of
+    // any proposal (e.g. created/assigned/released events).
     let proposalCount = 0;
     let documentCount = 0;
     let taskCount = 0;
-    let documentUuids: string[] = [];
-    let taskUuids: string[] = [];
 
     if (proposalUuids.length > 0) {
-      // Resolve Document/Task UUIDs via proposalUuid (D2).
-      const [documentRows, taskRows] = await Promise.all([
-        tx.document.findMany({
-          where: { companyUuid, proposalUuid: { in: proposalUuids } },
-          select: { uuid: true },
-        }),
-        tx.task.findMany({
-          where: { companyUuid, proposalUuid: { in: proposalUuids } },
-          select: { uuid: true, assigneeType: true, assigneeUuid: true },
-        }),
-      ]);
-      documentUuids = documentRows.map((d) => d.uuid);
-      taskUuids = taskRows.map((t) => t.uuid);
-      // Moved tasks keep their assignees: each must be able to edit the target
-      // project. Throwing here rolls the whole move back.
-      await assertAssigneesCanAccess(companyUuid, taskRows, targetProjectUuid);
-
       // Proposals — walk the uuid PK from step 1's result instead of rescanning
       // the JSON inputUuids column. `array_overlaps` cannot use a btree index
       // and forces a seq scan, while `uuid IN (...)` hits Proposal_uuid_key.
@@ -1198,10 +1367,13 @@ export async function moveIdea(
         data: { projectUuid: targetProjectUuid },
       });
       documentCount = documentUpdate.count;
+    }
 
-      // Tasks linked to migrated proposals (assignee fields untouched).
+    if (taskUuids.length > 0) {
+      // Proposal tasks + linked Quick Tasks resolved above — walk the uuid PK
+      // (assignee fields untouched).
       const taskUpdate = await tx.task.updateMany({
-        where: { companyUuid, proposalUuid: { in: proposalUuids } },
+        where: { companyUuid, uuid: { in: taskUuids } },
         data: { projectUuid: targetProjectUuid },
       });
       taskCount = taskUpdate.count;
@@ -1280,7 +1452,7 @@ export async function moveIdeaPreview(
   // Validate idea exists and belongs to same company
   const idea = await prisma.idea.findFirst({
     where: { uuid: ideaUuid, companyUuid },
-    select: { uuid: true, projectUuid: true },
+    select: { uuid: true, projectUuid: true, title: true, assigneeType: true, assigneeUuid: true },
   });
   if (!idea) throw new ApiError("NOT_FOUND", "Idea not found", 404);
 
@@ -1297,8 +1469,8 @@ export async function moveIdeaPreview(
 
   // Mirror moveIdea's lineage cascade: the preview counts the whole moved
   // subtree (root + transitive descendants), not just the root idea.
-  const descendantUuids = await getDescendantUuids(ideaUuid, companyUuid);
-  const movedIdeaUuids = [ideaUuid, ...descendantUuids];
+  const descendants = await getDescendants(ideaUuid, companyUuid);
+  const movedIdeaUuids = [ideaUuid, ...descendants.map((d) => d.uuid)];
 
   // Same SELECT pipeline as moveIdea — proposals → documents/tasks → activity.
   // The single JSON-column scan is the proposal.findMany; everything downstream
@@ -1316,27 +1488,30 @@ export async function moveIdeaPreview(
   });
   const proposalUuids = proposals.map((p) => p.uuid);
 
-  let documentCount = 0;
-  let taskCount = 0;
-  let documentUuids: string[] = [];
-  let taskUuids: string[] = [];
+  // Tasks include Quick Tasks linked to a moved Idea (same rule as moveIdea).
+  const [documentRows, taskRows] = await Promise.all([
+    proposalUuids.length > 0
+      ? prisma.document.findMany({
+        where: { companyUuid, proposalUuid: { in: proposalUuids } },
+        select: { uuid: true },
+      })
+      : Promise.resolve([] as { uuid: string }[]),
+    prisma.task.findMany({
+      where: movedTaskWhere(companyUuid, idea.projectUuid, proposalUuids, movedIdeaUuids),
+      select: { uuid: true, title: true, assigneeType: true, assigneeUuid: true },
+    }),
+  ]);
+  const documentUuids = documentRows.map((d) => d.uuid);
+  const taskUuids = taskRows.map((t) => t.uuid);
+  const documentCount = documentUuids.length;
+  const taskCount = taskUuids.length;
 
-  if (proposalUuids.length > 0) {
-    const [documentRows, taskRows] = await Promise.all([
-      prisma.document.findMany({
-        where: { companyUuid, proposalUuid: { in: proposalUuids } },
-        select: { uuid: true },
-      }),
-      prisma.task.findMany({
-        where: { companyUuid, proposalUuid: { in: proposalUuids } },
-        select: { uuid: true },
-      }),
-    ]);
-    documentUuids = documentRows.map((d) => d.uuid);
-    taskUuids = taskRows.map((t) => t.uuid);
-    documentCount = documentUuids.length;
-    taskCount = taskUuids.length;
-  }
+  // Same blocked-assignee rule as moveIdea (dangling assignees skipped).
+  const blockedAssignees = await collectBlockedAssignees(
+    companyUuid,
+    [...ideaAssigneeRows(idea, descendants), ...taskAssigneeRows(taskRows)],
+    targetProjectUuid,
+  );
 
   const activityCount = await prisma.activity.count({
     where: {
@@ -1358,6 +1533,7 @@ export async function moveIdeaPreview(
       tasks: taskCount,
       activities: activityCount,
     },
+    blockedAssignees,
   };
 }
 
@@ -1372,7 +1548,10 @@ export interface DerivedStatusContext {
   elaborationStatus?: string | null;
   hasPendingProposal: boolean;
   hasApprovedProposal: boolean;
+  /** Tasks of the latest approved proposal (only consulted when hasApprovedProposal). */
   taskStatuses: string[];
+  /** Tasks linked directly to the idea via Task.ideaUuid (Quick Tasks). Default []. */
+  linkedTaskStatuses?: string[];
 }
 
 export type BadgeHint =
@@ -1424,6 +1603,23 @@ export function rollupThemeDerivedStatus(
 export function computeDerivedStatus(ctx: DerivedStatusContext): DerivedStatusResult {
   const normalized = normalizeIdeaStatus(ctx.ideaStatus);
 
+  // Directly linked tasks (design D4): the union of approved-proposal tasks and
+  // linked tasks drives the status regardless of the native idea status. With
+  // no linked tasks the original switch below applies unchanged.
+  const linked = ctx.linkedTaskStatuses ?? [];
+  if (linked.length > 0) {
+    if (normalized === "elaborating" && ctx.elaborationStatus === "pending_answers")
+      return { derivedStatus: "human_conduct_required", badgeHint: "answer_questions" };
+    if (ctx.hasPendingProposal)
+      return { derivedStatus: "human_conduct_required", badgeHint: "review_proposal" };
+    const all = [...(ctx.hasApprovedProposal ? ctx.taskStatuses : []), ...linked];
+    if (all.some((s) => s === "to_verify"))
+      return { derivedStatus: "human_conduct_required", badgeHint: "verify_work" };
+    if (all.every((s) => s === "done" || s === "closed"))
+      return { derivedStatus: "done", badgeHint: "done" };
+    return { derivedStatus: "in_progress", badgeHint: "building" };
+  }
+
   switch (normalized) {
     case "open":
       return { derivedStatus: "todo", badgeHint: "open" };
@@ -1451,6 +1647,25 @@ export function computeDerivedStatus(ctx: DerivedStatusContext): DerivedStatusRe
 }
 
 /**
+ * Derived status of one idea from its shared task context (loadIdeaTaskContexts).
+ * A missing context means "no proposals, no tasks".
+ */
+export function computeIdeaDerivedStatus(
+  idea: { status: string; elaborationStatus?: string | null },
+  ctx: IdeaTaskContext | undefined,
+): DerivedStatusResult {
+  const c = ctx ?? emptyIdeaTaskContext();
+  return computeDerivedStatus({
+    ideaStatus: idea.status,
+    elaborationStatus: idea.elaborationStatus,
+    hasPendingProposal: c.hasPendingProposal,
+    hasApprovedProposal: c.hasApprovedProposal,
+    taskStatuses: c.proposalTaskStatuses,
+    linkedTaskStatuses: c.linkedTaskStatuses,
+  });
+}
+
+/**
  * Get a single idea with its derived status computed from proposal + task states.
  * Returns the full IdeaResponse plus derivedStatus and badgeHint.
  */
@@ -1461,34 +1676,10 @@ export async function getIdeaWithDerivedStatus(
   const idea = await getIdea(companyUuid, ideaUuid);
   if (!idea) return null;
 
-  const proposals = await prisma.proposal.findMany({
-    where: {
-      companyUuid,
-      projectUuid: idea.project?.uuid,
-      status: { in: ["approved", "pending"] },
-      inputUuids: { array_contains: [ideaUuid] },
-    },
-    select: { uuid: true, status: true, createdAt: true },
-    orderBy: { createdAt: "desc" },
-  });
-
-  const approvedProposal = proposals.find((p) => p.status === "approved") ?? null;
-  let taskStatuses: string[] = [];
-  if (approvedProposal) {
-    const tasks = await prisma.task.findMany({
-      where: { companyUuid, proposalUuid: approvedProposal.uuid },
-      select: { status: true },
-    });
-    taskStatuses = tasks.map((t) => t.status);
-  }
-
-  const result = computeDerivedStatus({
-    ideaStatus: idea.status,
-    elaborationStatus: idea.elaborationStatus,
-    hasPendingProposal: proposals.some((p) => p.status === "pending"),
-    hasApprovedProposal: !!approvedProposal,
-    taskStatuses,
-  });
+  const contexts = idea.project?.uuid
+    ? await loadIdeaTaskContexts(prisma, companyUuid, [{ uuid: ideaUuid, projectUuid: idea.project.uuid }])
+    : new Map<string, IdeaTaskContext>();
+  const result = computeIdeaDerivedStatus(idea, contexts.get(ideaUuid));
 
   // A theme with children rolls its status up from them (getIdea already
   // resolved each direct child's derivedStatus). Attach childProgress for the
@@ -1533,7 +1724,7 @@ export interface IdeaWithDerivedStatus {
 
 /**
  * Get all ideas in a project with their derived statuses.
- * Uses 3 batch queries (Ideas, Proposals, Tasks) — no N+1.
+ * Batched (ideas, child/reference counts, then the shared idea-task loader) — no N+1.
  */
 export async function getIdeasWithDerivedStatus(
   companyUuid: string,
@@ -1587,83 +1778,18 @@ export async function getIdeasWithDerivedStatus(
     }
   }
 
-  // Query 2: All proposals (approved + pending) for the project
-  const proposals = await prisma.proposal.findMany({
-    where: {
-      companyUuid,
-      projectUuid,
-      status: { in: ["approved", "pending"] },
-    },
-    select: {
-      uuid: true,
-      status: true,
-      inputUuids: true,
-      createdAt: true,
-    },
-    orderBy: { createdAt: "desc" },
-  });
-
-  // Build ideaUuid → latest approved Proposal mapping
-  // Also track which ideas have a pending proposal and count pending+approved per idea
-  const ideaToLatestApproved = new Map<string, { uuid: string; createdAt: Date }>();
-  const ideasWithPendingProposal = new Set<string>();
-  const ideaProposalCounts = new Map<string, number>();
-
-  for (const proposal of proposals) {
-    const inputUuids = proposal.inputUuids as string[];
-    if (!Array.isArray(inputUuids)) continue;
-    for (const ideaUuid of inputUuids) {
-      ideaProposalCounts.set(ideaUuid, (ideaProposalCounts.get(ideaUuid) ?? 0) + 1);
-      if (proposal.status === "pending") {
-        ideasWithPendingProposal.add(ideaUuid);
-      } else if (proposal.status === "approved") {
-        const existing = ideaToLatestApproved.get(ideaUuid);
-        if (!existing || proposal.createdAt > existing.createdAt) {
-          ideaToLatestApproved.set(ideaUuid, { uuid: proposal.uuid, createdAt: proposal.createdAt });
-        }
-      }
-    }
-  }
-
-  // Collect unique approved proposal UUIDs
-  const relevantProposalUuids = [...new Set([...ideaToLatestApproved.values()].map((p) => p.uuid))];
-
-  // Query 3: Tasks linked to those approved proposals
-  const proposalToTaskStatuses = new Map<string, string[]>();
-  if (relevantProposalUuids.length > 0) {
-    const tasks = await prisma.task.findMany({
-      where: {
-        companyUuid,
-        proposalUuid: { in: relevantProposalUuids },
-      },
-      select: {
-        proposalUuid: true,
-        status: true,
-      },
-    });
-
-    for (const task of tasks) {
-      if (!task.proposalUuid) continue;
-      const statuses = proposalToTaskStatuses.get(task.proposalUuid) || [];
-      statuses.push(task.status);
-      proposalToTaskStatuses.set(task.proposalUuid, statuses);
-    }
-  }
+  // Query 2+: shared batched loader — latest approved / pending proposals plus
+  // the union of approved-proposal tasks and directly linked tasks per idea.
+  const contexts = await loadIdeaTaskContexts(
+    prisma,
+    companyUuid,
+    ideas.map((idea) => ({ uuid: idea.uuid, projectUuid })),
+  );
 
   // Pass 1: compute each idea's OWN derived status from its proposal/task chain.
   const base: IdeaWithDerivedStatus[] = ideas.map((idea) => {
-    const latestApproved = ideaToLatestApproved.get(idea.uuid);
-    const taskStatuses = latestApproved
-      ? proposalToTaskStatuses.get(latestApproved.uuid) || []
-      : [];
-
-    const { derivedStatus, badgeHint } = computeDerivedStatus({
-      ideaStatus: idea.status,
-      elaborationStatus: idea.elaborationStatus,
-      hasPendingProposal: ideasWithPendingProposal.has(idea.uuid),
-      hasApprovedProposal: !!latestApproved,
-      taskStatuses,
-    });
+    const ctx = contexts.get(idea.uuid);
+    const { derivedStatus, badgeHint } = computeIdeaDerivedStatus(idea, ctx);
 
     return {
       uuid: idea.uuid,
@@ -1674,8 +1800,8 @@ export async function getIdeasWithDerivedStatus(
       createdAt: idea.createdAt,
       updatedAt: idea.updatedAt,
       projectUuid,
-      proposalCount: ideaProposalCounts.get(idea.uuid) ?? 0,
-      taskCount: taskStatuses.length,
+      proposalCount: ctx?.proposalCount ?? 0,
+      taskCount: ideaTaskStatuses(ctx).length,
       parentUuid: idea.parentUuid ?? null,
       childCount: childCountByParent.get(idea.uuid) ?? 0,
       isContainer: idea.isContainer,

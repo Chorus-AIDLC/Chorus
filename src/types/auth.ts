@@ -21,6 +21,9 @@ export interface UserAuthContext extends AuthContext {
   type: "user";
   email?: string;
   name?: string;
+  authType?: "local" | "oidc";
+  workspaceAdmin?: boolean;
+  localAuthEnabled?: boolean;
 }
 
 // Agent authentication context
@@ -33,6 +36,21 @@ export interface AgentAuthContext extends AuthContext {
   ownerUuid?: string;
   agentName: string;
   projectUuids?: string[]; // Default projects from X-Chorus-Project/X-Chorus-Project-Group headers (optional)
+  // Set only for a request authenticated with a per-attempt swarm worker token (`chw_`).
+  // Every field is resolved server-side from the credential row, never from the client.
+  // While set, the deny-by-default worker guard (src/lib/swarm-worker-guard.ts) applies.
+  swarmWorker?: SwarmWorkerDescriptor;
+}
+
+// Swarm worker attempt bound to a `chw_` credential (add-swarm-run-single-agent §3.3)
+export interface SwarmWorkerDescriptor {
+  runUuid: string;
+  workerUuid: string;
+  attempt: number;
+  workerIndex: number;
+  credentialUuid: string;
+  rootIdeaUuid: string;
+  projectUuid: string;
 }
 
 // Super Admin authentication context

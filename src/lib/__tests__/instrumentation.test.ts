@@ -8,6 +8,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const warnOnInsecureNextAuthSecret = vi.fn();
 const listenerLoaded = vi.fn();
+const startPendingDigestScheduler = vi.fn();
+const startSwarmSweeper = vi.fn();
 
 vi.mock("@/lib/secret-check", () => ({
   warnOnInsecureNextAuthSecret,
@@ -17,6 +19,14 @@ vi.mock("@/services/notification-listener", () => {
   listenerLoaded();
   return {};
 });
+
+vi.mock("@/services/pending-digest.service", () => ({
+  startPendingDigestScheduler,
+}));
+
+vi.mock("@/services/swarm-dispatch.service", () => ({
+  startSwarmSweeper,
+}));
 
 const originalRuntime = process.env.NEXT_RUNTIME;
 
@@ -43,13 +53,17 @@ describe("instrumentation.register", () => {
     const order: string[] = [];
     warnOnInsecureNextAuthSecret.mockImplementation(() => order.push("warn"));
     listenerLoaded.mockImplementation(() => order.push("listener"));
+    startPendingDigestScheduler.mockImplementation(() => order.push("digest"));
+    startSwarmSweeper.mockImplementation(() => order.push("swarm"));
 
     const { register } = await import("@/instrumentation");
     await register();
 
     expect(warnOnInsecureNextAuthSecret).toHaveBeenCalledTimes(1);
     expect(listenerLoaded).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(["warn", "listener"]);
+    expect(startPendingDigestScheduler).toHaveBeenCalledTimes(1);
+    expect(startSwarmSweeper).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["warn", "listener", "digest", "swarm"]);
   });
 
   it("does nothing under the edge runtime", async () => {
@@ -60,6 +74,8 @@ describe("instrumentation.register", () => {
 
     expect(warnOnInsecureNextAuthSecret).not.toHaveBeenCalled();
     expect(listenerLoaded).not.toHaveBeenCalled();
+    expect(startPendingDigestScheduler).not.toHaveBeenCalled();
+    expect(startSwarmSweeper).not.toHaveBeenCalled();
   });
 
   it("does nothing when NEXT_RUNTIME is unset", async () => {
@@ -70,5 +86,7 @@ describe("instrumentation.register", () => {
 
     expect(warnOnInsecureNextAuthSecret).not.toHaveBeenCalled();
     expect(listenerLoaded).not.toHaveBeenCalled();
+    expect(startPendingDigestScheduler).not.toHaveBeenCalled();
+    expect(startSwarmSweeper).not.toHaveBeenCalled();
   });
 });

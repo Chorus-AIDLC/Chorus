@@ -13,12 +13,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { success, errors } from "@/lib/api-response";
 import { getAuthContext, isUser } from "@/lib/auth";
+import { swarmWorkerForbiddenResponse } from "@/lib/swarm-worker-guard";
 import { clearUserSessionCookies } from "@/lib/user-session";
 import { getUserByUuid } from "@/services/user.service";
 
 // GET /api/session - Get current user session
 export async function GET(request: NextRequest) {
-  const auth = await getAuthContext(request);
+  let auth;
+  try {
+    auth = await getAuthContext(request);
+  } catch (error) {
+    // Not wrapped by withErrorHandler: map the swarm-worker denial to its 403 here.
+    const denied = swarmWorkerForbiddenResponse(error);
+    if (denied) return denied;
+    throw error;
+  }
 
   if (!auth || !isUser(auth)) {
     return errors.unauthorized("No active session");
@@ -40,6 +49,7 @@ export async function GET(request: NextRequest) {
       uuid: user.uuid,
       email: user.email,
       name: user.name,
+      avatarSeed: user.avatarSeed,
     },
     company: {
       uuid: user.company.uuid,

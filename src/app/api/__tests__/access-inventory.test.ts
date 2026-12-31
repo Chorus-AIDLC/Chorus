@@ -40,6 +40,7 @@ const PROJECT_OR_ENTITY_ROUTE = [
   /^src\/app\/api\/(comments|references)\/route\.ts$/,
   /^src\/app\/api\/entities\//,
   /^src\/app\/api\/mentionables\/route\.ts$/,
+  /^src\/app\/api\/mentionables\/resolve\/route\.ts$/,
 ];
 
 // Every other route must be listed here with the reason it needs no per-project
@@ -47,9 +48,19 @@ const PROJECT_OR_ENTITY_ROUTE = [
 const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/admin/companies/[uuid]/route.ts": "SuperAdmin panel (unchanged by design)",
   "src/app/api/admin/companies/route.ts": "SuperAdmin panel",
+  "src/app/api/admin/companies/local/route.ts": "SuperAdmin-only atomic workspace and initial local admin bootstrap",
+  "src/app/api/admin/companies/[uuid]/initial-admin/route.ts": "SuperAdmin-only preactivation bootstrap recovery; tenant lock, persisted activation guard and expected principal revalidated in service",
+  "src/app/api/auth/local/accept/route.ts": "single-use tenant-bound credential acceptance with throttling",
+  "src/app/api/auth/local/login/route.ts": "tenant-bound local authentication with throttling",
+  "src/app/api/workspace/users/route.ts": "local human Workspace Admin gate and tenant/state revalidation in service",
+  "src/app/api/workspace/users/[uuid]/route.ts": "local human Workspace Admin gate, tenant-bound lifecycle transaction",
+  "src/app/api/workspace/users/[uuid]/credentials/route.ts": "local human Workspace Admin gate, tenant-bound credential issuance",
   "src/app/api/admin/login/route.ts": "SuperAdmin auth",
   "src/app/api/admin/session/route.ts": "SuperAdmin auth",
   "src/app/api/agent-connections/route.ts": "agent/daemon connection registry (owner-scoped)",
+  "src/app/api/agent-teams/route.ts": "human-only personal templates; company and owner scoped in agent-team service, no project authority granted",
+  "src/app/api/agent-teams/[uuid]/route.ts": "human-only personal template CRUD; company and creator revalidated in service",
+  "src/app/api/agent-teams/candidates/route.ts": "human-only own-agent candidates scoped by company and owner in service",
   "src/app/api/agents/[uuid]/route.ts": "agent management (owner-scoped)",
   "src/app/api/agents/[uuid]/sessions/route.ts": "agent sessions (owner-scoped)",
   "src/app/api/agents/route.ts": "agent management",
@@ -62,6 +73,8 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/auth/identify/route.ts": "auth",
   "src/app/api/auth/logout/route.ts": "auth",
   "src/app/api/auth/me/route.ts": "auth",
+  "src/app/api/users/me/avatar/route.ts": "authenticated human self only, tenant-scoped avatar update with same-origin enforcement",
+  "src/app/api/users/me/name/route.ts": "authenticated human self only, tenant-scoped display-name update with same-origin enforcement",
   "src/app/api/auth/sync-token/route.ts": "auth",
   "src/app/api/daemon-directory-requests/[uuid]/route.ts": "daemon directory discovery (owner-scoped)",
   "src/app/api/daemon-directory-requests/route.ts": "daemon directory discovery",
@@ -69,6 +82,9 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/daemon-sessions/[sessionUuid]/repoint/route.ts": "daemon session (owner-scoped)",
   "src/app/api/daemon-sessions/[sessionUuid]/route.ts": "daemon session (owner-scoped)",
   "src/app/api/daemon-sessions/ad-hoc/route.ts": "daemon session (owner-scoped)",
+  "src/app/api/daemon-sessions/cli/route.ts": "daemon CLI session (agent self-scoped)",
+  "src/app/api/daemon-sessions/cli/[sessionUuid]/heartbeat/route.ts": "daemon CLI session (agent self-scoped)",
+  "src/app/api/daemon-sessions/cli/[sessionUuid]/release/route.ts": "daemon CLI session (agent self-scoped)",
   "src/app/api/daemon-sessions/route.ts": "daemon session (owner-scoped)",
   "src/app/api/daemon/connection-heartbeat/route.ts": "daemon transport",
   "src/app/api/daemon/control/route.ts": "daemon transport",
@@ -76,6 +92,26 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/daemon/execution-state/route.ts": "daemon transport",
   "src/app/api/daemon/executions/route.ts": "daemon transport",
   "src/app/api/daemon/pending-turns/route.ts": "daemon transport",
+  // add-swarm-run-single-agent: project access is enforced in swarm-run.service
+  // (requireEntityAccess on the target / requireProjectAccess on the run's project).
+  "src/app/api/swarm-runs/route.ts": "swarm run create / list; target and Idea access checked in swarm-run.service",
+  "src/app/api/swarm-runs/eligibility/route.ts": "swarm eligibility; target viewer + editor access checked in swarm-run.service",
+  "src/app/api/swarm-runs/executors/route.ts": "swarm executor list; target viewer access + main agent / its owner checked in swarm-executor.service",
+  "src/app/api/swarm-runs/[uuid]/route.ts": "swarm run read / plan edit; run project access checked in swarm-run.service",
+  "src/app/api/swarm-runs/[uuid]/events/route.ts": "swarm event log; run project viewer access checked in swarm-run.service",
+  "src/app/api/swarm-runs/[uuid]/confirm/route.ts": "swarm confirm; user editor access on project and target checked in swarm-run.service",
+  "src/app/api/swarm-runs/[uuid]/cancel/route.ts": "swarm cancel; main agent / project editor checked in swarm-run.service",
+  "src/app/api/swarm-runs/[uuid]/revoked-merge/route.ts": "revoked-branch merge confirmation; run project viewer / editor access + main agent owner checked in swarm-revoked-merge.service",
+  "src/app/api/daemon/swarm-attempts/[uuid]/received/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-attempts/[uuid]/ack/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-attempts/[uuid]/exit/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-attempts/[uuid]/verify/route.ts": "daemon transport; attempt owned by the caller's agent + connection (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-workers/[uuid]/worktree/route.ts": "daemon transport; only the run's main agent (the caller's own key) may report its worker worktrees (swarm-dispatch.service)",
+  "src/app/api/daemon/swarm-workers/[uuid]/retained-head/route.ts": "daemon transport; only the worker's executor (the caller's own key) may report its retained branch HEAD (swarm-revoked-merge.service)",
+  "src/app/api/swarm-worker/context/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
+  "src/app/api/swarm-worker/heartbeat/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
+  "src/app/api/swarm-worker/progress/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
+  "src/app/api/swarm-worker/deliver/route.ts": "chw_ worker credential bound to one attempt (no project authority)",
   "src/app/api/daemon/report-interrupt/route.ts": "daemon transport",
   "src/app/api/daemon/resume/route.ts": "daemon transport",
   "src/app/api/daemon/transcript/route.ts": "daemon transport",
@@ -92,6 +128,7 @@ const NON_PROJECT_ROUTES: Record<string, string> = {
   "src/app/api/notifications/read-all/route.ts": "own notifications",
   "src/app/api/notifications/route.ts": "own notifications",
   "src/app/api/notifications/unread-count/route.ts": "own notifications",
+  "src/app/api/pending/route.ts": "multi-project — accessibleProjectUuids filtering in pending-actions.service",
   "src/app/api/project-visits/pin/route.ts": "multi-project — service-layer filtering (listings task)",
   "src/app/api/project-visits/route.ts": "multi-project — service-layer filtering (listings task)",
   "src/app/api/project-visits/visit/route.ts": "multi-project — service-layer filtering (listings task)",
@@ -151,6 +188,18 @@ const NON_PROJECT_ACTIONS: Record<string, string> = {
     "company-wide assignee candidates (caller's agents + company users); no project argument",
   "src/app/(dashboard)/projects/[uuid]/tasks/[taskUuid]/actions.ts#getDeveloperAgentsAction":
     "company-wide assignee candidates (caller's agents + company users); no project argument",
+  "src/app/(dashboard)/pending/actions.ts#approveProposalFromPending":
+    "viewer check in guardProposal/guardTask, then delegates to the detail-page action which enforces editor access",
+  "src/app/(dashboard)/pending/actions.ts#rejectProposalFromPending":
+    "viewer check in guardProposal/guardTask, then delegates to the detail-page action which enforces editor access",
+  "src/app/(dashboard)/pending/actions.ts#verifyTaskFromPending":
+    "viewer check in guardProposal/guardTask, then delegates to the detail-page action which enforces editor access",
+  "src/app/(dashboard)/pending/actions.ts#reopenTaskFromPending":
+    "viewer check in guardProposal/guardTask, then delegates to the detail-page action which enforces editor access",
+  "src/app/(dashboard)/pending/actions.ts#confirmSwarmPlanFromPending":
+    "guardSwarmRun reads through getRun (project viewer check); confirmPlan re-checks editor access on the project and target",
+  "src/app/(dashboard)/pending/actions.ts#cancelSwarmPlanFromPending":
+    "guardSwarmRun reads through getRun (project viewer check); cancelRun enforces project editor access",
 };
 
 // Whole files of server actions that are not project-scoped.

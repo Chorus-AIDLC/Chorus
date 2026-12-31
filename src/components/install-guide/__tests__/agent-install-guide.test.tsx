@@ -43,7 +43,9 @@ import { AgentInstallGuide } from "../AgentInstallGuide";
 const TAB_NAMES = [
   "Claude Code",
   "Codex",
+  "TRAE CLI",
   "Kiro",
+  "Antigravity CLI",
   "Pi",
   "DeepSeek Harness",
   "OpenCode",
@@ -53,7 +55,7 @@ const TAB_NAMES = [
 ];
 
 describe("AgentInstallGuide dsh onboarding", () => {
-  it("renders nine ordered, non-shrinking tabs in a horizontally scrollable row", () => {
+  it("renders eleven ordered, non-shrinking tabs in a horizontally scrollable row", () => {
     const { container } = render(<AgentInstallGuide apiKey={null} />);
     const tabList = container.querySelector<HTMLElement>('[data-slot="tabs-list"]');
 
@@ -172,6 +174,7 @@ describe("AgentInstallGuide dsh onboarding", () => {
     const initTabs = [
       { tab: "Claude Code", init: /chorus agents add --agents claude/ },
       { tab: "Codex", init: /chorus agents add --agents codex/ },
+      { tab: "TRAE CLI", init: /chorus agents add --agents trae/ },
       { tab: "Kiro", init: /chorus agents add --agents kiro/ },
       { tab: "DeepSeek Harness", init: /chorus agents add --agents dsh/ },
       { tab: "OpenCode", init: /chorus agents add --agents opencode/ },
@@ -247,6 +250,54 @@ describe("AgentInstallGuide dsh onboarding", () => {
     expect(
       screen.queryByText("Step 3 (optional): Set the default agent for the Chorus CLI"),
     ).toBeNull();
+  });
+
+  it("renders the TRAE CLI tab: env, chorus agents add --agents trae, hook trust, and the daemon command", async () => {
+    const user = userEvent.setup();
+    render(<AgentInstallGuide apiKey="cho_live_test_key" />);
+
+    await user.click(screen.getByRole("tab", { name: "TRAE CLI" }));
+
+    expect(screen.getByText("Step 1: Set environment variables")).toBeTruthy();
+    expect(screen.getByText("Step 2: Run chorus agents add")).toBeTruthy();
+    expect(screen.getByText("Step 3: Trust the Chorus hooks")).toBeTruthy();
+    expect(screen.getByText("Step 4 (optional): Let the daemon wake TRAE CLI")).toBeTruthy();
+    expect(screen.getByText(/export CHORUS_API_KEY="cho_live_test_key"/)).toBeTruthy();
+    expect(
+      screen.getByText(/npm install -g @chorus-aidlc\/chorus chorus agents add --agents trae/),
+    ).toBeTruthy();
+    expect(screen.getByText("chorus daemon --agent trae")).toBeTruthy();
+    expect(screen.getByText(/traecli 0\.209\.1 or later/)).toBeTruthy();
+    expect(screen.getByText(/~\/\.trae\/\.env overrides the credentials/)).toBeTruthy();
+    // .env carries the profile, so (like Codex) no manual default-agent step.
+    expect(
+      screen.queryByText("Step 3 (optional): Set the default agent for the Chorus CLI"),
+    ).toBeNull();
+  });
+
+  it("renders the Antigravity CLI tab: install agy, configure a model, chorus agents add --agents agy, then the daemon", async () => {
+    const user = userEvent.setup();
+    render(<AgentInstallGuide apiKey="cho_live_test_key" />);
+
+    await user.click(screen.getByRole("tab", { name: "Antigravity CLI" }));
+
+    expect(screen.getByText("Step 1: Install the Antigravity CLI")).toBeTruthy();
+    expect(screen.getByText("Step 2: Configure a model")).toBeTruthy();
+    expect(screen.getByText("Step 3: Run chorus agents add")).toBeTruthy();
+    expect(screen.getByText("Step 4 (optional): Let the daemon wake agy")).toBeTruthy();
+    expect(screen.getByText(/curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash/)).toBeTruthy();
+    expect(screen.getByText(/agy 1\.5\.25/)).toBeTruthy();
+
+    const link = screen.getByRole("link", { name: /CONNECT_AGY\.md/ });
+    expect(link.getAttribute("href")).toBe("https://github.com/Chorus-AIDLC/Chorus/blob/main/docs/CONNECT_AGY.md");
+    expect(link.getAttribute("rel")).toContain("noopener");
+
+    expect(screen.getByText(/export CHORUS_API_KEY="cho_live_test_key"/)).toBeTruthy();
+    expect(
+      screen.getByText(/npm install -g @chorus-aidlc\/chorus chorus agents add --agents agy/),
+    ).toBeTruthy();
+    expect(screen.getByText(/mcp_config\.json, which the installer sets to mode 0600/)).toBeTruthy();
+    expect(screen.getByText("chorus daemon --agent agy")).toBeTruthy();
   });
 
   it("uses the API-key placeholder when no live key is available", async () => {

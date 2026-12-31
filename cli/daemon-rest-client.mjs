@@ -9,7 +9,7 @@
 //   turnAdvance      → POST /api/daemon/turn-advance
 //                      { connectionUuid, sessionId, status, turnUuid?,
 //                        backendSessionId?, entityType?, entityUuid?,
-//                        interruptedReason?, transcriptRelayError?, usage?,
+//                        interruptedReason?, transcriptRelayError?, usage?, rateLimits?,
 //                        coalescedCount?, wakeError? }
 //   transcript       → POST /api/daemon/transcript
 //                      { sessionId, messages: [{ role, text }] }
@@ -100,7 +100,7 @@ function isRetryableFailure(status) {
  *   turnAdvance: (p: { sessionId: string, turnUuid?: string|null, backendSessionId?: string|null, status: string, entityType?: string|null, entityUuid?: string|null, coalescedCount?: number, wakeError?: ReturnType<typeof import("./wake-error.mjs").createWakeError>|null }) => Promise<DaemonRestResult>,
  *   transcript: (p: { sessionId: string, messages: Array<{ role: string, text: string }> }) => Promise<DaemonRestResult>,
  *   executionState: (p: { executions: Array<Record<string, unknown>> }) => Promise<DaemonRestResult>,
- *   reportInterrupt: (p: { entityType: string, entityUuid: string, reason: string }) => Promise<DaemonRestResult>,
+ *   reportInterrupt: (p: { entityType: string, entityUuid: string, reason: string, sessionId?: string }) => Promise<DaemonRestResult>,
  *   heartbeat: (p: { connectionUuid: string, connectedAt: string }) => Promise<DaemonRestResult>,
  *   reportDirectoryRequest: (p: { requestUuid: string, status: "succeeded"|"failed", roots?: string[], items?: Array<{name:string,path:string}>, nextCursor?: string|null, normalizedPath?: string, errorCode?: string }) => Promise<DaemonRestResult>,
  *   readPendingTurns: () => Promise<DaemonRestResult>,
@@ -231,7 +231,7 @@ export function createDaemonRestClient(opts) {
      * only on interrupted crash/invalid_path reports. Requires the connectionUuid (the
      * server addresses the turn against a connection the agent owns).
      */
-    async turnAdvance({ connectionUuid = getConnectionUuid(), sessionId, turnUuid, turnUuids, admissionUuid, wakeRecoveryProtocol, signal, status, entityType, entityUuid, interruptedReason, transcriptRelayError, wakeError, usage, backendSessionId, coalescedCount }) {
+    async turnAdvance({ connectionUuid = getConnectionUuid(), sessionId, turnUuid, turnUuids, admissionUuid, wakeRecoveryProtocol, signal, status, entityType, entityUuid, interruptedReason, transcriptRelayError, wakeError, usage, rateLimits, backendSessionId, coalescedCount }) {
       if (!connectionUuid) {
         const error = `cannot advance turn for session ${sessionId} → ${status} — no connection uuid yet`;
         logger.warn(`[Chorus] ${error}`);
@@ -259,6 +259,8 @@ export function createDaemonRestClient(opts) {
         ...(transcriptRelayError ? { transcriptRelayError } : {}),
         // The whole normalized TokenUsage object, nested under `usage`, only on a terminal edge.
         ...(usage && isTerminal ? { usage } : {}),
+        // Plan-limit snapshots (Agents page v2), an array, terminal edge only like usage.
+        ...(rateLimits && isTerminal ? { rateLimits } : {}),
         ...(backendSessionId && isTerminal ? { backendSessionId } : {}),
         // Coalesced-wake count (add-daemon-wake-coalescing): meaningful ONLY on the → running
         // edge, where the server settles the next (count − 1) same-session pending turns to
@@ -346,7 +348,7 @@ export function createDaemonRestClient(opts) {
      * (reason = "user" | "crash") on the server execution row keyed by connection +
      * entity. Requires the connectionUuid to target the right execution row.
      */
-    async reportInterrupt({ entityType, entityUuid, reason }) {
+    async reportInterrupt({ entityType, entityUuid, reason, sessionId }) {
       const connectionUuid = getConnectionUuid();
       if (!connectionUuid) {
         const error = `cannot report interrupt for ${entityType}:${entityUuid} — no connection uuid yet`;
@@ -356,7 +358,7 @@ export function createDaemonRestClient(opts) {
       return post(
         "report-interrupt",
         "/api/daemon/report-interrupt",
-        { connectionUuid, entityType, entityUuid, reason },
+        { connectionUuid, entityType, entityUuid, reason, ...(sessionId !== undefined ? { sessionId } : {}) },
         `reported ${entityType}:${entityUuid} interrupted (reason=${reason})`,
         // Keep the failing entity visible in the failure log (restores the suffix the
         // standalone interrupt reporter used to emit) without altering the asserted

@@ -39,6 +39,21 @@ export function isHistoryUnavailableError(error, threadId) {
     && error.rpcMessage === `no rollout found for thread id ${threadId}`;
 }
 
+/**
+ * Transient thread-store writer conflict on resume: another Codex process still holds the
+ * thread's writer lock. Observed live with Codex 0.167: after an interactive `codex` TUI
+ * exits, its managed App Server daemon keeps the thread loaded (lock held) for ~60 s, so a
+ * daemon wake that resumes the same thread right away (CLI session sync drains the queued
+ * Chorus turn on exit) fails with exactly this message. Retryable — never a fallback.
+ */
+export function isThreadWriterConflictError(error, threadId) {
+  if (!(error instanceof CodexAppServerError) || error.code !== "RPC_ERROR"
+    || error.method !== "thread/resume" || typeof threadId !== "string" || !threadId
+    || typeof error.rpcMessage !== "string") return false;
+  const expected = `thread ${threadId} already has an active writer`;
+  return error.rpcMessage === expected || error.rpcMessage.endsWith(`: ${expected}`);
+}
+
 /** No user answers or positive approvals are ever synthesized. */
 export function headlessResponseFor(method) {
   switch (method) {
@@ -79,6 +94,7 @@ export class CodexAppServerClient {
   #child;
   #limits;
   #diagnostic;
+  #label;
   #error = null;
   #pending = new Map();
   #subscribers = new Set();
@@ -94,7 +110,13 @@ export class CodexAppServerClient {
   #fatalReply = false;
   #resolveFailure;
 
-  constructor(child, { limits = {}, onDiagnostic = () => {} } = {}) {
+  /**
+   * @param {object} child  ChildProcess with piped stdio.
+   * @param {{ limits?: object, onDiagnostic?: (text: string) => void, displayName?: string }} [options]
+   *   `displayName` only brands fixed error/diagnostic prefixes (default "Codex",
+   *   e.g. "TRAE CLI App Server: CLOSED"); the wire protocol is identical.
+   */
+  constructor(child, { limits = {}, onDiagnostic = () => {}, displayName = "Codex" } = {}) {
     this.#limits = { ...APP_SERVER_DEFAULTS, ...limits };
     if (Object.values(this.#limits).some((value) => !positive(value))
       || !child?.stdin?.write || !child?.stdout?.on || !child?.stderr?.on) {
@@ -102,6 +124,7 @@ export class CodexAppServerClient {
     }
     this.#child = child;
     this.#diagnostic = onDiagnostic;
+    this.#label = `${typeof displayName === "string" && displayName.trim() ? displayName : "Codex"} App Server`;
     this.failure = new Promise((resolve) => { this.#resolveFailure = resolve; });
     for (const emitter of [child, child.stdin, child.stdout, child.stderr]) {
       this.#listen(emitter, "close", () => this.#closedEmitters.add(emitter));
@@ -344,7 +367,7 @@ export class CodexAppServerClient {
         this.#pending.delete(message.id);
         pending.cleanup();
         if (has(message, "error")) {
-          const error = new CodexAppServerError("RPC_ERROR", "Codex App Server RPC request failed", {
+          const error = new CodexAppServerError("RPC_ERROR", `${this.#label} RPC request failed`, {
             method: pending.method, rpcCode: message.error.code,
           });
           // Needed for the exact verified fallback; excluded from serialization/logging.
@@ -367,7 +390,7 @@ export class CodexAppServerClient {
 
   #diagnose(code) {
     try {
-      const result = this.#diagnostic(`Codex App Server: ${code}`);
+      const result = this.#diagnostic(`${this.#label}: ${code}`);
       if (result?.then) Promise.resolve(result).catch(() => {});
     } catch { /* Diagnostic callbacks cannot strand transport cleanup. */ }
   }

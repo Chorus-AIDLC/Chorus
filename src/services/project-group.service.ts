@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { batchResolveActorIdentities } from "@/lib/uuid-resolver";
 import { eventBus } from "@/lib/event-bus";
 import type { AuthContext } from "@/types/auth";
 import { accessibleProjectWhere, computeProjectAccess, isProjectMemberRole, isProjectVisibility, levelAtLeast, membershipPrincipal, ProjectAccessDeniedError, ProjectNotFoundError, type ProjectVisibility, type ProjectMemberRole } from "@/services/project-access.service";
@@ -8,6 +9,8 @@ import { assertAccessConfirmation } from "@/services/project-access-preview.serv
 import { getGroupVisibilityPreview, getProjectGroupMovePreview } from "@/services/project-group-preview.service";
 import { auditGroup, groupAuth, lockGroups, lockProjects, materializeGroupGrants, publishGroupAccess } from "@/services/project-group-mutation.service";
 import { firstCompanyUser } from "@/services/project-group-implicit-admin.service";
+import { detachIdeaLineageForProjects } from "@/services/idea.service";
+import { revokeForExecutor } from "@/services/swarm-revocation.service";
 export { getGroupVisibilityPreview, getProjectGroupMovePreview } from "@/services/project-group-preview.service";
 
 async function groupProjectWhere(companyUuid: string, auth?: AuthContext) {
@@ -99,6 +102,7 @@ export interface GroupDashboardResponse {
     value: unknown;
     actorType: string;
     actorUuid: string;
+    actorAvatarSeed?: string | null;
     createdAt: string;
   }[];
 }
@@ -177,17 +181,23 @@ export async function updateProjectGroup(params: ProjectGroupUpdateParams, auth?
       ...(params.name !== undefined ? { name: params.name } : {}),
       ...(params.description !== undefined ? { description: params.description } : {}),
     });
-    return { accessChanged, projectUuids };
+    // public → private cascades to the child projects: owners left below viewer there have
+    // the swarm workers of their agents revoked in this transaction.
+    const revocation = accessChanged
+      ? await revokeForExecutor(tx, { companyUuid: params.companyUuid, projectUuid: projectUuids, source: "project_access" })
+      : null;
+    return { accessChanged, projectUuids, revocation };
   });
   if (changed.accessChanged) publishGroupAccess(actor, params.groupUuid, changed.projectUuids);
   else eventBus.emitChange({ companyUuid: params.companyUuid, projectUuid: "", entityType: "project_group", entityUuid: params.groupUuid, action: "updated", actorUuid: actor.actorUuid });
+  await changed.revocation?.afterCommit();
   return getProjectGroup(params.companyUuid, params.groupUuid, actor);
 }
 
 export async function deleteProjectGroup(companyUuid: string, groupUuid: string, deleteProjects = false, auth?: AuthContext): Promise<boolean> {
   const actor = groupAuth(companyUuid, auth);
   if (!(await getGroupAccess(actor, groupUuid)).group) return false;
-  const projectUuids = await prisma.$transaction(async (tx) => {
+  const { projectUuids, revocation } = await prisma.$transaction(async (tx) => {
     await lockGroups(tx, companyUuid, [groupUuid]);
     await requireGroupOperation(actor, groupUuid, "delete_group", tx);
     const projects = await tx.project.findMany({ where: { companyUuid, groupUuid }, orderBy: { uuid: "asc" } });
@@ -199,13 +209,23 @@ export async function deleteProjectGroup(companyUuid: string, groupUuid: string,
       if (!deleteProjects) await materializeGroupGrants(tx, actor, groupUuid, project.uuid);
     }
     await auditGroup(tx, actor, groupUuid, projects.map((p) => p.uuid), "group_deleted", { deleteProjects });
-    if (deleteProjects) await tx.project.deleteMany({ where: { companyUuid, groupUuid } });
-    else await tx.project.updateMany({ where: { companyUuid, groupUuid }, data: { groupUuid: null } });
+    const uuids = projects.map((p) => p.uuid);
+    if (deleteProjects) {
+      await detachIdeaLineageForProjects(tx, companyUuid, projects.map((p) => p.uuid));
+      await tx.project.deleteMany({ where: { companyUuid, groupUuid } });
+    } else await tx.project.updateMany({ where: { companyUuid, groupUuid }, data: { groupUuid: null } });
     await tx.projectGroup.delete({ where: { uuid: groupUuid } });
-    return projects.map((p) => p.uuid);
+    // A kept project loses the inherited grants that were not materialized and the group's
+    // implicit Admin: owners left below viewer have their agents' swarm workers revoked.
+    // (Deleted projects take their runs with them, as a project deletion does.)
+    return {
+      projectUuids: uuids,
+      revocation: deleteProjects ? null : await revokeForExecutor(tx, { companyUuid, projectUuid: uuids, source: "project_access" }),
+    };
   });
   publishGroupAccess(actor, groupUuid, projectUuids);
   eventBus.emitChange({ companyUuid, projectUuid: "", entityType: "project_group", entityUuid: groupUuid, action: "deleted", actorUuid: actor.actorUuid });
+  await revocation?.afterCommit();
   return true;
 }
 
@@ -308,7 +328,7 @@ export async function moveProjectToGroup(
   // Authorization and preview are recomputed after acquiring the entire lock set.
   const initial = await computeProjectAccess(actor, projectUuid);
   if (!initial.project) throw new ProjectNotFoundError();
-  const result = await prisma.$transaction(async (tx) => {
+  const outcome = await prisma.$transaction(async (tx) => {
     await lockGroups(tx, companyUuid, [initial.project!.groupUuid, targetGroupUuid]);
     await lockProjects(tx, companyUuid, [projectUuid]);
     const locked = await tx.project.findFirst({ where: { companyUuid, uuid: projectUuid } });
@@ -316,7 +336,7 @@ export async function moveProjectToGroup(
     if (locked.groupUuid !== initial.project!.groupUuid) throw new ApiError("CONFLICT", "Project group changed; review a fresh access preview", 409);
     const preview = await getProjectGroupMovePreview(actor, projectUuid, targetGroupUuid, tx);
     if (preview.requiresConfirmation || confirmationToken !== undefined) assertAccessConfirmation(preview.confirmationToken, confirmationToken);
-    if (locked.groupUuid === targetGroupUuid) return locked;
+    if (locked.groupUuid === targetGroupUuid) return { updated: locked, revocation: null };
     if (!targetGroupUuid && locked.groupUuid) {
       const source = await tx.projectGroup.findFirst({
         where: { companyUuid, uuid: locked.groupUuid }, select: { uuid: true },
@@ -346,8 +366,12 @@ export async function moveProjectToGroup(
       actorType: actor.type === "agent" ? "agent" : "user", actorUuid: actor.actorUuid,
       action: "project_group_changed", value: { groupUuid: targetGroupUuid, visibility: preview.visibility },
     } });
-    return updated;
+    // Leaving the source group drops its inherited grants and the target may be private:
+    // owners left below viewer have the swarm workers of their agents revoked here.
+    const revocation = await revokeForExecutor(tx, { companyUuid, projectUuid, source: "project_access" });
+    return { updated, revocation };
   });
+  const result = outcome.updated;
   const refreshGroupUuid = targetGroupUuid ?? initial.project.groupUuid ?? "";
   publishGroupAccess(actor, refreshGroupUuid, [projectUuid]);
   if (initial.project.groupUuid && initial.project.groupUuid !== refreshGroupUuid) {
@@ -355,6 +379,7 @@ export async function moveProjectToGroup(
     // source sidebar too, without duplicating the child's access-change event.
     publishGroupAccess(actor, initial.project.groupUuid, []);
   }
+  await outcome.revocation?.afterCommit();
   return { uuid: result.uuid, name: result.name, groupUuid: result.groupUuid, visibility: result.visibility };
 }
 
@@ -467,6 +492,9 @@ export async function getGroupDashboard(
     orderBy: { createdAt: "desc" },
     take: 20,
   });
+  const actorIdentities = await batchResolveActorIdentities(companyUuid, recentActivity
+    .filter(activity => activity.actorType === "user")
+    .map(activity => ({ type: activity.actorType, uuid: activity.actorUuid })));
 
   // Resolve project names for activity
   const projectNameMap = new Map(projects.map((p) => [p.uuid, p.name]));
@@ -493,6 +521,7 @@ export async function getGroupDashboard(
       value: a.value,
       actorType: a.actorType,
       actorUuid: a.actorUuid,
+      ...(a.actorType === "user" ? { actorAvatarSeed: actorIdentities.get(`user:${a.actorUuid}`)?.avatarSeed ?? null } : {}),
       createdAt: a.createdAt.toISOString(),
     })),
   };

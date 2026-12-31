@@ -1,12 +1,12 @@
 // cli/waker.mjs
 // Executes a single wake: resolve the event to its idea attribution, derive the
-// deterministic session id (= the DIRECT idea uuid), build the --mcp-config, spawn
+// business anchor and agent-scoped backend identity, build the --mcp-config, spawn
 // the configured headless agent, and
 // fire the (no-op) upload hooks. The WakeQueue schedules these per DIRECT idea so
 // two wakes for the same idea never run concurrently against the same session.
 //
 // TWO-ID CONTRACT (do not conflate): the session is anchored on the DIRECT idea
-// (so a human can `claude --resume <idea-uuid>`), while the execution snapshot
+// for Chorus attribution, while the execution snapshot
 // reports the ROOT idea (for the observability UI). Both ids come from one lineage
 // resolution and are threaded SEPARATELY — the root reported in the snapshot is
 // the server-resolved root, NEVER re-derived from the (direct-idea) serialization
@@ -25,10 +25,19 @@ import { OPERATION_ACTIONS, isExactOperation, validateOperation } from "./operat
 import { buildBatchPrompt } from "./prompts.mjs";
 import { writeMcpConfig } from "./mcp-config.mjs";
 import { isNewSession, SESSION_CONFLICT_FAILURE } from "./claude-spawner.mjs";
+import { backendSessionKey } from "./backend-session-identity.mjs";
 import { killProcessTree, DEFAULT_SIGINT_TIMEOUT_MS } from "./process-killer.mjs";
 import { createWakeError } from "./wake-error.mjs";
+import { executionKey, parseScopedAnchor } from "./session-anchor.mjs";
+import {
+  SWARM_HEARTBEAT_INTERVAL_MS, SwarmPrepareError, classifyAttemptReport, classifySwarmExit,
+  createBudgetProbe, prepareSwarmAttempt, readProcessIdentity, reportSwarmExit, swarmExitWakeError,
+} from "./swarm-worker.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
+/** How long an interrupt for a not-yet-known swarm attempt is remembered (markSwarmCancelPending). */
+const PENDING_SWARM_CANCEL_TTL_MS = 6 * 60 * 60 * 1000;
+const PENDING_SWARM_CANCEL_MAX = 500;
 
 export class Waker {
   /**
@@ -109,6 +118,11 @@ export class Waker {
     // wake's exit path reads + clears it to decide reason=user vs reason=crash.
     /** @type {Set<string>} */
     this.interrupting = new Set();
+    // Swarm attempts interrupted before this Waker knew them (the interrupt beat `received`
+    // / markQueued): execKey → expiry ms. #wakeSwarm consumes the flag before prepare, so the
+    // attempt is reported `interrupted` and never spawns. Bounded (TTL + size cap).
+    /** @type {Map<string, number>} */
+    this.pendingSwarmCancels = new Map();
     // Session/entity lanes whose deterministic Claude conflict survived the one-shot
     // resume fallback. Only a synthetic crash resume for the same lane is suppressed;
     // unrelated wakes continue, and a fresh human instruction clears the lane so one
@@ -131,6 +145,14 @@ export class Waker {
     // escalation; tests inject a spy). Kill logic itself stays in process-killer.mjs.
     this.killer = opts.killer ?? killProcessTree;
     this.sigintTimeoutMs = opts.sigintTimeoutMs ?? DEFAULT_SIGINT_TIMEOUT_MS;
+    // Swarm worker execution (add-swarm-run-single-agent §3.7). Absent → this Waker cannot
+    // run swarm attempts (the router then never hands it one).
+    /** @type {null|{ rest: ReturnType<typeof import("./swarm-worker.mjs").createSwarmRestClient>, backend: string,
+     *   store?: ReturnType<typeof import("./swarm-worker.mjs").createSwarmAttemptStore>, agentUuid?: string|null,
+     *   permissionMode?: string, resolveReadonlyLevel?: () => Promise<string>, getCliVersion?: () => Promise<string|null>,
+     *   prepareWorktree?: Function, heartbeatIntervalMs?: number, command?: string|null, sleep?: (ms:number)=>Promise<void>,
+     *   onRunCompletionWake?: () => Promise<unknown>, readProcessIdentity?: (pid: number) => { startTime: string|null, bootId: string|null } }} */
+    this.swarm = opts.swarm ?? null;
 
     // Per-resource execution registry — the source of truth for the execution
     // snapshot uploaded to the server. Keyed by `${entityType}:${entityUuid}`
@@ -181,11 +203,35 @@ export class Waker {
    * entity. Idempotent; never throws.
    * @param {string} entityType @param {string} entityUuid
    */
-  markInterrupting(entityType, entityUuid) {
-    const key = this.#execKey(entityType, entityUuid);
+  markInterrupting(entityType, entityUuid, sessionId = "") {
+    const key = this.#execKey(entityType, entityUuid, sessionId);
     this.interrupting.add(key);
     const entry = this.executions.get(key);
     if (!entry?.child) entry?.cancelAdmission?.();
+  }
+
+  /**
+   * Record an interrupt for a swarm attempt this Waker does not know yet (not queued, not
+   * running): when its wake arrives it is reported `interrupted` and never spawned. The
+   * attempt's session anchor (`swarm:<workerUuid>:<attempt>`) makes the key attempt-exact,
+   * so a later attempt of the same worker is unaffected. Idempotent; never throws.
+   */
+  markSwarmCancelPending(entityType, entityUuid, sessionId = "") {
+    const now = Date.now();
+    for (const [k, expires] of this.pendingSwarmCancels) {
+      if (expires <= now) this.pendingSwarmCancels.delete(k);
+    }
+    while (this.pendingSwarmCancels.size >= PENDING_SWARM_CANCEL_MAX) {
+      this.pendingSwarmCancels.delete(this.pendingSwarmCancels.keys().next().value);
+    }
+    this.pendingSwarmCancels.set(this.#execKey(entityType, entityUuid, sessionId), now + PENDING_SWARM_CANCEL_TTL_MS);
+  }
+
+  #takePendingSwarmCancel(key) {
+    const expires = this.pendingSwarmCancels.get(key);
+    if (expires === undefined) return false;
+    this.pendingSwarmCancels.delete(key);
+    return expires > Date.now();
   }
 
   /**
@@ -233,9 +279,7 @@ export class Waker {
   // `daemon_session` is the ad-hoc conversation's own execution entity (子3 follow-up):
   // an ad-hoc human_instruction wake has no task/idea/proposal/document behind it, so
   // its running/interrupted state is reported against the DaemonSession itself, keyed by
-  // the session BUSINESS id (`sessionId`) — which is ALSO the Claude `--resume` anchor for
-  // an ad-hoc session, so the execution entity, the per-session UI match key, and the
-  // resume anchor are one and the same value (no identity divergence).
+  // the session BUSINESS id (`sessionId`), not the agent-scoped backend resume id.
   static #EXECUTION_ENTITY_TYPES = new Set([
     "task",
     "idea",
@@ -253,6 +297,8 @@ export class Waker {
    * @returns {{ entityType: string, entityUuid: string }|null}
    */
   #entityOf(notification) {
+    const anchor = parseScopedAnchor(notification?.sessionId);
+    if (anchor) return { entityType: anchor.entityType, entityUuid: anchor.entityUuid };
     const { entityType, entityUuid } = notification ?? {};
     if (
       typeof entityType === "string" &&
@@ -266,8 +312,8 @@ export class Waker {
   }
 
   /** Registry key for a resource. */
-  #execKey(entityType, entityUuid) {
-    return `${entityType}:${entityUuid}`;
+  #execKey(entityType, entityUuid, sessionId = "") {
+    return executionKey(entityType, entityUuid, sessionId);
   }
 
   /**
@@ -275,12 +321,15 @@ export class Waker {
    * resource (running or queued), carrying entityType/entityUuid, the reused
    * rootIdeaUuid, and the daemon-side status/startedAt. Returns a fresh array each
    * call so the caller can't mutate internal state. Never throws.
-   * @returns {Array<{ entityType: string, entityUuid: string, rootIdeaUuid: string|null, directIdeaUuid: string|null, status: "running"|"queued", startedAt: string|null }>}
+   * @returns {Array<{ entityType: string, entityUuid: string, sessionId: string, rootIdeaUuid: string|null, directIdeaUuid: string|null, status: "running"|"queued", startedAt: string|null }>}
    */
   buildExecutionSnapshot() {
-    return [...this.executions.values()].map((e) => ({
+    // Swarm attempts are tracked here (so interrupt control reaches them) but reported
+    // through their own SwarmAttempt state, never as a DaemonExecution row.
+    return [...this.executions.values()].filter((e) => e.entityType !== "swarm_worker").map((e) => ({
       entityType: e.entityType,
       entityUuid: e.entityUuid,
+      sessionId: e.sessionId ?? "",
       rootIdeaUuid: e.rootIdeaUuid,
       directIdeaUuid: e.directIdeaUuid,
       status: e.status,
@@ -306,7 +355,8 @@ export class Waker {
   markQueued(notification, key, attribution) {
     const entity = this.#entityOf(notification);
     if (!entity) return;
-    const execKey = this.#execKey(entity.entityType, entity.entityUuid);
+    const sessionId = parseScopedAnchor(notification.sessionId) ? notification.sessionId : "";
+    const execKey = this.#execKey(entity.entityType, entity.entityUuid, sessionId);
     const rootIdeaUuid = attribution?.rootIdeaUuid ?? null;
     // The DIRECT idea (session anchor) the UI matches a conversation's execution by
     // — carried from the SAME server-resolved attribution as rootIdeaUuid, never
@@ -319,6 +369,7 @@ export class Waker {
     this.executions.set(execKey, {
       entityType: entity.entityType,
       entityUuid: entity.entityUuid,
+      sessionId,
       rootIdeaUuid,
       directIdeaUuid,
       status: "queued",
@@ -342,7 +393,7 @@ export class Waker {
    * Resolve an event to its serialization key + idea attribution WITHOUT running
    * the wake. Used by the router to enqueue under the right key and to pass the
    * resolved root down to markQueued/wake (so the snapshot's root is never derived
-   * from the key). The key — and the Claude session anchor — is the DIRECT idea;
+   * from the key). The Chorus session anchor is the DIRECT idea;
    * falls back to a per-entity key when there's no direct idea (so unrelated
    * entities still get their own serial lane). One lineage resolution (cached).
    * @param {any} notification
@@ -350,9 +401,11 @@ export class Waker {
    */
   async keyFor(notification) {
     const { rootIdeaUuid, directIdeaUuid } = await this.lineage.resolve(notification);
-    const key = directIdeaUuid
-      ? `idea:${directIdeaUuid}`
-      : `entity:${notification.entityType}:${notification.entityUuid}`;
+    const key = parseScopedAnchor(notification.sessionId)
+      ? `session:${notification.sessionId}`
+      : directIdeaUuid
+        ? `idea:${directIdeaUuid}`
+        : `entity:${notification.entityType}:${notification.entityUuid}`;
     return { key, rootIdeaUuid, directIdeaUuid };
   }
 
@@ -393,6 +446,23 @@ export class Waker {
    */
   async wakeBatch(notifications, key, attribution) {
     if (this.admissionController.signal.aborted) return;
+    if (parseScopedAnchor(notifications?.[0]?.sessionId)?.kind === "swarm") {
+      return this.#wakeSwarm(notifications[0], key);
+    }
+    // A swarm completion wake is where the main agent merges and finalizes: afterwards,
+    // let the daemon remove the worktrees the server now marks merged (never throws).
+    if (this.swarm?.onRunCompletionWake && Array.isArray(notifications) &&
+        notifications.some((n) => n?.action === "swarm_run_completed")) {
+      try {
+        return await this.#wakeBatch(notifications, key, attribution);
+      } finally {
+        try { Promise.resolve(this.swarm.onRunCompletionWake()).catch(() => {}); } catch { /* best-effort */ }
+      }
+    }
+    return this.#wakeBatch(notifications, key, attribution);
+  }
+
+  async #wakeBatch(notifications, key, attribution) {
     const wakeAdmissionController = new AbortController();
     const admissionSignal = AbortSignal.any([this.admissionController.signal, wakeAdmissionController.signal]);
     let cfg;
@@ -463,6 +533,8 @@ export class Waker {
     // wire (see #advanceTurn) so no settlement runs.
     const coalescedCount = list.filter((n) => n?.action !== "resource_resumed").length;
     const first = list[0];
+    const scopedAnchor = parseScopedAnchor(first?.sessionId);
+    const scopedSessionId = scopedAnchor ? first.sessionId : "";
     // Both ids come from the resolved `attribution` (supplied by keyFor via the
     // router) and are threaded SEPARATELY — NEVER sliced from `key`. The ROOT idea
     // is reported in the snapshot; the DIRECT idea is the preferred session anchor.
@@ -474,7 +546,8 @@ export class Waker {
     const drainedExecKeys = [];
     for (const n of receivedList) {
       const e = this.#entityOf(n);
-      if (e) drainedExecKeys.push(this.#execKey(e.entityType, e.entityUuid));
+      if (e) drainedExecKeys.push(this.#execKey(e.entityType, e.entityUuid,
+        parseScopedAnchor(n.sessionId) ? n.sessionId : ""));
     }
     // The session-anchor resource for the ONE running row:
     //  - a coalesced batch (> 1) is anchored on the SESSION, synthesized from attribution:
@@ -482,15 +555,16 @@ export class Waker {
     //    else the ad-hoc entity (all ad-hoc items share one entity → the first item's entity).
     //  - a single wake (batch of one) keeps the item's OWN entity — byte-identical to before.
     const entity =
-      batchSize > 1 && directIdeaUuid
+      !scopedAnchor && batchSize > 1 && directIdeaUuid
         ? { entityType: "idea", entityUuid: directIdeaUuid }
         : this.#entityOf(first);
-    const execKey = entity ? this.#execKey(entity.entityType, entity.entityUuid) : null;
+    const execKey = entity ? this.#execKey(entity.entityType, entity.entityUuid, scopedSessionId) : null;
     // Per-wake lifecycle logging: stamp the start so completion can report a
     // duration. `Date.now()` is fine here (runtime metric, not a resume seed).
     const startMs = Date.now();
     const target = entity ? `${entity.entityType}:${entity.entityUuid}` : key;
     const sessionId = first?.sessionId ?? directIdeaUuid ?? first?.entityUuid ?? null;
+    const backendKey = backendSessionKey(sessionId, this.creds?.agentUuid);
     const operations = list.filter(isExactOperation);
     const operationRequestUuid = batchSize === 1 && operations.length ? first.turnUuid : null;
     const turnUuids = [...new Set(list.filter((notification) => notification?.action !== "resource_resumed")
@@ -529,7 +603,7 @@ export class Waker {
           ? this.#admitExact({ ...admission, sessionId, status: "running",
               entityType: entity?.entityType ?? null, entityUuid: entity?.entityUuid ?? null }, admissionSignal,
               (report) => { rejectedAdmission = report; })
-          : this.#advanceTurn(sessionId, "running", entity, null, null, null, null, coalescedCount);
+          : this.#advanceTurn({ sessionId, status: "running", entity, coalescedCount });
       }
       return runningTurnUuidPromise;
     };
@@ -570,6 +644,7 @@ export class Waker {
         this.executions.set(execKey, {
           entityType: entity.entityType,
           entityUuid: entity.entityUuid,
+          sessionId: scopedSessionId,
           rootIdeaUuid,
           directIdeaUuid,
           status: "running",
@@ -583,9 +658,9 @@ export class Waker {
 
       // Session anchor: the DIRECT idea uuid when the entity has an idea ancestor;
       // otherwise the entity's OWN uuid (quick task, standalone doc, non-idea
-      // proposal). Both are deterministic Chorus uuids, so the session stays
-      // human-resumable (`claude --resume <uuid>`) and same-entity wakes continue
-      // the same session — and we never drop a wake just because there's no idea
+      // proposal). The backend key additionally scopes this anchor to the agent,
+      // so same-agent wakes continue their own session without sharing context.
+      // We never drop a wake just because there's no idea
       // (the daemon's headline `task_assigned` for a quick task must still spawn).
       // Decide new-vs-resume by probing the on-disk transcript in the SAME cwd we
       // spawn in. The spawner re-validates the id is a lowercase UUID before
@@ -607,7 +682,7 @@ export class Waker {
         cwd = validation.normalizedPath;
         validatingRuntimeCwd = false;
       }
-      const isNew = sessionId ? this.isNewSessionFn(sessionId, cwd) : true;
+      const isNew = backendKey ? this.isNewSessionFn(backendKey, cwd) : true;
 
       // Spawners declare whether the shared transcript probe is authoritative
       // for their session decision. Missing metadata preserves the established
@@ -616,9 +691,13 @@ export class Waker {
       const probeIsAuthoritative = sessionDecision?.probeIsAuthoritative !== false;
       if (probeIsAuthoritative) {
         const takeoverCommand = sessionDecision?.takeoverCommand ?? "claude --resume";
+        if (isNew && backendKey !== sessionId && !this.isNewSessionFn(sessionId, cwd)) {
+          this.logger.warn(`[Chorus] legacy backend session ${sessionId} has unknown or shared agent ownership; starting isolated session ${backendKey}. The original conversation is preserved for manual recovery with ${takeoverCommand} ${sessionId} in ${cwd}. See docs/DAEMON.md#backend-session-isolation; it is not automatically imported.`);
+        }
         this.logger.info(
-          `[Chorus] ${isNew ? "spawning new" : "resuming"} session ${sessionId ?? "(none)"}` +
-            (sessionId && takeoverCommand ? ` — take over with: ${takeoverCommand} ${sessionId}` : "")
+          `[Chorus] ${isNew ? "spawning new" : "resuming"} session ${backendKey ?? "(none)"}` +
+            (backendKey !== sessionId ? ` (Chorus anchor ${sessionId})` : "") +
+            (backendKey && takeoverCommand ? ` — take over with: ${takeoverCommand} ${backendKey}` : "")
         );
       } else {
         this.logger.info(`[Chorus] dispatching session ${sessionId ?? "(none)"}`);
@@ -675,17 +754,13 @@ export class Waker {
       await this.hooks?.onSessionStart?.({ rootIdeaKey: key, sessionId: sessionId ?? "", isNew, ...transcriptIdentity });
 
       // Turn lifecycle (子1): the server created a `pending` turn for this wake at the
-      // notification chokepoint, keyed on the same session business key the daemon
-      // anchors the Claude session on (`sessionId` = directIdeaUuid, or the entity uuid
+      // notification chokepoint, keyed on the Chorus business key
+      // (`sessionId` = directIdeaUuid, or the entity uuid
       // for an ad-hoc session). Advance it pending→running the moment the subprocess
       // spawns (in onChild — guaranteed to fire only on a successful spawn), and
       // running→ended after it exits. A failed startup requests the same admission
       // after wake() returns, then settles only the UUID returned by that edge.
 
-      // Track the session id the stream reports so the transcript hook can use
-      // it even before spawner.wake() returns. (Do NOT reference the awaited
-      // `result` inside onMessage — it's in the temporal dead zone there.)
-      let observedSessionId = sessionId ?? "";
       const onChild = (child) => {
         childStarted = true;
         const entry = execKey ? this.executions.get(execKey) : null;
@@ -705,13 +780,12 @@ export class Waker {
         admitOrdinaryTurn();
       };
       const onMessage = (message) => {
-        if (message && typeof message.session_id === "string") observedSessionId = message.session_id;
         // Fire-and-forget transcript hook (子1): keeps only user/assistant text and
         // batch-POSTs to /api/daemon/transcript for the current turn. Warn-not-throw
         // inside the hook; the trailing .catch is belt-and-braces so a rejected hook
         // promise can never surface as an unhandled rejection in the wake path.
         this.hooks
-          ?.onTranscriptMessage?.({ rootIdeaKey: key, sessionId: observedSessionId, message, ...transcriptIdentity })
+          ?.onTranscriptMessage?.({ rootIdeaKey: key, sessionId: sessionId ?? "", message, ...transcriptIdentity })
           .catch(() => {});
       };
       const wakeParams = {
@@ -768,8 +842,7 @@ export class Waker {
         );
       }
 
-      // No session map to persist anymore — the id is deterministic (= direct idea
-      // uuid) and the next wake re-derives new-vs-resume from disk. Just log a
+      // Backend identity persistence belongs to the spawner. Just log a
       // non-zero exit visibly (no-silent-errors).
       if (result && result.exitCode !== 0) {
         this.logger.warn(
@@ -810,6 +883,7 @@ export class Waker {
       const flushOutcome = await flushSession();
       const transcriptRelayError = flushOutcome.relayError ?? null;
       const turnUsage = flushOutcome.usage ?? null;
+      const turnRateLimits = flushOutcome.rateLimits ?? null;
       const runningTurnUuid = await runningTurnUuidPromise;
       // Cancellation may arrive during the transcript flush or admission response.
       const wasInterrupting = entity && execKey ? this.interrupting.has(execKey) : false;
@@ -822,6 +896,7 @@ export class Waker {
           ...(reason === "crash" && wakeError ? { wakeError } : {}),
           ...(transcriptRelayError ? { transcriptRelayError } : {}),
           ...(turnUsage ? { usage: turnUsage } : {}),
+          ...(turnRateLimits ? { rateLimits: turnRateLimits } : {}),
         });
         return;
       }
@@ -842,34 +917,18 @@ export class Waker {
           // A clean exit with a KNOWN relay drop is the exact #444 signature: the reply
           // ran but its transcript never landed. Annotate the (still-clean) `ended` turn.
           // `turnUsage` rides the same terminal advance (daemon-token-usage).
-          await this.#advanceTurn(
-            sessionId,
-            "ended",
-            entity,
-            null,
-            transcriptRelayError,
-            turnUsage,
-            result?.backendSessionId,
-            1,
-            runningTurnUuid,
-            null,
-            admission,
-          );
+          await this.#advanceTurn({
+            sessionId, status: "ended", entity, transcriptRelayError, usage: turnUsage,
+            backendSessionId: result?.backendSessionId, turnUuid: runningTurnUuid, admission,
+            rateLimits: turnRateLimits,
+          });
         } else {
           const reason = wasInterrupting ? "user" : this.shuttingDown ? "shutdown" : "crash";
-          await this.#advanceTurn(
-            sessionId,
-            "interrupted",
-            entity,
-            reason,
-            transcriptRelayError,
-            turnUsage,
-            result?.backendSessionId,
-            1,
-            runningTurnUuid,
-            wakeError,
-            admission,
-          );
+          await this.#advanceTurn({
+            sessionId, status: "interrupted", entity, interruptedReason: reason, transcriptRelayError,
+            usage: turnUsage, backendSessionId: result?.backendSessionId, turnUuid: runningTurnUuid,
+            wakeError, admission, rateLimits: turnRateLimits,
+          });
         }
       }
 
@@ -888,11 +947,11 @@ export class Waker {
       // `ended` when this connection's stream drops.
       if (entity && execKey) {
         if (wasInterrupting) {
-          await this.#report(entity, "user");
+          await this.#report(entity, "user", scopedSessionId);
         } else if (!cleanExit && !this.shuttingDown) {
           // No interrupt requested but the subprocess did not exit cleanly (non-zero
           // code, or null from a spawn/transport failure) → treat as a crash.
-          await this.#report(entity, "crash");
+          await this.#report(entity, "crash", scopedSessionId);
         }
       }
 
@@ -934,21 +993,14 @@ export class Waker {
           ...(wakeError ? { wakeError } : {}),
           ...(flushOutcome.relayError ? { transcriptRelayError: flushOutcome.relayError } : {}),
           ...(flushOutcome.usage ? { usage: flushOutcome.usage } : {}),
+          ...(flushOutcome.rateLimits ? { rateLimits: flushOutcome.rateLimits } : {}),
         });
       } else if (sessionId && runningTurnUuid) {
-        await this.#advanceTurn(
-          sessionId,
-          "interrupted",
-          entity,
-          reason,
-          flushOutcome.relayError,
-          flushOutcome.usage,
-          null,
-          1,
-          runningTurnUuid,
-          wakeError,
-          admission,
-        );
+        await this.#advanceTurn({
+          sessionId, status: "interrupted", entity, interruptedReason: reason,
+          transcriptRelayError: flushOutcome.relayError, usage: flushOutcome.usage,
+          turnUuid: runningTurnUuid, wakeError, admission, rateLimits: flushOutcome.rateLimits,
+        });
       } else if (sessionId) {
         this.logger.warn(`[Chorus] terminal report skipped for session ${sessionId}: running admission returned no turn UUID`);
       }
@@ -975,6 +1027,277 @@ export class Waker {
         // best-effort
       }
       if (rejectedAdmission) this.onAdmissionRejected(rejectedAdmission);
+    }
+  }
+
+  /**
+   * Run ONE swarm worker attempt (add-swarm-run-single-agent §3.7). Never throws.
+   * received was already posted at enqueue (createSwarmWorkerDispatcher). Here:
+   * prepare → exact turn admission → spawn → `ack` at the real process start →
+   * heartbeat every 30 s with the attempt's chw_ token → `exit` on termination → cleanup.
+   *
+   * Lifecycle invariants:
+   *  - an attempt the server no longer treats as current (ack `current:false`, heartbeat
+   *    401 / `accepted:false`) is killed and reported `exit` once — never retried;
+   *  - the deadline (`timeoutSec` from start) always kills; a token budget overrun kills
+   *    (budget_exceeded); Claude's native USD cap maps to budget_exceeded;
+   *  - the started attempt is recorded locally until its exit is reported, so a restarted
+   *    daemon kills leftovers and reports them `daemon_restart`.
+   * @param {any} n  The queued swarm notification (createSwarmWorkerDispatcher).
+   * @param {string} key  `session:swarm:<workerUuid>:<attempt>`.
+   */
+  async #wakeSwarm(n, key) {
+    const swarm = n?.swarm;
+    const deps = this.swarm;
+    const sessionId = n?.sessionId;
+    if (!deps || !swarm || !sessionId) {
+      this.logger.warn(`[Chorus] swarm attempt on ${key} cannot run on this waker — skipped`);
+      return;
+    }
+    const attemptUuid = swarm.attemptUuid;
+    const execKey = this.#execKey("swarm_worker", swarm.workerUuid, sessionId);
+    const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    const label = `swarm worker ${swarm.workerIndex} attempt ${swarm.attempt}`;
+    const startMs = Date.now();
+    let prepared = null;
+    let child = null;
+    let childStarted = false;
+    let killReason = null;
+    let heartbeat = null;
+    let deadline = null;
+    let recorded = false;
+    let turnUuid = null;
+    const timers = () => {
+      if (heartbeat) clearInterval(heartbeat);
+      if (deadline) clearTimeout(deadline);
+      heartbeat = deadline = null;
+    };
+    const kill = (reason) => {
+      killReason ??= reason;
+      if (!child) return;
+      try {
+        Promise.resolve(this.killer(child, { sigintTimeoutMs: this.sigintTimeoutMs, logger: this.logger }))
+          .catch((err) => this.logger.warn(`[Chorus] ${label}: kill failed: ${err}`));
+      } catch (err) {
+        this.logger.warn(`[Chorus] ${label}: kill failed: ${err}`);
+      }
+    };
+    const finish = async (exitReason, detail = null, wakeError = null) => {
+      const settled = await reportSwarmExit(deps.rest, attemptUuid,
+        { exitReason, pidGone: true, ...(detail ? { detail } : {}), ...(wakeError ? { wakeError } : {}) }, {
+          logger: this.logger, sleep,
+          // Writable: the server names the delivered commit; check THAT SHA in the worktree
+          // (still under our lock) and report it — the worker's own flag is never enough.
+          // A verify that did not settle (transient failures) resolves false: the attempt
+          // record is kept, so the restart reconcile re-sends the exit and verifies again.
+          onAccepted: async (data) => {
+            // A LATE exit: the attempt had already ended on the server (e.g. its executor was
+            // revoked mid-run). The writer is gone and we still hold the tree: report the
+            // branch's final HEAD (the server ignores a worker without a retained branch).
+            if (data?.outcome === "late_exit" && prepared?.worktreeHandle?.reportRetainedHead) {
+              await prepared.worktreeHandle.reportRetainedHead(deps.rest);
+            }
+            return data?.verify && prepared?.worktreeHandle?.verifyDelivery
+              ? prepared.worktreeHandle.verifyDelivery(deps.rest, attemptUuid, data.verify) : true;
+          },
+        });
+      if (settled && recorded) deps.store?.remove(attemptUuid);
+    };
+
+    // A redelivered wake for an attempt this Waker is already running: never a second
+    // writer, and no exit report (that would end the live attempt on the server).
+    if (attemptUuid && this.executions.get(execKey)?.swarmAttemptUuid === attemptUuid) {
+      this.logger.warn(`[Chorus] ${label}: already running here — duplicate wake ignored`);
+      return;
+    }
+    // An interrupt that arrived before this attempt was known here (control-handler).
+    if (this.#takePendingSwarmCancel(execKey)) this.interrupting.add(execKey);
+    this.executions.set(execKey, {
+      entityType: "swarm_worker", entityUuid: swarm.workerUuid, sessionId,
+      rootIdeaUuid: swarm.rootIdeaUuid ?? null, directIdeaUuid: swarm.rootIdeaUuid ?? null,
+      status: "running", startedAt: new Date().toISOString(), child: null, swarmAttemptUuid: attemptUuid,
+    });
+    try {
+      if (this.interrupting.has(execKey) || this.shuttingDown) {
+        await finish(this.interrupting.has(execKey) ? "interrupted" : "daemon_shutdown");
+        return;
+      }
+      this.logger.info(`[Chorus] ▶ ${label} (${swarm.mode}) → run ${swarm.runUuid}`);
+      let cwd = this.resolveCwd();
+      if (typeof n.runtimeCwd === "string" && n.runtimeCwd) {
+        try {
+          const validation = this.validateRuntimeCwd ? await this.validateRuntimeCwd(n.runtimeCwd) : null;
+          if (!validation?.normalizedPath) throw new Error("no normalized path");
+          cwd = validation.normalizedPath;
+        } catch (err) {
+          this.logger.warn(`[Chorus] ${label}: run cwd cannot be used here (${err?.message ?? err})`);
+          await finish("invalid_cwd");
+          return;
+        }
+      }
+      try {
+        prepared = await prepareSwarmAttempt({
+          payload: swarm, creds: this.creds, cwd, backend: deps.backend,
+          permissionMode: deps.permissionMode, resolveReadonlyLevel: deps.resolveReadonlyLevel,
+          prepareWorktree: deps.prepareWorktree, command: deps.command ?? null, writeMcpConfigFn: this.writeMcpConfigFn,
+        });
+      } catch (err) {
+        const reason = err instanceof SwarmPrepareError ? err.exitReason : "prepare_failed";
+        if (reason === "attempt_already_running") {
+          // The same attempt holds the worktree (another Waker / daemon process): it owns the
+          // attempt's lifecycle, so this duplicate neither starts nor reports anything.
+          this.logger.warn(`[Chorus] ${label}: already running — duplicate wake ignored`);
+          return;
+        }
+        this.logger.warn(`[Chorus] ${label}: not started (${reason})`);
+        await finish(reason);
+        return;
+      }
+      const cliVersion = deps.getCliVersion ? await Promise.resolve(deps.getCliVersion()).catch(() => null) : null;
+
+      // Exact turn admission (pending → running) BEFORE any spawn: a turn that is no
+      // longer pending (already run, or retired) is never started twice.
+      const admission = {
+        ...(this.getConnectionUuid ? { connectionUuid: this.getConnectionUuid() } : {}),
+        sessionId, status: "running", turnUuid: n.turnUuid, turnUuids: [n.turnUuid],
+        admissionUuid: n.admissionUuid ?? randomUUID(), wakeRecoveryProtocol: 1,
+        deliveryAdmissions: { [n.turnUuid]: n.admissionUuid },
+      };
+      const cancel = new AbortController();
+      const entry = this.executions.get(execKey);
+      if (entry) entry.cancelAdmission = () => cancel.abort("user");
+      const admitSignal = AbortSignal.any([this.admissionController.signal, cancel.signal]);
+      turnUuid = await this.#admitExact(admission, admitSignal, () => {});
+      if (!turnUuid) {
+        await finish(this.interrupting.has(execKey) ? "interrupted" : this.shuttingDown ? "daemon_shutdown" : "superseded");
+        return;
+      }
+
+      const probe = createBudgetProbe({
+        budgetTokens: prepared.budget.tokens,
+        onExceeded: (tokens) => {
+          this.logger.warn(`[Chorus] ${label}: token budget exceeded (${tokens} > ${prepared.budget.tokens}) — killing`);
+          kill("budget_exceeded");
+        },
+      });
+      const transcriptIdentity = { turnUuid };
+      await this.hooks?.onSessionStart?.({ rootIdeaKey: key, sessionId, isNew: true, ...transcriptIdentity });
+      const backendKey = backendSessionKey(sessionId, this.creds?.agentUuid);
+      const isNew = backendKey ? this.isNewSessionFn(backendKey, prepared.cwd) : true;
+
+      const onChild = (spawned) => {
+        child = spawned;
+        childStarted = true;
+        const running = this.executions.get(execKey);
+        if (running) running.child = spawned;
+        // The process identity (start time + boot id) a later daemon must match before it
+        // may kill this pid — a bare pid can be reused after a crash or reboot.
+        let identity = null;
+        if (Number.isSafeInteger(spawned?.pid)) {
+          try { identity = (deps.readProcessIdentity ?? readProcessIdentity)(spawned.pid); } catch { /* unreadable */ }
+        }
+        // The worktree lock now names the writer process (a later daemon's identity check).
+        try { prepared.worktreeHandle?.setPid?.(spawned?.pid, spawned, identity); } catch { /* best-effort */ }
+        if (deps.store && Number.isSafeInteger(spawned?.pid)) {
+          deps.store.record({
+            attemptUuid, agentUuid: this.creds?.agentUuid ?? null,
+            connectionUuid: this.getConnectionUuid?.() ?? null, pid: spawned.pid,
+            startTime: identity?.startTime ?? null, bootId: identity?.bootId ?? null,
+            command: deps.command ?? null, startedAt: new Date().toISOString(),
+            // Writable: the worktree plus the daemon's OWN startHead and branch, the values a
+            // restart-time verify checks the delivered SHA against (never the server's echo).
+            ...(prepared.worktree?.path ? {
+              worktree: prepared.worktree.path, startHead: prepared.startHead ?? null, branch: prepared.worktree.branch ?? null,
+            } : {}),
+          });
+          recorded = true;
+        }
+        if (killReason || this.interrupting.has(execKey) || this.shuttingDown) {
+          kill(killReason ?? (this.interrupting.has(execKey) ? "interrupted" : "daemon_shutdown"));
+          return;
+        }
+        // The deadline always kills (the server's own deadline is ackAt + timeoutSec).
+        deadline = setTimeout(() => {
+          this.logger.warn(`[Chorus] ${label}: deadline (${swarm.timeoutSec}s) reached — killing`);
+          kill("deadline_exceeded");
+        }, Math.max(1, swarm.timeoutSec) * 1000);
+        deadline.unref?.();
+        // ack = the process really started; it reports the enforcement levels.
+        Promise.resolve(deps.rest.ack(attemptUuid, {
+          ...prepared.levels, ...(cliVersion ? { cliVersion } : {}),
+          ...(prepared.startHead ? { startHead: prepared.startHead } : {}),
+          ...(prepared.worktree ? { worktree: prepared.worktree } : {}),
+        })).then((result) => {
+          if (classifyAttemptReport(result) === "final") {
+            this.logger.warn(`[Chorus] ${label}: the server no longer treats this attempt as current — stopping it`);
+            kill("superseded");
+          }
+        }, () => {});
+        heartbeat = setInterval(() => {
+          Promise.resolve(deps.rest.heartbeat(swarm.token)).then((result) => {
+            if (result?.ok && result.data?.accepted === false) kill("superseded");
+            else if (!result?.ok && (result?.status === 401 || result?.status === 403)) kill("token_revoked");
+          }, () => {});
+        }, deps.heartbeatIntervalMs ?? SWARM_HEARTBEAT_INTERVAL_MS);
+        heartbeat.unref?.();
+      };
+      const onMessage = (message) => {
+        probe.observeClaudeFrame(message);
+        if (message?.type === "stream_event") return; // probe-only frames, never transcript
+        this.hooks?.onTranscriptMessage?.({ rootIdeaKey: key, sessionId, message, ...transcriptIdentity })
+          ?.catch?.(() => {});
+      };
+      let result = null;
+      try {
+        result = await this.spawner.wake({
+          prompt: n.promptText ?? "", sessionId, isNew, cwd: prepared.cwd,
+          mcpConfigPath: prepared.mcpConfigPath, onChild, onMessage,
+          swarm: { ...prepared.spawn, onProtocolMessage: (m) => probe.observeCodexMessage(m) },
+        });
+      } catch (err) {
+        this.logger.warn(`[Chorus] ${label}: spawn failed: ${err}`);
+      }
+      timers();
+      const interrupted = this.interrupting.has(execKey);
+      const exitReason = classifySwarmExit({
+        killReason, nativeBudgetHit: probe.nativeBudgetHit, interrupted,
+        shuttingDown: this.shuttingDown, childStarted, exitCode: result?.exitCode ?? null,
+      });
+      let flush = {};
+      try {
+        flush = await this.hooks?.onSessionEnd?.({ sessionId, ...transcriptIdentity }) ?? {};
+      } catch (err) {
+        this.logger.warn(`[Chorus] ${label}: transcript flush failed: ${err}`);
+      }
+      const clean = exitReason === "exited";
+      await this.#advanceTurn({
+        sessionId, status: clean ? "ended" : "interrupted", entity: null,
+        interruptedReason: interrupted ? "user" : this.shuttingDown ? "shutdown" : "crash",
+        transcriptRelayError: flush.relayError ?? null, usage: flush.usage ?? null,
+        backendSessionId: result?.backendSessionId ?? null, turnUuid, admission,
+        wakeError: clean ? null : result?.wakeError ?? null, rateLimits: flush.rateLimits ?? null,
+      });
+      const detail = {
+        ...(probe.costUsd !== null ? { costUsd: probe.costUsd } : {}),
+        ...(probe.tokens > 0 ? { usageTokens: probe.tokens } : {}),
+      };
+      // A non-clean exit carries its redacted diagnostic (exit code, signal, error and the
+      // stderr tail) — the only failure detail the run's initiator can read.
+      const exitWakeError = clean ? null : swarmExitWakeError({
+        wakeError: result?.wakeError ?? null, exitCode: result?.exitCode ?? null, cwd: prepared?.cwd ?? null,
+      });
+      await finish(exitReason, Object.keys(detail).length ? detail : null, exitWakeError);
+      this.logger.info(`[Chorus] ${clean ? "✓" : "!"} ${label} done (${exitReason}, exit=${result?.exitCode ?? "?"}, ${Date.now() - startMs}ms)`);
+    } catch (err) {
+      timers();
+      this.logger.warn(`[Chorus] ${label} failed: ${err}`);
+      await finish(killReason ?? "crashed", null,
+        swarmExitWakeError({ wakeError: { message: String(err?.message ?? err) }, cwd: prepared?.cwd ?? null }));
+    } finally {
+      timers();
+      try { prepared?.cleanup(); } catch { /* best-effort */ }
+      this.interrupting.delete(execKey);
+      if (this.executions.delete(execKey)) this.#emitExecutionChange();
     }
   }
 
@@ -1062,9 +1385,9 @@ export class Waker {
    * @param {{ entityType: string, entityUuid: string }} entity
    * @param {"user"|"crash"} reason
    */
-  async #report(entity, reason) {
+  async #report(entity, reason, sessionId = "") {
     try {
-      await this.reportInterrupt(entity.entityType, entity.entityUuid, reason);
+      await this.reportInterrupt(entity.entityType, entity.entityUuid, reason, ...(sessionId ? [sessionId] : []));
     } catch (err) {
       this.logger.warn(
         `[Chorus] reportInterrupt failed for ${entity.entityType}:${entity.entityUuid} (${reason}): ${err}`
@@ -1084,21 +1407,25 @@ export class Waker {
    * `transcriptRelayError` (fix #444 follow-up) annotates a terminal turn whose transcript
    * upload finally failed — the reply was produced but never reached Chorus. Forwarded only
    * when set (a clean relay leaves it null so the field stays absent from the payload).
-   * @param {string} sessionId @param {"running"|"ended"|"interrupted"} status
-   * @param {{ entityType: string, entityUuid: string }|null} entity
-   * @param {"user"|"crash"|"shutdown"|"invalid_path"|null} [interruptedReason]
-   * @param {string|null} [transcriptRelayError]
-   * @param {import("./upload-hooks.mjs").TokenUsage|null} [usage]  Per-turn token usage
-   *   (daemon-token-usage); forwarded only on a terminal edge, mirroring transcriptRelayError.
-   * @param {string|null} [backendSessionId]
-   * @param {number} [coalescedCount]  Number of wakes coalesced into this turn
-   *   (add-daemon-wake-coalescing); forwarded only on the → running edge and only when > 1,
-   *   so a single wake (default 1) leaves the field absent — byte-identical to before.
-   * @param {string|null} [turnUuid] Exact server turn correlation returned by → running.
-   * @param {ReturnType<typeof createWakeError>|null} [wakeError] Independent failure diagnostic.
+   * @param {{
+   *   sessionId: string, status: "running"|"ended"|"interrupted",
+   *   entity: { entityType: string, entityUuid: string }|null,
+   *   interruptedReason?: "user"|"crash"|"shutdown"|"invalid_path"|null,
+   *   transcriptRelayError?: string|null,
+   *   usage?: import("./upload-hooks.mjs").TokenUsage|null,  forwarded only on a terminal edge
+   *   backendSessionId?: string|null,
+   *   coalescedCount?: number,  wakes coalesced into this turn; sent on → running only when > 1
+   *   turnUuid?: string|null,   exact server turn correlation returned by → running
+   *   wakeError?: ReturnType<typeof createWakeError>|null,
+   *   admission?: object|null,
+   *   rateLimits?: object[]|null,  plan-limit snapshots (Agents page v2); sent only on a terminal edge
+   * }} report
    * @returns {Promise<string|null>} The resolved turn UUID on → running, else null.
    */
-  async #advanceTurn(sessionId, status, entity, interruptedReason = null, transcriptRelayError = null, usage = null, backendSessionId = null, coalescedCount = 1, turnUuid = null, wakeError = null, admission = null) {
+  async #advanceTurn({
+    sessionId, status, entity, interruptedReason = null, transcriptRelayError = null, usage = null,
+    backendSessionId = null, coalescedCount = 1, turnUuid = null, wakeError = null, admission = null, rateLimits = null,
+  }) {
     try {
       const outcome = await this.advanceTurn({
         sessionId,
@@ -1112,6 +1439,7 @@ export class Waker {
           ? { wakeError } : {}),
         ...(transcriptRelayError ? { transcriptRelayError } : {}),
         ...(usage ? { usage } : {}),
+        ...(rateLimits ? { rateLimits } : {}),
         ...(backendSessionId ? { backendSessionId } : {}),
         ...(status === "running" && coalescedCount > 1 ? { coalescedCount } : {}),
       });

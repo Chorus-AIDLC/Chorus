@@ -4,8 +4,11 @@ import { join, posix, win32 } from "node:path";
 import { overlayAgentEnv, getAgentEnv, validateAgentCliConfig, rejectSharedCliConfig } from "./agent-cli-config.mjs";
 import { resolveBinaryPath } from "./agent-launcher.mjs";
 import { readClaudeInstallState } from "./init/adapters.mjs";
-import { installClaude, installCodex, installKiro, readCodexInstallState } from "./init/install-methods.mjs";
+import { installClaude, installCodex, installCodexFamily, installKiro, readCodexInstallState, readCodexFamilyInstallState } from "./init/install-methods.mjs";
+import { CODEX_FAMILY } from "./codex-family.mjs";
 import { normalizeAssetBase } from "./init/file-template.mjs";
+import { installAgy } from "./init/agy-install.mjs";
+import { resolveAgyPath } from "./agy-spawner.mjs";
 import { runUpgradeCommand, sanitizeUpgradeOutput, upgradeFailure } from "./upgrade-process.mjs";
 import { probePiBackend, inspectPiSettings, managePiPackages } from "./init/pi-mcp-backend.mjs";
 
@@ -14,7 +17,26 @@ const HOSTS = {
   codex: { binary: "codex", variable: "CODEX_HOME", dir: [".codex"] },
   kiro: { binary: "kiro-cli", variable: "KIRO_DIR", dir: [".kiro"] },
   pi: { binary: "pi", variable: "PI_CODING_AGENT_DIR", dir: [".pi", "agent"] },
+  // Literals must match CODEX_FAMILY.trae (binaries.posix[0] / homeEnv / homeDir) — asserted by test.
+  trae: { binary: "traecli", variable: "TRAE_HOME", dir: [".trae"] },
+  // agy has no config-dir env override: its state always lives under $HOME/.gemini/config.
+  agy: { binary: "agy", variable: undefined, dir: [".gemini", "config"], resolve: resolveAgyPath },
 };
+
+/** Default per-host installers + install-state readers (injectable via deps.installers). */
+export const INSTALLERS = Object.freeze({
+  claude: installClaude,
+  codex: installCodex,
+  kiro: installKiro,
+  trae: (ctx) => installCodexFamily(CODEX_FAMILY.trae, ctx),
+  agy: installAgy,
+});
+export function readHostInstallState(type, env, io) {
+  if (type === "claude") return readClaudeInstallState({ env, home: env.HOME, readJson: (path) => readJson(path, io) });
+  if (type === "codex") return readCodexInstallState({ env });
+  if (type === "trae") return readCodexFamilyInstallState(CODEX_FAMILY.trae, { env });
+  return {};
+}
 const text = (v) => typeof v === "string" && v.trim() ? v.trim() : undefined;
 const object = (v) => v && typeof v === "object" && !Array.isArray(v);
 
@@ -49,7 +71,7 @@ export function planPluginTargets(config, deps = {}) {
       const overrides = validateAgentCliConfig({ env: row.env }, type, label).env;
       let env = overlayAgentEnv(base, overrides, platform);
       // Normalize Windows case aliases for existing installer readers.
-      for (const name of ["HOME", "USERPROFILE", "PATH", ...Object.values(HOSTS).map((h) => h.variable)]) {
+      for (const name of ["HOME", "USERPROFILE", "PATH", "CHORUS_AGY_PATH", ...Object.values(HOSTS).map((h) => h.variable).filter(Boolean)]) {
         const value = getAgentEnv(env, name, platform);
         if (value !== undefined) env = overlayAgentEnv(env, { [name]: value }, platform);
       }
@@ -58,23 +80,30 @@ export function planPluginTargets(config, deps = {}) {
       const home = p.resolve(homeOverride || env.HOME || env.USERPROFILE || homedir());
       env.HOME = home;
       if (platform === "win32") env.USERPROFILE = home;
-      const destination = canonical(p.resolve(env[host.variable] || p.join(home, ...host.dir)), io, p);
-      env[host.variable] = destination;
+      const destination = canonical(p.resolve((host.variable && env[host.variable]) || p.join(home, ...host.dir)), io, p);
+      if (host.variable) env[host.variable] = destination;
       // Do not inherit an interactive Claude nesting guard into its plugin CLI.
       delete env.CLAUDECODE;
       delete env.CLAUDE_CODE_ENTRYPOINT;
       const key = `${type}:${platform === "win32" ? destination.toLowerCase() : destination}`;
       let source;
-      if (type === "kiro") {
+      let credentials;
+      if (type === "kiro" || type === "agy") {
         source = normalizeAssetBase(text(row.url) ?? text(config.url) ?? env.CHORUS_URL);
         const url = new URL(source);
         if (url.username || url.password || url.search || url.hash) throw new Error("invalid source");
+        // agy: the global `chorus` MCP server is (re)registered from this row only when it is
+        // missing or its url/key drifted; the key never leaves memory.
+        if (type === "agy" && text(row.apiKey)) credentials = { url: source, apiKey: text(row.apiKey) };
       }
       const existing = targets.get(key);
       if (existing) {
         existing.labels.push(label);
         if (existing.source !== source) existing.conflict = true;
-      } else targets.set(key, { type, host, destination, env, source, labels: [label] });
+        // Several agy agents share one global MCP server: with differing keys, keep whatever
+        // is configured rather than picking one identity.
+        if (existing.credentials?.apiKey !== credentials?.apiKey) existing.credentialConflict = true;
+      } else targets.set(key, { type, host, destination, env, source, credentials, labels: [label] });
     } catch {
       results.push({ target: label, complete: false, detail: "Invalid environment, destination or Chorus source URL." });
     }
@@ -111,10 +140,11 @@ export async function upgradePlugins(deps = {}) {
   for (const target of plan.targets) {
     const label = `${target.type} (${target.labels.join(", ")})`;
     if (target.conflict) {
-      results.push({ target: label, complete: false, detail: "Conflicting Chorus URLs for one Kiro destination; no update attempted." });
+      results.push({ target: label, complete: false, detail: `Conflicting Chorus URLs for one ${target.type === "agy" ? "agy" : "Kiro"} destination; no update attempted.` });
       continue;
     }
-    if (!(deps.resolveBinary ?? resolveBinaryPath)(target.host.binary, { env: target.env, platform })) {
+    const resolveHost = deps.resolveBinary ?? (target.host.resolve ? (_bin, opts) => target.host.resolve(opts) : resolveBinaryPath);
+    if (!resolveHost(target.host.binary, { env: target.env, platform })) {
       results.push({ target: label, complete: false, detail: "Skipped: host executable missing from this record's PATH." });
       continue;
     }
@@ -136,14 +166,13 @@ export async function upgradePlugins(deps = {}) {
         results.push({ target: label, ...result, detail: safe([result.detail, ...failures].join("\n")) });
         continue;
       }
-      const state = target.type === "claude"
-        ? readClaudeInstallState({ env: target.env, home: target.env.HOME, readJson: (path) => readJson(path, io) })
-        : target.type === "codex" ? readCodexInstallState({ env: target.env }) : {};
-      const install = (deps.installers ?? { claude: installClaude, codex: installCodex, kiro: installKiro })[target.type];
+      const state = readHostInstallState(target.type, target.env, io);
+      const install = (deps.installers ?? INSTALLERS)[target.type];
       const outcome = await install({
         env: target.env, platform, run,
         flags: { updateInstalled: true, pluginOnly: true, url: target.source },
         adapter: { readInstallState: () => state },
+        ...(target.credentials && !target.credentialConflict ? { agyCredentials: target.credentials } : {}),
         backup: (path) => {
           if (io.existsSync(path)) io.copyFileSync(path, `${path}.chorus-upgrade.bak`);
         },

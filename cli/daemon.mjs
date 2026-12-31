@@ -40,13 +40,14 @@ import { createDeliveryRecovery } from "./delivery-recovery.mjs";
 import { EventRouter } from "./event-router.mjs";
 import { WakeQueue } from "./wake-queue.mjs";
 import { Waker } from "./waker.mjs";
+import { executionKey } from "./session-anchor.mjs";
 import { LineageResolver } from "./lineage.mjs";
-import { resolveClaudePath, isNewSession } from "./claude-spawner.mjs";
-import { resolveCodexPath } from "./codex-spawner.mjs";
+import { isNewSession } from "./claude-spawner.mjs";
+import { findAgentCli } from "./agent-cli-probe.mjs";
 import { resolveDshPath } from "./dsh-spawner.mjs";
 import { prepareManagedDshConfig } from "./dsh-managed-config.mjs";
-import { resolveKiroPath } from "./kiro-spawner.mjs";
 import { selectSpawner } from "./spawner-select.mjs";
+import { workspaceUnsupportedReason } from "./workspace-settings.mjs";
 import { overlayAgentEnv } from "./agent-cli-config.mjs";
 import {
   createExecutionUploadHooks,
@@ -58,6 +59,14 @@ import { createInterruptReporter } from "./interrupt-reporter.mjs";
 import { createTurnReporter } from "./turn-reporter.mjs";
 import { createDaemonRestClient } from "./daemon-rest-client.mjs";
 import { createControlHandler } from "./control-handler.mjs";
+import {
+  createSwarmAttemptStore, createSwarmRestClient, createSwarmWorkerDispatcher, isSwarmBackend,
+  reconcileSwarmAttemptsOnStart, swarmCapabilities,
+} from "./swarm-worker.mjs";
+import { createClaudeReadonlyLadder, probeCliVersion } from "./swarm-selfcheck.mjs";
+import { createSwarmWorktreeManager, lockNames, resolveGitCommonDirSync, verifyAfterExit } from "./swarm-worktree.mjs";
+import { resolveClaudePath } from "./claude-spawner.mjs";
+import { resolveCodexPath } from "./codex-spawner.mjs";
 import {
   resolveSigintTimeoutMs,
   resolveDaemonCwds,
@@ -169,13 +178,50 @@ export function buildDaemon(creds, deps = {}) {
     logger,
     permissionMode,
     creds,
-    // Per-agent override for workspace mode: a build whose credential hook the
-    // extractor cannot recognise points at its own settings file here.
-    claudeSettingsPath: deps.claudeSettingsPath,
     bundleVersion: deps.bundleVersion,
     prepareManagedConfigFn: deps.prepareManagedDshConfig,
   });
   const maxConcurrency = deps.maxConcurrency ?? 4;
+
+  // ===== Swarm worker execution (add-swarm-run-single-agent §3.7) =====
+  // Only the claude-code and codex backends declare `swarmWorker` and run attempts. The
+  // started-attempt record and the Claude readonly self-check are process-wide.
+  const swarmEnabled = deps.swarmEnabled ?? isSwarmBackend(agentType);
+  const swarmStore = swarmEnabled ? deps.swarmAttemptStore ?? createSwarmAttemptStore({ logger }) : null;
+  const swarmCliPath = () => {
+    try {
+      if (agentType === "codex") return spawner.codexPath ?? resolveCodexPath({ env: spawner.env, platform: spawner.platform });
+      return spawner.claudePath ?? resolveClaudePath({ env: spawner.env, platform: spawner.platform });
+    } catch {
+      return null;
+    }
+  };
+  let swarmCliVersion;
+  const getSwarmCliVersion = deps.getSwarmCliVersion ?? (() => (swarmCliVersion ??= probeCliVersion(swarmCliPath(), { env: spawner.env })));
+  const resolveReadonlyLevel = !swarmEnabled ? undefined : deps.resolveSwarmReadonlyLevel ??
+    (agentType === "claude-code"
+      ? createClaudeReadonlyLadder({ getClaudePath: swarmCliPath, env: spawner.env, getVersion: getSwarmCliVersion, logger })
+      : async () => "harness_sandbox");
+  // Writable attempts: one git worktree per worker under the single-writer lock; removed
+  // only once the server marks it merged (and it is clean and idle).
+  const swarmWorktrees = swarmEnabled
+    ? deps.swarmWorktreeManager ?? createSwarmWorktreeManager({
+        store: swarmStore, agentUuid: creds.agentUuid ?? null, logger,
+        killTimeoutMs: sigintTimeoutMs + 5_000,
+      })
+    : null;
+  // Repository identity per served path (injectable for tests).
+  const resolveGitCommonDir = deps.resolveGitCommonDir ?? ((dir) => resolveGitCommonDirSync(dir, { env: spawner.env }));
+  let swarmCleanupRest = null;
+  let swarmCleanupRunning = null;
+  const cleanupSwarmWorktrees = () => {
+    if (!swarmWorktrees || !swarmCleanupRest) return Promise.resolve([]);
+    // Coalesce overlapping triggers (startup + a completion wake) into one pass.
+    swarmCleanupRunning ??= Promise.resolve(swarmWorktrees.cleanup({ rest: swarmCleanupRest }))
+      .catch((err) => { logger.warn(`[Chorus] swarm worktree cleanup failed: ${err}`); return []; })
+      .finally(() => { swarmCleanupRunning = null; });
+    return swarmCleanupRunning;
+  };
 
   // ===== Multi-path: the SET of cwds this daemon serves (T3 — FR-5) =====
   // Each declared path becomes one INDEPENDENT connection (own SSE self-report + own
@@ -248,6 +294,12 @@ export function buildDaemon(creds, deps = {}) {
       logger,
       fetchImpl: deps.fetchImpl,
     });
+    const swarmRest = swarmEnabled
+      ? deps.swarmRest ?? createSwarmRestClient({
+          url: creds.url, apiKey: creds.apiKey,
+          getConnectionUuid: () => connectionState.connectionUuid, logger, fetchImpl: deps.fetchImpl,
+        })
+      : null;
 
     // Per-connection terminal-outcome bookkeeping (add-daemon-connection-conflict-skip).
     // `resolved` guards recordConnectionOutcome against double-counting a reconnect's
@@ -300,6 +352,7 @@ export function buildDaemon(creds, deps = {}) {
         createTranscriptUploadHooks({
           url: creds.url,
           apiKey: creds.apiKey,
+          agentType,
           logger,
           fetchImpl: deps.fetchImpl,
         }),
@@ -338,6 +391,13 @@ export function buildDaemon(creds, deps = {}) {
         validateRuntimeCwd: (runtimeCwd) => validateDirectory({ cwd: runtimeCwd, browseRoots }),
         killer: deps.killer,
         sigintTimeoutMs,
+        swarm: swarmEnabled ? {
+          rest: swarmRest, store: swarmStore, backend: agentType, permissionMode,
+          resolveReadonlyLevel, getCliVersion: getSwarmCliVersion, command: swarmCliPath(),
+          prepareWorktree: deps.prepareSwarmWorktree ?? swarmWorktrees?.prepareWorktree,
+          onRunCompletionWake: cleanupSwarmWorktrees,
+          ...(deps.swarmHeartbeatIntervalMs ? { heartbeatIntervalMs: deps.swarmHeartbeatIntervalMs } : {}),
+        } : null,
       });
     const startupKey = cwd ?? process.cwd();
     runtimeWakers.set(startupKey, makeWaker(cwd));
@@ -379,10 +439,10 @@ export function buildDaemon(creds, deps = {}) {
       // waker selected by the first item's runtimeCwd.
       wakeBatch: (notifications, key, attribution) =>
         selectWaker(notifications[0]).wakeBatch(notifications, key, attribution),
-      markInterrupting(entityType, entityUuid) {
+      markInterrupting(entityType, entityUuid, sessionId = "") {
         for (const candidate of runtimeWakers.values()) {
-          if (candidate.executions.has(`${entityType}:${entityUuid}`)) {
-            candidate.markInterrupting(entityType, entityUuid);
+          if (candidate.executions.has(executionKey(entityType, entityUuid, sessionId))) {
+            candidate.markInterrupting(entityType, entityUuid, sessionId);
           }
         }
       },
@@ -421,6 +481,15 @@ export function buildDaemon(creds, deps = {}) {
       seen,
       getConnectionUuid: () => connectionState.connectionUuid,
       logger,
+      // Swarm worker attempts: `received` at enqueue, then the per-attempt session lane.
+      ...(swarmEnabled ? {
+        dispatchSwarmWorker: createSwarmWorkerDispatcher({
+          rest: swarmRest,
+          enqueue: (queueKey, item) => queue.enqueue(queueKey, item),
+          markQueued: (notification, queueKey, attribution) => waker.markQueued(notification, queueKey, attribution),
+          logger,
+        }),
+      } : {}),
     });
 
     // Reverse control channel (子3) + resume re-dispatch + origin-only deliver_turn —
@@ -433,6 +502,7 @@ export function buildDaemon(creds, deps = {}) {
       resumeReason,
       runtimeCwd,
       orchestrator,
+      sessionId,
     ) => {
       router.dispatchResume?.({
         entityType,
@@ -440,6 +510,7 @@ export function buildDaemon(creds, deps = {}) {
         resumeReason,
         runtimeCwd,
         orchestrator,
+        ...(sessionId !== undefined ? { sessionId } : {}),
       });
     };
     const deliverTurn = (turnUuid) => recovery.deliver(turnUuid);
@@ -512,6 +583,14 @@ export function buildDaemon(creds, deps = {}) {
         // Self-report the SELECTED backend so the connection registry + presence UI
         // label a codex daemon as `codex` (not the hardcoded `claude_code`).
         clientType: backendClientType(agentType),
+        // `swarmWorker` only for the backends that run swarm attempts (claude_code, codex).
+        // A `chorus`-mode daemon adds `swarmReadonlyOnly` (see swarm-worker.mjs): its workers
+        // cannot edit or commit, so it is never handed a writable attempt.
+        capabilities: swarmEnabled ? swarmCapabilities(agentType, permissionMode) : [],
+        // The served path's repository identity (add-swarm-cross-agent-delegation §5): a
+        // writable worker delegated to this agent dispatches here only when it equals the
+        // main agent's. Swarm backends only; null (omitted) outside a git repository.
+        gitCommonDir: swarmEnabled ? resolveGitCommonDir(cwd ?? process.cwd()) : null,
         // The working directory THIS connection serves (T3). `undefined` ⇒ the listener
         // reports its process cwd (single-path / HARD-1). It is just the served path.
         cwd,
@@ -569,6 +648,7 @@ export function buildDaemon(creds, deps = {}) {
       sseListener,
       hooks,
       outcome,
+      swarmRest,
     };
   }
 
@@ -596,6 +676,26 @@ export function buildDaemon(creds, deps = {}) {
     // waitForever to exit non-zero. Never settles for a serving daemon.
     allConflict,
     async start() {
+      // Restart reconciliation (swarm): every attempt the previous daemon started for this
+      // agent is killed if still alive and reported exited (daemon_restart) before we serve.
+      if (swarmEnabled && swarmStore) {
+        try {
+          await reconcileSwarmAttemptsOnStart({ store: swarmStore, agentUuid: creds.agentUuid ?? null,
+            rest: connections[0].swarmRest, logger,
+            // A writable leftover is ours to kill only while its worktree lock names it.
+            confirmOwner: (entry) => !entry.worktree || lockNames(entry.worktree, entry.attemptUuid, entry.pid),
+            // Checked against the startHead / branch THIS host recorded for the attempt.
+            verifyDelivery: (entry, verify) => verifyAfterExit(connections[0].swarmRest, entry.attemptUuid, verify, entry.worktree ?? null,
+              { startHead: entry.startHead ?? null, branch: entry.branch ?? null }, { logger, ...deps.swarmVerifyOptions }),
+            ...deps.swarmReconcileOptions });
+        } catch (err) {
+          logger.warn(`[Chorus] swarm restart reconcile failed: ${err}`);
+        }
+        // Then the worktrees: ask the server for each recorded worker's worktreeState and
+        // remove only merged + clean + idle ones (failed / unmerged / dirty are retained).
+        swarmCleanupRest = connections[0].swarmRest;
+        await cleanupSwarmWorktrees();
+      }
       // Connect every path-connection. Each fires its own onConnect hook + SSE connect;
       // the daemon process cwd is untouched (NFR-3).
       for (const c of connections) {
@@ -842,12 +942,18 @@ export async function runDaemon(flags = {}, deps = {}) {
   const writeCreds = deps.writeLoginFile ?? writeLoginFile;
   const version = deps.version ?? readVersion();
   // Backend executable resolvers — injectable for tests. The SELECTED backend's
-  // resolver runs below (claude-code → findClaude, codex → findCodex), so the
-  // banner shows the right binary instead of always probing for `claude`.
-  const findClaude = deps.resolveClaudePath ?? resolveClaudePath;
-  const findCodex = deps.resolveCodexPath ?? resolveCodexPath;
+  // resolver runs below via findAgentCli (claude-code → claude, codex → codex,
+  // trae → traecli, …), so the banner shows the right binary instead of always
+  // probing for `claude`. Undefined entries fall back to the real resolvers.
+  const cliResolvers = {
+    resolveClaudePath: deps.resolveClaudePath,
+    resolveCodexPath: deps.resolveCodexPath,
+    resolveDshPath: deps.resolveDshPath,
+    resolveKiroPath: deps.resolveKiroPath,
+    resolvePiPath: deps.resolvePiPath,
+    resolveTraePath: deps.resolveTraePath,
+  };
   const findDsh = deps.resolveDshPath ?? resolveDshPath;
-  const findKiro = deps.resolveKiroPath ?? resolveKiroPath;
   const verbose = flags.verbose === true || env.CHORUS_VERBOSE === "1";
 
   // Resolve the agent backend (default claude-code). An unknown --agent /
@@ -889,7 +995,7 @@ export async function runDaemon(flags = {}, deps = {}) {
   // writeConfig / readJson / loginPath are optional injectable IO used by the
   // `install` config phase — default (undefined) means the real 0600 login file.
   const pfDeps = {
-    flags, env, isTTY, resolve, validate, writeCreds, askPrompt, log, errLog,
+    flags, env, isTTY, resolve, validate, writeCreds, askPrompt, log, errLog, agentType,
     writeConfig: deps.writeConfig,
     readJson: deps.readJson,
     loginPath: deps.loginPath,
@@ -970,6 +1076,12 @@ export async function runDaemon(flags = {}, deps = {}) {
     // (isolation) — the daemon still serves the agents that authenticated.
     const okConfigs = [];
     for (const cfg of agentConfigs) {
+      const woken = cfg.agentType !== "offline" && cfg.daemonWake !== false;
+      const unsupported = woken && cfg.permissionMode === "workspace" ? workspaceUnsupportedReason(cfg.agentType) : null;
+      if (unsupported) {
+        errLog(`[Chorus] agent ${cfg.label}: ${unsupported} (skipping this agent)`);
+        continue;
+      }
       try {
         const id = await validate({ url: cfg.url, apiKey: cfg.apiKey });
         // The validated identity is authoritative for the CHORUS_AGENT_PROFILE the
@@ -1059,14 +1171,7 @@ export async function runDaemon(flags = {}, deps = {}) {
   // backend probes its own binary, including the `dsh` CLI for dsh, so the
   // startup banner and warning report the selected runtime rather than Claude.
   const discoveryEnv = overlayAgentEnv(env, cliConfig.env);
-  const cliPath =
-    agentType === "codex"
-      ? findCodex({ env: discoveryEnv })
-      : agentType === "kiro"
-        ? findKiro({ env: discoveryEnv })
-        : agentType === "dsh"
-          ? findDsh({ env: discoveryEnv })
-          : findClaude({ env: discoveryEnv });
+  const cliPath = findAgentCli(agentType, { env: discoveryEnv }, cliResolvers);
 
   // The daemon.json the layered config readers (credentials, sigint timeout, cwds)
   // consult. Surfacing its absolute path + presence in the banner makes it obvious
@@ -1234,9 +1339,16 @@ export async function preflight(ctx) {
   }
   log(`[Chorus] authenticated as ${identity.name} (${identity.uuid})`);
 
-  // Permission posture: default yolo. --workspace and --chorus-only reclaim the
-  // two tighter postures; --chorus-only wins if both are given.
+  // Permission posture: default yolo. --workspace and --chorus-only tighten it.
   const decision = resolvePermissionMode(flags, env, { isTTY, hasAck: false });
+  // With agents[] the backend is per agent, and each one is checked as it is built.
+  const unsupported = decision.mode === "workspace" && !hasConfiguredAgents({ readJson: ctx.readJson, loginPath: ctx.loginPath })
+    ? workspaceUnsupportedReason(ctx.agentType ?? "claude-code")
+    : null;
+  if (unsupported) {
+    errLog(`[Chorus] ${unsupported}`);
+    return 1;
+  }
 
   return { creds, identity, permissionMode: decision.mode };
 }

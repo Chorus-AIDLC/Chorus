@@ -18,10 +18,28 @@ import { getSuperAdminFromRequest } from "./super-admin";
 import { getUserSessionFromRequest } from "./user-session";
 import { verifyOidcAccessToken, isOidcToken } from "./oidc-auth";
 import { isAssignmentOwnedByActor } from "./uuid-resolver";
+import { rememberStreamCredential, streamCredential } from "./stream-credentials";
+import { assertSwarmWorkerRouteAllowed, isSwarmWorkerRoute } from "./swarm-worker-guard";
+import {
+  WORKER_TOKEN_PREFIX,
+  recordStaleRejection,
+  validateWorkerToken,
+} from "@/services/swarm-credential.service";
+
+function requestPathname(request: NextRequest): string {
+  return request.nextUrl?.pathname ?? new URL(request.url).pathname;
+}
+
+function contentLength(request: NextRequest): number | null {
+  const raw = request.headers.get("content-length");
+  const value = raw === null ? NaN : Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
 
 // Get auth context from request (UUID-based)
 export async function getAuthContext(
-  request: NextRequest
+  request: NextRequest,
+  options?: { trackUsage?: boolean },
 ): Promise<AuthContext | null> {
   const authHeader = request.headers.get("authorization");
 
@@ -31,7 +49,7 @@ export async function getAuthContext(
 
     // 1a. API Key authentication (Agent) - API Key starts with "cho_"
     if (token.startsWith("cho_")) {
-      const result = await validateApiKey(token);
+      const result = await (options ? validateApiKey(token, options) : validateApiKey(token));
       if (result.valid && result.agent) {
         const effective = computeEffectivePermissions(
           result.agent.roles,
@@ -46,11 +64,35 @@ export async function getAuthContext(
           ownerUuid: result.agent.ownerUuid ?? undefined,
           agentName: result.agent.name,
         };
+        const credential = streamCredential(result);
+        if (credential) rememberStreamCredential(agentContext, credential);
         return agentContext;
       }
     }
 
-    // 1b. OIDC Access Token authentication (regular user)
+    // 1b. Swarm worker token (`chw_`) — per-attempt, DB-checked on every request.
+    // A stale token on a worker endpoint leaves a metadata-only audit event; any stale
+    // or unknown token is 401. A valid one reaches only the worker allow-list (403
+    // `swarm_worker_forbidden` everywhere else, thrown for `withErrorHandler`).
+    if (token.startsWith(WORKER_TOKEN_PREFIX)) {
+      const pathname = requestPathname(request);
+      const result = await validateWorkerToken(token);
+      if (!result) return null;
+      if ("stale" in result) {
+        if (isSwarmWorkerRoute(pathname)) {
+          await recordStaleRejection(result.stale, {
+            endpoint: pathname,
+            bodyBytes: contentLength(request),
+            reason: result.reason,
+          });
+        }
+        return null;
+      }
+      assertSwarmWorkerRouteAllowed(result.ok, pathname);
+      return result.ok;
+    }
+
+    // 1c. OIDC Access Token authentication (regular user)
     if (isOidcToken(token)) {
       const userContext = await verifyOidcAccessToken(token);
       if (userContext) {
@@ -58,7 +100,7 @@ export async function getAuthContext(
       }
     }
 
-    // 1c. Chorus JWT Token authentication (SuperAdmin or legacy compatibility)
+    // 1d. Chorus JWT Token authentication (SuperAdmin or legacy compatibility)
     const userSession = await getUserSessionFromRequest(request);
     if (userSession) {
       return userSession;

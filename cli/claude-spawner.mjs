@@ -41,6 +41,8 @@
 // human can answer it in a daemon wake.
 
 import { spawn } from "node:child_process";
+import { backendSessionKey } from "./backend-session-identity.mjs";
+import { parseScopedAnchor } from "./session-anchor.mjs";
 import { safeSpawnError } from "./launch-diagnostics.mjs";
 import { validateAgentCliConfig, overlayAgentEnv, getAgentEnv, assertConfiguredShimArgs } from "./agent-cli-config.mjs";
 import { existsSync, statSync } from "node:fs";
@@ -48,8 +50,15 @@ import { homedir } from "node:os";
 import { win32 as pathWin32, posix as pathPosix, join as pathJoin } from "node:path";
 import { awaitChildSettled } from "./child-exit.mjs";
 import { registerProcessStopHook } from "./process-stop-hooks.mjs";
+import { killProcessTree } from "./process-killer.mjs";
 import { createWakeErrorCollector, wakeErrorText } from "./wake-error.mjs";
-import { writeWorkspaceSettings } from "./workspace-settings.mjs";
+import {
+  MIN_WORKSPACE_CLAUDE_VERSION,
+  buildWorkspaceSettings,
+  isSupportedClaudeVersion,
+  workspaceCwdProblem,
+  workspaceUnsupportedReason,
+} from "./workspace-settings.mjs";
 
 const NOOP_LOGGER = { info() {}, warn() {}, error() {} };
 
@@ -58,6 +67,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /** Backend-neutral failure classification consumed by the wake orchestrator. */
 export const SESSION_CONFLICT_FAILURE = "session_conflict";
+
+/**
+ * Overlay a swarm worker's env onto a child env (add-swarm-run-single-agent): delete the
+ * `unsetEnv` keys case-insensitively (Windows env keys are), then set `env`.
+ * @param {Record<string, string|undefined>} childEnv
+ * @param {{ env?: Record<string,string>, unsetEnv?: string[] }} swarm
+ */
+export function applySwarmEnv(childEnv, swarm) {
+  const drop = new Set([...(swarm.unsetEnv ?? []), ...Object.keys(swarm.env ?? {})].map((k) => k.toUpperCase()));
+  for (const key of Object.keys(childEnv)) if (drop.has(key.toUpperCase())) delete childEnv[key];
+  Object.assign(childEnv, swarm.env ?? {});
+  return childEnv;
+}
 
 const STDERR_BUFFER_LIMIT = 64 * 1024;
 const SESSION_CONFLICT_RE = /\bsession id\b[^\r\n]{0,200}\bis already in use\b/i;
@@ -204,34 +226,66 @@ export const CHORUS_MCP_SERVER_NAME = "chorus";
 /**
  * Writers denied by name on top of the `--tools` allowlist, so the "chorus"
  * contract (Chorus MCP tools ONLY) does not rest on one flag's semantics holding.
- * `Task` is deliberately absent: it cannot escalate — a subagent inherits the
- * parent's registry — and Chorus swarm mode needs it.
- * The init-frame assertion treats this list as the thing to verify, so a future
- * CLI release that adds another writer fails the wake instead of leaking.
+ * Belt and braces only: the init-frame assertion below is an allowlist and would
+ * reject these anyway.
  */
 export const CHORUS_MODE_DENIED_TOOLS = ["Edit", "Write", "NotebookEdit"];
 
 /**
- * Tools that MUST be absent from a "chorus" wake's registry: the ones we deny by
- * name, plus the code-running and fetching tools we rely on `--restricted` to
- * drop. Asserted against the init frame on every wake.
- *
- * This list cannot catch a writer introduced under a name we have never heard of
- * — no static list can. What it does catch is the mechanism itself regressing,
- * which is the failure that actually happened: `--allowedTools` quietly stopped
- * restricting and nothing noticed for a whole release line.
+ * Built-in tools a "chorus" wake keeps besides this daemon's Chorus MCP tools:
+ * subagent dispatch, under its older (`Task`) and newer (`Agent`) name, so swarm
+ * mode still works. A subagent inherits the parent's registry, so it gets no shell
+ * either. Passed to `--tools` and asserted against the init frame.
  */
+export const CHORUS_MODE_EXTRA_TOOLS = ["Task", "Agent"];
+
 /**
- * Built-ins a `workspace` wake is given. Bash is included on purpose: the posture
- * exists so a wake can run tests and commit, and the confinement comes from the
- * sandbox rather than from withholding the tool. `--tools` is an ENFORCING
- * allowlist, so anything absent here is removed from the registry outright.
+ * Built-ins a "workspace" wake keeps. Bash is confined by the OS sandbox; the file
+ * tools by `acceptEdits` and the read block (see workspace-settings.mjs).
  */
 export const WORKSPACE_MODE_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"];
 
-export const CHORUS_MODE_FORBIDDEN_TOOLS = [
-  "Bash", "BashOutput", "KillShell", "WebFetch", "mcp__ide__executeCode", ...CHORUS_MODE_DENIED_TOOLS,
-];
+/**
+ * True iff `tool` may appear in a "chorus" wake's registry. An allowlist, not a
+ * deny list: a tool we have never heard of (a new built-in, another MCP server)
+ * fails the wake instead of leaking — which is the failure that actually happened
+ * when `--allowedTools` quietly stopped restricting.
+ * @param {unknown} tool
+ */
+function isChorusModeTool(tool) {
+  return typeof tool === "string"
+    && (tool.startsWith(`mcp__${CHORUS_MCP_SERVER_NAME}__`) || CHORUS_MODE_EXTRA_TOOLS.includes(tool));
+}
+
+/**
+ * How long the forced kill of a violating wake may take to settle. Only Windows
+ * waits on it (for `taskkill /T /F` to report back); POSIX signals synchronously.
+ */
+export const VIOLATION_KILL_BUDGET_MS = 5_000;
+
+/**
+ * The "workspace" counterpart of the check below. It fails CLOSED: an older CLI
+ * ignores settings keys it does not know, so an unreadable version or tool list
+ * means the confinement cannot be assumed.
+ */
+function describeWorkspaceEnforcement(initFrame) {
+  const problems = [];
+  if (!isSupportedClaudeVersion(initFrame?.claude_code_version)) {
+    problems.push(`Claude Code ${initFrame?.claude_code_version ?? "(version not reported)"} is older than ${MIN_WORKSPACE_CLAUDE_VERSION}`);
+  }
+  if (initFrame?.permissionMode !== "acceptEdits") {
+    problems.push(`permission mode is ${initFrame?.permissionMode ?? "not reported"}, expected acceptEdits`);
+  }
+  if (!Array.isArray(initFrame?.tools)) {
+    problems.push("no tool list was reported");
+  } else {
+    const extra = initFrame.tools.filter((tool) => !(typeof tool === "string"
+      && (WORKSPACE_MODE_TOOLS.includes(tool) || tool.startsWith(`mcp__${CHORUS_MCP_SERVER_NAME}__`)))).map(String);
+    if (extra.length) problems.push(`unexpected tools: ${extra.join(", ")}`);
+  }
+  if (!problems.length) return { verdict: "ok", message: null };
+  return { verdict: "violated", message: `--workspace cannot be enforced: ${problems.join("; ")}.` };
+}
 
 /**
  * Classify a "chorus" wake's tool registry from the stream-json init frame, which
@@ -240,8 +294,9 @@ export const CHORUS_MODE_FORBIDDEN_TOOLS = [
  *
  * Three outcomes, deliberately distinct:
  *   "ok"         — the registry is clean; proceed.
- *   "violated"   — a forbidden tool is present. The restriction the operator asked
- *                  for is not in force, so the wake must not continue.
+ *   "violated"   — a tool outside the allowlist is present. The restriction the
+ *                  operator asked for is not in force, so the wake must not
+ *                  continue: the spawner kills the process tree.
  *   "unverified" — the frame carries no readable tool list. Reported, never fatal:
  *                  this is a check, not a gate, and an older CLI (or a capture that
  *                  omits the field) must not take every wake down with it.
@@ -256,21 +311,14 @@ export const CHORUS_MODE_FORBIDDEN_TOOLS = [
  */
 export function describeToolEnforcement(initFrame, permissionMode) {
   if (permissionMode === "yolo") return { verdict: "ok", message: null };
-  // `workspace` deliberately HAS Bash/Edit/Write, so the chorus tool list is not
-  // the thing to assert. Its guarantee rests on the OS sandbox, which the init
-  // frame does not report at all — `permissionMode`, `capabilities`,
-  // `slash_commands`, `--debug` and `claude doctor` were each checked and carry
-  // nothing about it. The daemon therefore verifies the sandbox once at startup by
-  // writing outside the served directory and stat-ing the result, and this
-  // per-wake hook stays a no-op rather than pretending to check something.
-  if (permissionMode === "workspace") return { verdict: "ok", message: null };
+  if (permissionMode === "workspace") return describeWorkspaceEnforcement(initFrame);
   if (!initFrame || !Array.isArray(initFrame.tools)) {
     return {
       verdict: "unverified",
       message: "Claude reported no tool list, so --chorus-only could not be verified for this wake.",
     };
   }
-  const leaked = CHORUS_MODE_FORBIDDEN_TOOLS.filter((tool) => initFrame.tools.includes(tool));
+  const leaked = initFrame.tools.filter((tool) => !isChorusModeTool(tool)).map(String);
   if (leaked.length === 0) return { verdict: "ok", message: null };
   return {
     verdict: "violated",
@@ -292,19 +340,22 @@ export function describeToolEnforcement(initFrame, permissionMode) {
  * assertion in this module checks the result on every wake rather than trusting
  * this comment to stay true.
  *
- * - "chorus" (default): `--tools "mcp__chorus__*"` empties the built-in tool
- *   registry — it is an allowlist that REMOVES, unlike `--allowedTools` — and
- *   `--strict-mcp-config` keeps the operator's own MCP servers out, so the wake
- *   sees this daemon's Chorus tools and nothing else. CHORUS_MODE_DENIED_TOOLS is
- *   still denied by name: two independent mechanisms, because the whole reason
+ * - "chorus" (default): `--tools "mcp__chorus__*,Task,Agent"` empties the
+ *   built-in tool registry except subagent dispatch — it is an allowlist that
+ *   REMOVES, unlike `--allowedTools` — and `--strict-mcp-config` keeps the
+ *   operator's own MCP servers out, so the wake sees this daemon's Chorus tools
+ *   (plus subagent dispatch) and nothing else. CHORUS_MODE_DENIED_TOOLS is still
+ *   denied by name: two independent mechanisms, because the whole reason
  *   this code exists is that a single one quietly stopped working.
  *   Subagent dispatch inherits the registry, so `Task` cannot be used to reach a
  *   shell that the parent session does not have.
+ * - "workspace": `--permission-mode acceptEdits` plus inline sandbox settings; see
+ *   workspace-settings.mjs for which mechanism confines which tool.
  * - "yolo": `--dangerously-skip-permissions` — full autonomy (Bash, file writes,
  *   everything). Needed for real code-writing AI-DLC work. Dangerous: the woken
  *   agent gets a full shell under the daemon's key, with a prompt that embeds
  *   server-supplied strings. Use only in a trusted/sandboxed environment.
- * @typedef {"chorus"|"yolo"} PermissionMode
+ * @typedef {"chorus"|"workspace"|"yolo"} PermissionMode
  */
 
 /**
@@ -317,47 +368,47 @@ export function describeToolEnforcement(initFrame, permissionMode) {
  * `--permission-prompt-tool stdio` (chorus mode) makes the CLI ask us, over the
  * control protocol, about every tool outside the allowlist; the spawner denies it
  * explicitly and visibly instead of the CLI denying it silently.
- * @param {{ sessionId: string, isNew: boolean, mcpConfigPath?: string,
- *           permissionMode?: PermissionMode, settingsPath?: string }} o
+ * @param {{ sessionId: string, isNew: boolean, mcpConfigPath?: string, permissionMode?: PermissionMode }} o
  * @returns {string[]}
  */
-export function buildArgs({ sessionId, isNew, mcpConfigPath, permissionMode = "chorus", settingsPath }) {
+export function buildArgs({ sessionId, isNew, mcpConfigPath, permissionMode = "chorus", swarm = null }) {
   const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
   if (isNew) args.push("--session-id", sessionId);
   else args.push("--resume", sessionId);
   if (mcpConfigPath) args.push("--mcp-config", mcpConfigPath);
+  // add-swarm-run-single-agent: a swarm worker attempt. `swarm.args` is a complete
+  // permission posture (the readonly ladder — never plan mode); without it the daemon's
+  // own posture applies, always with --strict-mcp-config so only the per-attempt Chorus
+  // server (the chw_ bearer) loads. `swarm.extraArgs` (budget flags) are single-value or
+  // boolean flags appended after the posture.
+  if (swarm) {
+    const extra = Array.isArray(swarm.extraArgs) ? swarm.extraArgs : [];
+    if (Array.isArray(swarm.args)) return [...args, ...swarm.args, ...extra];
+    const posture = buildArgs({ sessionId, isNew, permissionMode }).slice(args.length - (mcpConfigPath ? 2 : 0));
+    return [...args, ...posture, ...(posture.includes("--strict-mcp-config") ? [] : ["--strict-mcp-config"]), ...extra];
+  }
   // Headless wakes have no human to answer AskUserQuestion — block it at the tool
   // layer in every mode (daemon-headless-interaction-guard).
-  args.push(
-    "--disallowedTools",
-    "AskUserQuestion",
-    // Only the chorus posture denies the writers by name. A workspace wake needs
-    // them; its confinement comes from the OS sandbox instead.
-    ...(permissionMode === "chorus" ? CHORUS_MODE_DENIED_TOOLS : []),
-  );
+  const writes = permissionMode === "yolo" || permissionMode === "workspace";
+  args.push("--disallowedTools", "AskUserQuestion", ...(writes ? [] : CHORUS_MODE_DENIED_TOOLS));
   if (permissionMode === "yolo") {
     args.push("--dangerously-skip-permissions");
   } else if (permissionMode === "workspace") {
-    // Enforcement here is the OS sandbox declared in the generated settings file,
-    // not a tool list: the woken agent NEEDS Bash, Edit and Write to deliver code.
-    // `--settings` also carries the forwarded credentials, because a sandboxed
-    // wake cannot fall back on the operator's own settings for auth.
-    if (settingsPath) args.push("--settings", settingsPath);
-    // Both lists are needed and they do different jobs: `--tools` decides which
-    // tools EXIST, `--allowedTools` decides which run without asking. Granting the
-    // first alone leaves a tool present but unusable — under `dontAsk` its
-    // permission request is refused outright, which is how the first live workspace
-    // wake ended up with Edit visible and every call to it denied.
     args.push(
-      "--tools", ...WORKSPACE_MODE_TOOLS,
+      "--settings", JSON.stringify(buildWorkspaceSettings()),
+      "--permission-mode", "acceptEdits",
+      "--tools", WORKSPACE_MODE_TOOLS.join(","),
       "--strict-mcp-config",
-      "--allowedTools", `mcp__${CHORUS_MCP_SERVER_NAME}__*`, ...WORKSPACE_MODE_TOOLS,
+      // Deliberately no Read/Write/Edit/Glob/Grep here: that would let them leave
+      // the served directory. Bash stays because the sandbox confines it.
+      "--allowedTools", `mcp__${CHORUS_MCP_SERVER_NAME}__*`, "Bash",
       "--permission-prompt-tool", "stdio",
     );
   } else {
     // `--tools` is the ENFORCING allowlist: naming only this daemon's Chorus
-    // server empties the built-in registry outright, and `--strict-mcp-config`
-    // drops the operator's own MCP servers so nothing else rides in. Then
+    // server (plus subagent dispatch) empties the built-in registry outright, and
+    // `--strict-mcp-config` drops the operator's own MCP servers so nothing else
+    // rides in. Then
     // `--allowedTools` auto-approves what is left, and any prompt that still
     // happens is routed to the spawner so it is denied visibly.
     //
@@ -367,7 +418,7 @@ export function buildArgs({ sessionId, isNew, mcpConfigPath, permissionMode = "c
     // fails authentication, and neither the per-agent `args` passthrough (settings
     // is a managed control) nor any current config key can forward them back.
     args.push(
-      "--tools", `mcp__${CHORUS_MCP_SERVER_NAME}__*`,
+      "--tools", [`mcp__${CHORUS_MCP_SERVER_NAME}__*`, ...CHORUS_MODE_EXTRA_TOOLS].join(","),
       "--strict-mcp-config",
       "--allowedTools", `mcp__${CHORUS_MCP_SERVER_NAME}__*`,
       "--permission-prompt-tool", "stdio",
@@ -387,6 +438,12 @@ export const CHORUS_TOOL_DENY_MESSAGE =
   "This tool is blocked by the Chorus daemon's --chorus-only permission policy: this headless " +
   "wake may only use Chorus MCP tools (mcp__chorus__*). Use the Chorus MCP tools to do the work, " +
   "or ask the human for what you need in a Chorus comment.";
+
+/** The "workspace" counterpart of CHORUS_TOOL_DENY_MESSAGE. */
+export const WORKSPACE_TOOL_DENY_MESSAGE =
+  "This is blocked by the Chorus daemon's --workspace permission policy: this headless wake may only " +
+  "read and write inside its working directory and reach allowed hosts. Do not work around it; " +
+  "say what you need in a Chorus comment.";
 
 /** Error text for any control request subtype the daemon does not implement. */
 export const UNSUPPORTED_CONTROL_ERROR = "unsupported by Chorus daemon";
@@ -615,7 +672,8 @@ export class ClaudeControlChannel {
     if (subtype === "can_use_tool") {
       // Log the tool NAME only — the tool input can carry secrets.
       const toolName = typeof frame.request.tool_name === "string" ? frame.request.tool_name : "<unknown>";
-      const why = this.permissionMode === "yolo" ? "unexpected permission prompt in yolo mode" : "--chorus-only permission mode";
+      const why = this.permissionMode === "yolo" ? "unexpected permission prompt in yolo mode"
+        : this.permissionMode === "workspace" ? "--workspace permission mode" : "--chorus-only permission mode";
       if (!this.writable) {
         // One coherent line: the deny could not be delivered (child finishing/gone).
         this.logger.warn(`[Chorus] tool ${toolName} permission request arrived after claude stdin closed (${why}); no deny sent`);
@@ -625,7 +683,7 @@ export class ClaudeControlChannel {
       this.write(
         {
           type: "control_response",
-          response: { subtype: "success", request_id: requestId, response: { behavior: "deny", message: CHORUS_TOOL_DENY_MESSAGE } },
+          response: { subtype: "success", request_id: requestId, response: { behavior: "deny", message: this.permissionMode === "workspace" ? WORKSPACE_TOOL_DENY_MESSAGE : CHORUS_TOOL_DENY_MESSAGE } },
         },
         `permission deny for ${toolName}`
       );
@@ -704,14 +762,13 @@ export function parseNdjsonChunk(buffer, chunk, onObject, onWarn = () => {}) {
  * @property {PermissionMode} [permissionMode]  How much the woken Claude may do (default "chorus").
  * @property {{ url: string, apiKey: string }} [creds] Daemon credentials exported
  *   to the child for plugin hooks and shell-based Chorus tooling.
+ * @property {typeof killProcessTree} [killProcessTreeFn]  Injectable tree killer
+ *   used to abort a wake whose tool registry violates the chorus allowlist.
  * @property {NodeJS.Platform} [platform]  Injectable for tests; gates `detached` (POSIX-only).
  */
 
 export class ClaudeSpawner {
   /** @param {ClaudeSpawnerOptions} [opts] */
-  /** @type {{ path: string, cleanup: () => void } | null} */
-  #workspaceSettings = null;
-
   constructor(opts = {}) {
     /** Backend source for generic reporting of exceptions before child launch. */
     this.wakeErrorSource = "claude";
@@ -723,21 +780,12 @@ export class ClaudeSpawner {
     this.spawnImpl = opts.spawnImpl ?? spawn;
     this.logger = opts.logger ?? NOOP_LOGGER;
     this.permissionMode = opts.permissionMode ?? "chorus";
-    // Workspace mode needs a generated settings file (sandbox policy + forwarded
-    // credentials). Its content depends on the operator's config and Chorus policy,
-    // never on the individual wake, so it is built ONCE per spawner and reused —
-    // and `dispose()` removes it, because it carries credential hooks.
-    this.writeWorkspaceSettings = opts.writeWorkspaceSettings ?? writeWorkspaceSettings;
-    // `claudeSettingsPath` on the agent entry is the documented override for builds
-    // whose credential hook the extractor cannot recognise.
-    this.workspaceSettingsOptions = opts.workspaceSettingsOptions
-      ?? (opts.claudeSettingsPath ? { authSettingsPath: opts.claudeSettingsPath } : {});
-    this.#workspaceSettings = null;
     this.creds = opts.creds ?? null;
     // POSIX spawns `detached: true` (process-group leader) so the interrupt path
     // can group-kill the tree; Windows does not. Injectable so a POSIX test host
     // can exercise the Windows branch and vice versa.
     this.platform = opts.platform ?? process.platform;
+    this.killProcessTreeFn = opts.killProcessTreeFn ?? killProcessTree;
     this.cliConfig = validateAgentCliConfig(opts.cliConfig, "claude-code", opts.label);
     this.env = overlayAgentEnv(opts.env ?? process.env, this.cliConfig.env, this.platform);
   }
@@ -747,8 +795,8 @@ export class ClaudeSpawner {
    * is written to stdin as one stream-json user frame (never argv) — this is what keeps long prompts off the
    * Windows command line and out of shell escaping/injection.
    *
-   * The session id is supplied by the caller (the daemon passes the dispatched
-   * entity's DIRECT idea uuid, so the session is human-resumable by idea uuid) and
+   * The business anchor is supplied by the caller (the dispatched entity's DIRECT
+   * idea uuid). The backend id additionally scopes it to this agent. The anchor
    * MUST be a well-formed lowercase UUID — an invalid id is refused with a visible
    * log and NO spawn (no-silent-errors). `isNew` (decided by the caller via a disk
    * probe — see isNewSession) selects --session-id (new) vs --resume (continue).
@@ -764,7 +812,7 @@ export class ClaudeSpawner {
    *   successful spawn; a spawn failure never calls it.
    * @returns {Promise<{ sessionId: string, backendSessionId: string|null, exitCode: number|null, isNew: boolean,
    *                     failureClassification?: "session_conflict" }>}
-   *   `backendSessionId` is the Claude `--resume` anchor (the input `sessionId`) on a
+   *   `backendSessionId` is the agent-scoped Claude `--resume` id on a
    *   terminal resolution after a spawn, so the conversation UI can offer a resumable
    *   id — mirrors codex-spawner's shape. `null` on the pre-spawn failure paths (no
    *   turn ran, nothing to resume).
@@ -783,31 +831,9 @@ export class ClaudeSpawner {
     }
   }
 
-  /** Build the workspace settings file on first use and reuse it thereafter. */
-  #workspaceSettingsPath() {
-    if (!this.#workspaceSettings) {
-      this.#workspaceSettings = this.writeWorkspaceSettings(this.workspaceSettingsOptions);
-    }
-    return this.#workspaceSettings.path;
-  }
-
-  /**
-   * Remove the generated workspace settings file. The daemon calls this on
-   * shutdown; the file carries credential hooks and must not be left behind.
-   * Safe to call when nothing was generated, and safe to call twice.
-   */
-  dispose() {
-    const generated = this.#workspaceSettings;
-    this.#workspaceSettings = null;
-    try {
-      generated?.cleanup?.();
-    } catch (err) {
-      this.logger.warn(`[Chorus] could not remove the generated workspace settings: ${err}`);
-    }
-  }
-
-  async #wake({ prompt, sessionId, isNew, mcpConfigPath, cwd, onMessage, onChild }, diagnostics) {
-    const id = sessionId;
+  async #wake({ prompt, sessionId, isNew, mcpConfigPath, cwd, onMessage, onChild, swarm = null }, diagnostics) {
+    const id = isValidSessionId(sessionId) || parseScopedAnchor(sessionId)
+      ? backendSessionKey(sessionId, this.creds?.agentUuid) : sessionId;
 
     // Pre-validate the session id BEFORE locating claude or spawning: a malformed
     // id (not a lowercase UUID) is refused visibly with no subprocess started.
@@ -827,22 +853,17 @@ export class ClaudeSpawner {
         wakeError: diagnostics.build({ kind: "startup", message: "Cannot locate claude executable; check installation and PATH" }) };
     }
 
-    assertConfiguredShimArgs(claudePath, this.cliConfig.args, this.platform);
-    let settingsPath;
-    if (this.permissionMode === "workspace") {
-      try {
-        settingsPath = this.#workspaceSettingsPath();
-      } catch (err) {
-        // No credentials, or an unreadable override. Fail the wake with the
-        // reason: a workspace wake that cannot authenticate retries 403 until it
-        // is killed, which must not look like a hang.
-        const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`[Chorus] ${message}`);
-        return { sessionId: typeof id === "string" ? id : "", backendSessionId: null, exitCode: null, isNew: Boolean(isNew),
-          wakeError: diagnostics.build({ kind: "startup", message }) };
+    if (this.permissionMode === "workspace" && !Array.isArray(swarm?.args)) {
+      const problem = workspaceUnsupportedReason("claude-code", this.platform) ?? workspaceCwdProblem(cwd ?? process.cwd());
+      if (problem) {
+        this.logger.warn(`[Chorus] ${problem}`);
+        return { sessionId: id, backendSessionId: null, exitCode: null, isNew,
+          wakeError: diagnostics.build({ kind: "startup", message: problem }) };
       }
     }
-    const args = [...buildArgs({ sessionId: id, isNew, mcpConfigPath, permissionMode: this.permissionMode, settingsPath }), ...this.cliConfig.args];
+
+    assertConfiguredShimArgs(claudePath, this.cliConfig.args, this.platform);
+    const args = [...buildArgs({ sessionId: id, isNew, mcpConfigPath, permissionMode: this.permissionMode, swarm }), ...this.cliConfig.args];
     // On Windows, a .cmd/.bat shim must be run via cmd.exe /c (CreateProcess
     // can't exec a script directly). resolveSpawnCommand keeps shell:false and
     // passes argv as an array — no shell injection surface either way.
@@ -876,6 +897,9 @@ export class ClaudeSpawner {
       if (this.creds.agentUuid || this.creds.agentName)
         childEnv.CHORUS_AGENT_PROFILE = this.creds.agentUuid || this.creds.agentName;
     }
+    // A swarm worker gets ONLY its attempt credential: the daemon identity is removed
+    // and the chw_ token replaces CHORUS_API_KEY (applied last, so nothing re-adds it).
+    if (swarm) applySwarmEnv(childEnv, swarm);
 
     return new Promise((resolve) => {
       let child;
@@ -928,12 +952,14 @@ export class ClaudeSpawner {
       let observedSessionId = id;
       let terminalSeen = false;
       let terminalFailed = false;
-      // Verify the tool registry the moment the CLI announces it. The init frame
-      // precedes any model turn, so an abort here lands before the woken agent can
-      // act — without reordering prompt delivery, which a dozen flows (interrupt,
-      // control frames, fixture replay) rely on happening right after spawn.
-      // Only "chorus" verifies; yolo has nothing to check.
-      let enforcementChecked = this.permissionMode === "yolo";
+      // Verify the tool registry the moment the CLI announces it. The CLI only
+      // emits init AFTER it has read the prompt, so the prompt cannot be held back
+      // until the check passes; instead a violation kills the whole process tree
+      // at once. init precedes the model's first request, and once violated is
+      // latched no later frame is forwarded, so nothing the leaked tools do can
+      // reach the daemon. Only "chorus" verifies; yolo has nothing to check.
+      let enforcementViolated = false;
+      let enforcementChecked = this.permissionMode === "yolo" || Array.isArray(swarm?.args);
 
       child.stdout?.setEncoding?.("utf8");
       child.stdout?.on("data", (chunk) => {
@@ -941,16 +967,28 @@ export class ClaudeSpawner {
           stdoutBuf,
           String(chunk),
           (obj) => {
+            if (enforcementViolated) return; // the turn is being killed — forward nothing
             if (obj && typeof obj.session_id === "string") observedSessionId = obj.session_id;
             if (!enforcementChecked && obj?.type === "system" && obj?.subtype === "init") {
               enforcementChecked = true;
               const { verdict, message } = describeToolEnforcement(obj, this.permissionMode);
               if (message) this.logger.warn(`[Chorus] ${message}`);
               if (verdict === "violated" && !channel.stopping && !channel.exited) {
+                enforcementViolated = true;
                 diagnostics.fail(message, "startup");
-                // Abort before the model's first turn: close stdin so the CLI ends
-                // the conversation, and drop the frame instead of forwarding it.
-                channel.closeStdin();
+                // Force-kill straight away: skip the stop hook (its interrupt
+                // request and graceful window would let the turn keep running) and
+                // SIGINT. POSIX: SIGKILL to the process group; Windows: taskkill /T /F.
+                // Promise.try-style: a synchronous or throwing killer must not
+                // escape into the stdout handler.
+                new Promise((resolveKill) => resolveKill(this.killProcessTreeFn(child, {
+                  skipStopHook: true, forceOnly: true, sigintTimeoutMs: 0,
+                  cleanupDeadline: Date.now() + VIOLATION_KILL_BUDGET_MS,
+                  platform: this.platform, logger: this.logger,
+                }))).then((outcome) => {
+                  if (outcome?.cleanupFailed) this.logger.warn("[Chorus] could not confirm the violating claude process tree was killed");
+                }, (err) => this.logger.warn(`[Chorus] killing the violating claude process failed: ${err}`));
+                channel.closeStdin(); // no further input either way
                 return;
               }
             }

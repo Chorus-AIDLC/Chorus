@@ -314,14 +314,13 @@ function positiveInt(value) {
  * @typedef {Object} AgentConfig  One fully-resolved agent runtime config.
  * @property {string} url                       Chorus server URL for this agent.
  * @property {string} apiKey                    This agent's `cho_` API key.
- * @property {string} agentType                 Backend: claude-code | codex | kiro | dsh | offline.
+ * @property {string} agentType                 Backend: claude-code | codex | kiro | dsh | pi | trae | agy | offline.
  * @property {string[]} args                   Literal extra backend arguments (per-agent only).
  * @property {Record<string,string>} env       Literal child environment overrides (per-agent only).
- * @property {string} [claudeSettingsPath]     Workspace-mode credential settings override.
  * @property {boolean} [daemonWake]             Wake opt-in for a wakeable backend; only
  *                                              `false` disables (absent/true ⇒ woken).
  * @property {Array<string|undefined>} cwds     Served paths (`undefined` ⇒ process cwd).
- * @property {"yolo"|"chorus"} permissionMode   Woken-agent permission posture.
+ * @property {"yolo"|"workspace"|"chorus"} permissionMode   Woken-agent permission posture.
  * @property {number} maxConcurrency            This agent's wake-queue cap.
  * @property {number} sigintTimeoutMs           Interrupt escalation window (ms).
  * @property {string[]} browseRoots             Directory-discovery allowlist.
@@ -337,14 +336,14 @@ function positiveInt(value) {
  *
  * @param {{ url?: string, apiKey?: string, agent?: string, cwd?: string|string[],
  *           browseRoot?: string|string[], sigintTimeout?: number|string,
- *           chorusOnly?: boolean, yolo?: boolean }} [flags]
+ *           chorusOnly?: boolean, workspace?: boolean, yolo?: boolean }} [flags]
  * @param {{
  *   env?: Record<string, string|undefined>,
  *   readJson?: (path: string) => (Record<string, unknown>|null),
  *   loginPath?: string,
  *   settingsPath?: string,
  *   home?: string,
- *   permissionMode?: "yolo"|"chorus",   // pre-resolved global posture (else computed)
+ *   permissionMode?: "yolo"|"workspace"|"chorus",   // pre-resolved global posture (else computed)
  * }} [deps]
  * @returns {AgentConfig[]}  Non-empty list; throws on an invalid agent entry.
  */
@@ -428,13 +427,13 @@ export function resolveAgentConfigs(flags = {}, deps = {}) {
       );
     }
 
-    // permissionMode: per-agent override (yolo|chorus only), else global posture.
+    // permissionMode: per-agent override (yolo|workspace|chorus), else global posture.
     let permissionMode = defaultPermissionMode;
     if (entry.permissionMode !== undefined) {
       const pm = nonEmptyStr(entry.permissionMode);
-      if (pm !== "yolo" && pm !== "chorus") {
+      if (pm !== "yolo" && pm !== "workspace" && pm !== "chorus") {
         throw new Error(
-          `Agent ${label}: invalid permissionMode "${entry.permissionMode}". Accepted: yolo, chorus.`,
+          `Agent ${label}: invalid permissionMode "${entry.permissionMode}". Accepted: yolo, workspace, chorus.`,
         );
       }
       permissionMode = pm;
@@ -470,9 +469,6 @@ export function resolveAgentConfigs(flags = {}, deps = {}) {
       sigintTimeoutMs,
       browseRoots,
       daemonWake: entry.daemonWake,
-      // Workspace-mode override: the settings file carrying this build's credential
-      // hook, for installs whose hook the extractor does not recognise.
-      claudeSettingsPath: nonEmptyStr(entry.claudeSettingsPath),
       label,
       agentUuid: nonEmptyStr(entry.agentUuid),
       agentName: nonEmptyStr(entry.agentName),

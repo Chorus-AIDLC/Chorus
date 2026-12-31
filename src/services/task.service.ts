@@ -4,7 +4,7 @@
 
 import { prisma, TransactionClient } from "@/lib/prisma";
 import { lockResearchProject, EXECUTED_TASK_STATUSES, provesTaskExecution, type ResearchDb } from "@/services/research-eligibility.service";
-import { formatAssigneeComplete, formatCreatedBy, batchGetActorNames, batchFormatCreatedBy, batchGetAssigneeInstanceInfo, batchResolveAssignmentActors, type AssigneeInstanceInfo } from "@/lib/uuid-resolver";
+import { formatAssigneeComplete, formatCreatedBy, batchResolveActorIdentities, batchFormatCreatedBy, batchGetAssigneeInstanceInfo, batchResolveAssignmentActors, type AssigneeInstanceInfo } from "@/lib/uuid-resolver";
 import { eventBus } from "@/lib/event-bus";
 import { AlreadyClaimedError, NotClaimedError, isPrismaNotFound } from "@/lib/errors";
 import { ApiError } from "@/lib/api-handler";
@@ -30,6 +30,7 @@ export interface TaskListParams {
   status?: string;
   priority?: string;
   proposalUuids?: string[];
+  ideaUuid?: string;  // Filter to Quick Tasks directly linked to this Idea
 }
 
 export interface TaskCreateParams {
@@ -41,6 +42,7 @@ export interface TaskCreateParams {
   storyPoints?: number | null;
   acceptanceCriteria?: string | null;  // acceptance criteria
   proposalUuid?: string | null;
+  ideaUuid?: string | null;  // Direct Idea link (Quick Tasks only; see assertValidTaskIdeaLink)
   createdByUuid: string;
 }
 
@@ -71,6 +73,7 @@ export interface TaskUpdateParams {
   priority?: string;
   storyPoints?: number | null;
   acceptanceCriteria?: string | null;  // acceptance criteria
+  ideaUuid?: string | null;  // Set / change / clear the direct Idea link (Quick Tasks only)
 }
 
 // Dependency summary info
@@ -124,15 +127,17 @@ export interface TaskResponse {
     type: string;
     uuid: string;
     name: string;
+    avatarSeed?: string | null;
     assignedAt: string | null;
-    assignedBy: { type: string; uuid: string; name: string } | null;
+    assignedBy: { type: string; uuid: string; name: string; avatarSeed?: string | null } | null;
     // Present only when type === "agent_instance": the pinned (host, cwd) place +
     // owning agent uuid, so the UI can render the instance and gate ownership.
     instance?: AssigneeInstanceInfo;
   } | null;
   proposalUuid: string | null;
+  ideaUuid: string | null;  // Direct Idea link (Quick Tasks); null for proposal tasks / unlinked
   project?: { uuid: string; name: string };
-  createdBy: { type: string; uuid: string; name: string } | null;
+  createdBy: { type: string; uuid: string; name: string; avatarSeed?: string | null } | null;
   dependsOn: TaskDependencyInfo[];
   dependedBy: TaskDependencyInfo[];
   commentCount: number;
@@ -219,11 +224,62 @@ export const ASSIGNEE_ACCESS_DENIED_MESSAGE = "Assignee does not have access to 
 // Thrown when an idea/task would be assigned to an actor without `editor`
 // access to its project. An ApiError (403 FORBIDDEN) so withErrorHandler
 // surfaces it on REST; MCP tools surface the message as an isError result.
+//
+// `details` (optional) is surfaced as `error.details` by withErrorHandler — the
+// cascade move uses it to report `{ blockedAssignees }` (fix-idea-move-dangling-assignee D2).
 export class AssigneeAccessError extends ApiError {
-  constructor(message = ASSIGNEE_ACCESS_DENIED_MESSAGE) {
-    super("FORBIDDEN", message, 403);
+  constructor(message = ASSIGNEE_ACCESS_DENIED_MESSAGE, details?: unknown) {
+    super("FORBIDDEN", message, 403, details);
     this.name = "AssigneeAccessError";
   }
+}
+
+// The access actor behind a stored assignee, plus its display name.
+export interface LiveAssignee {
+  type: "user" | "agent";
+  uuid: string;
+  name: string | null;
+}
+
+export type AssigneeLookupClient = Pick<typeof prisma, "user" | "agent" | "agentInstance">;
+
+// Resolve a stored (polymorphic) assignee to the actor whose project access
+// decides it — `agent_instance` maps to its agent. Returns null when the
+// assignee is DANGLING: no User / Agent / AgentInstance row in the company, the
+// instance's agent row is gone, or the type is unknown. Used by the cascade
+// move, which treats a dangling assignee as unassigned for the access check
+// only (fix-idea-move-dangling-assignee D1). Claim/assign keep rejecting a
+// non-existent assignee via assertAssigneeProjectAccess.
+export async function resolveLiveAssignee(
+  companyUuid: string,
+  assignee: { type: string; uuid: string },
+  client: AssigneeLookupClient = prisma,
+): Promise<LiveAssignee | null> {
+  if (assignee.type === "user") {
+    const user = await client.user.findFirst({
+      where: { uuid: assignee.uuid, companyUuid },
+      select: { name: true },
+    });
+    return user ? { type: "user", uuid: assignee.uuid, name: user.name ?? null } : null;
+  }
+  let agentUuid: string;
+  if (assignee.type === "agent") {
+    agentUuid = assignee.uuid;
+  } else if (assignee.type === "agent_instance") {
+    const instance = await client.agentInstance.findFirst({
+      where: { uuid: assignee.uuid, companyUuid },
+      select: { agentUuid: true },
+    });
+    if (!instance) return null;
+    agentUuid = instance.agentUuid;
+  } else {
+    return null;
+  }
+  const agent = await client.agent.findFirst({
+    where: { uuid: agentUuid, companyUuid },
+    select: { name: true },
+  });
+  return agent ? { type: "agent", uuid: agentUuid, name: agent.name } : null;
 }
 
 // Reject an assignment unless the ASSIGNEE (not the caller) has `editor`
@@ -235,6 +291,15 @@ export async function assertAssigneeProjectAccess(
   assignee: { type: string; uuid: string },
   projectUuid: string,
 ): Promise<void> {
+  // A public project's editor floor is not proof that this is a live user.
+  // Keep historical resolution separate from eligibility for a new assignment.
+  if (assignee.type === "user") {
+    const user = await prisma.user.findFirst({
+      where: { uuid: assignee.uuid, companyUuid, status: "active", deletedAt: null },
+      select: { uuid: true },
+    });
+    if (!user) throw new AssigneeAccessError();
+  }
   let actor = assignee;
   if (assignee.type === "agent_instance") {
     const instance = await prisma.agentInstance.findFirst({
@@ -316,6 +381,7 @@ async function formatTaskResponse(
     assignedByType: string | null;
     assignedByUuid: string | null;
     proposalUuid: string | null;
+    ideaUuid?: string | null;
     createdByUuid: string;
     createdAt: Date;
     updatedAt: Date;
@@ -335,7 +401,7 @@ async function formatTaskResponse(
       task.assignedByType,
       task.companyUuid,
     ),
-    formatCreatedBy(task.createdByUuid),
+    formatCreatedBy(task.createdByUuid, undefined, task.companyUuid),
   ]);
 
   const dependsOn: TaskDependencyInfo[] = (task.dependsOn || []).map((d) => ({
@@ -368,6 +434,7 @@ async function formatTaskResponse(
     acceptanceSummary,
     assignee,
     proposalUuid: task.proposalUuid,
+    ideaUuid: task.ideaUuid ?? null,
     ...(task.project && { project: task.project }),
     createdBy,
     dependsOn,
@@ -394,6 +461,7 @@ type RawTaskForBatch = {
   assignedByType: string | null;
   assignedByUuid: string | null;
   proposalUuid: string | null;
+  ideaUuid?: string | null;
   createdByUuid: string;
   createdAt: Date;
   updatedAt: Date;
@@ -428,8 +496,8 @@ async function formatTaskResponsesBatch(
 
   // Batch queries instead of N * (3-5) individual queries
   const [actorNames, createdByMap, instanceInfoMap, assignedByActors] = await Promise.all([
-    batchGetActorNames(actors),
-    batchFormatCreatedBy(createdByUuids),
+    batchResolveActorIdentities(tasks[0].companyUuid, actors),
+    batchFormatCreatedBy(createdByUuids, tasks[0].companyUuid),
     batchGetAssigneeInstanceInfo(instanceUuids),
     batchResolveAssignmentActors(
       tasks[0].companyUuid,
@@ -444,17 +512,15 @@ async function formatTaskResponsesBatch(
   return tasks.map((task, taskIndex) => {
     let assignee: TaskResponse["assignee"] = null;
     if (task.assigneeType && task.assigneeUuid) {
-      const assigneeName = actorNames.get(task.assigneeUuid);
-      if (assigneeName) {
+      const identity = actorNames.get(`${task.assigneeType}:${task.assigneeUuid}`);
+      if (identity) {
         const assignedBy = assignedByActors[taskIndex];
         const instanceInfo =
           task.assigneeType === "agent_instance"
             ? instanceInfoMap.get(task.assigneeUuid)
             : undefined;
         assignee = {
-          type: task.assigneeType,
-          uuid: task.assigneeUuid,
-          name: assigneeName,
+          ...identity,
           assignedAt: task.assignedAt?.toISOString() ?? null,
           assignedBy,
           ...(instanceInfo ? { instance: instanceInfo } : {}),
@@ -494,6 +560,7 @@ async function formatTaskResponsesBatch(
       acceptanceSummary,
       assignee,
       proposalUuid: task.proposalUuid,
+      ideaUuid: task.ideaUuid ?? null,
       ...(task.project && { project: task.project }),
       createdBy,
       dependsOn,
@@ -534,6 +601,7 @@ export async function listTasks({
   status,
   priority,
   proposalUuids,
+  ideaUuid,
 }: TaskListParams): Promise<{ tasks: TaskResponse[]; total: number }> {
   const where = {
     projectUuid,
@@ -541,6 +609,7 @@ export async function listTasks({
     ...(status && { status }),
     ...(priority && { priority }),
     ...(proposalUuids && proposalUuids.length > 0 && { proposalUuid: { in: proposalUuids } }),
+    ...(ideaUuid && { ideaUuid }),
   };
 
   const [rawTasks, total] = await Promise.all([
@@ -564,6 +633,7 @@ export async function listTasks({
         assignedByType: true,
         assignedByUuid: true,
         proposalUuid: true,
+        ideaUuid: true,
         createdByUuid: true,
         createdAt: true,
         updatedAt: true,
@@ -614,8 +684,51 @@ export async function getTaskByUuid(companyUuid: string, uuid: string) {
   });
 }
 
+// ===== Direct Idea link (Quick Tasks) =====
+
+export const TASK_IDEA_LINK_PROPOSAL_CONFLICT_MESSAGE = "A task linked to a proposal cannot also link to an idea directly";
+export const TASK_IDEA_LINK_CROSS_PROJECT_MESSAGE = "Idea must be in the same project as the task";
+export const TASK_IDEA_LINK_CONTAINER_MESSAGE = "Theme ideas cannot have tasks; link a child idea";
+
+/**
+ * Validate a Task → Idea direct link (link-quick-task-to-idea D2). The single
+ * write-path guard, called from createTask / updateTask:
+ *  1. ideaUuid null/undefined → valid (no link / clears the link)
+ *  2. task carries a proposalUuid → reject (proposal tasks reach their Idea via the proposal)
+ *  3. idea must exist in companyUuid → else 404
+ *  4. idea.projectUuid must equal the task's projectUuid → else 400
+ *  5. theme (container) ideas are rejected → 400
+ *  6. any native idea status is allowed; linking never mutates the Idea row
+ */
+export async function assertValidTaskIdeaLink(
+  companyUuid: string,
+  link: { projectUuid: string; proposalUuid?: string | null; ideaUuid?: string | null },
+  db: Pick<typeof prisma, "idea"> = prisma,
+): Promise<void> {
+  if (link.ideaUuid == null) return;
+  if (link.proposalUuid) {
+    throw new ApiError("BAD_REQUEST", TASK_IDEA_LINK_PROPOSAL_CONFLICT_MESSAGE, 400);
+  }
+  const idea = await db.idea.findFirst({
+    where: { uuid: link.ideaUuid, companyUuid },
+    select: { projectUuid: true, isContainer: true },
+  });
+  if (!idea) throw new ApiError("NOT_FOUND", "Idea not found", 404);
+  if (idea.projectUuid !== link.projectUuid) {
+    throw new ApiError("BAD_REQUEST", TASK_IDEA_LINK_CROSS_PROJECT_MESSAGE, 400);
+  }
+  if (idea.isContainer) {
+    throw new ApiError("BAD_REQUEST", TASK_IDEA_LINK_CONTAINER_MESSAGE, 400);
+  }
+}
+
 // Create Task
 export async function createTask(params: TaskCreateParams): Promise<TaskResponse> {
+  await assertValidTaskIdeaLink(params.companyUuid, {
+    projectUuid: params.projectUuid,
+    proposalUuid: params.proposalUuid,
+    ideaUuid: params.ideaUuid,
+  });
   const task = await prisma.task.create({
     data: {
       companyUuid: params.companyUuid,
@@ -627,6 +740,7 @@ export async function createTask(params: TaskCreateParams): Promise<TaskResponse
       storyPoints: params.storyPoints,
       acceptanceCriteria: params.acceptanceCriteria,
       proposalUuid: params.proposalUuid,
+      ideaUuid: params.ideaUuid ?? null,
       createdByUuid: params.createdByUuid,
     },
     select: {
@@ -644,6 +758,7 @@ export async function createTask(params: TaskCreateParams): Promise<TaskResponse
       assignedByType: true,
       assignedByUuid: true,
       proposalUuid: true,
+      ideaUuid: true,
       createdByUuid: true,
       createdAt: true,
       updatedAt: true,
@@ -658,30 +773,40 @@ export async function createTask(params: TaskCreateParams): Promise<TaskResponse
 /**
  * Preserve the execution boundary independently of the task (and proposal) row.
  * Call only inside the execution/deletion transaction, holding the project lock.
- * Resolve every valid input Idea; eligibility already rolls these facts up subtrees.
+ * Resolve every valid input Idea (proposal tasks) or the directly linked Idea
+ * (Quick Tasks with `ideaUuid`); eligibility already rolls these facts up subtrees.
  */
 async function preserveIdeaExecution(
   tx: ResearchDb,
-  task: { uuid: string; companyUuid: string; projectUuid: string; proposalUuid: string | null },
+  task: { uuid: string; companyUuid: string; projectUuid: string; proposalUuid: string | null; ideaUuid?: string | null },
   actorContext?: { actorType: string; actorUuid: string },
 ) {
-  if (!task.proposalUuid) return;
-  const proposal = await tx.proposal.findFirst({
-    where: { uuid: task.proposalUuid, companyUuid: task.companyUuid, projectUuid: task.projectUuid, inputType: "idea" },
-    select: { inputUuids: true },
-  });
-  if (!Array.isArray(proposal?.inputUuids)) return;
-  const inputUuids = proposal.inputUuids.filter((id): id is string => typeof id === "string");
+  let candidateUuids: string[] = [];
+  if (task.proposalUuid) {
+    const proposal = await tx.proposal.findFirst({
+      where: { uuid: task.proposalUuid, companyUuid: task.companyUuid, projectUuid: task.projectUuid, inputType: "idea" },
+      select: { inputUuids: true },
+    });
+    if (Array.isArray(proposal?.inputUuids)) {
+      candidateUuids = proposal.inputUuids.filter((id): id is string => typeof id === "string");
+    }
+  } else if (task.ideaUuid) {
+    candidateUuids = [task.ideaUuid];
+  }
+  if (!candidateUuids.length) return;
   const ideas = await tx.idea.findMany({
-    where: { companyUuid: task.companyUuid, projectUuid: task.projectUuid, uuid: { in: inputUuids } },
+    where: { companyUuid: task.companyUuid, projectUuid: task.projectUuid, uuid: { in: candidateUuids } },
     select: { uuid: true },
   });
   if (!ideas.length) return;
+  const value = task.proposalUuid
+    ? { taskUuid: task.uuid, proposalUuid: task.proposalUuid }
+    : { taskUuid: task.uuid, ideaUuid: task.ideaUuid };
   await tx.activity.createMany({ data: ideas.map((idea) => ({
     companyUuid: task.companyUuid, projectUuid: task.projectUuid,
     targetType: "idea", targetUuid: idea.uuid, action: "execution_started",
     actorType: actorContext?.actorType ?? "system", actorUuid: actorContext?.actorUuid ?? "",
-    value: { taskUuid: task.uuid, proposalUuid: task.proposalUuid },
+    value,
   })) });
 }
 
@@ -701,6 +826,20 @@ export async function updateTask(
   // If moving FROM to_verify to any status EXCEPT done, reset acceptance criteria
   // Wrapped in transaction to prevent TOCTOU race condition
   const task = await prisma.$transaction(async (tx) => {
+    // Direct Idea link (D2): validate against the current row's project/proposal.
+    if (data.ideaUuid !== undefined) {
+      const linkAnchor = await tx.task.findUnique({
+        where: { uuid },
+        select: { companyUuid: true, projectUuid: true, proposalUuid: true },
+      });
+      if (linkAnchor) {
+        await assertValidTaskIdeaLink(linkAnchor.companyUuid, {
+          projectUuid: linkAnchor.projectUuid,
+          proposalUuid: linkAnchor.proposalUuid,
+          ideaUuid: data.ideaUuid,
+        }, tx);
+      }
+    }
     if (data.status) {
       const anchor = await tx.task.findUnique({ where: { uuid }, select: { companyUuid: true, projectUuid: true } });
       if (anchor) {
@@ -714,7 +853,12 @@ export async function updateTask(
             actorType: actorContext?.actorType ?? "system", actorUuid: actorContext?.actorUuid ?? "",
             value: { from: current.status, to: data.status },
           } });
-          await preserveIdeaExecution(tx, current, actorContext);
+          // Attribute to the post-update Idea link when this same call changes it.
+          await preserveIdeaExecution(
+            tx,
+            data.ideaUuid !== undefined ? { ...current, ideaUuid: data.ideaUuid } : current,
+            actorContext,
+          );
         }
       }
     }
@@ -872,7 +1016,7 @@ export async function deleteTask(uuid: string) {
       await lockResearchProject(tx, anchor.companyUuid, anchor.projectUuid);
       // Re-read after the lock: an execution/reopen may have committed while waiting.
       const current = await tx.task.findUnique({ where: { uuid } });
-      if (current?.proposalUuid) {
+      if (current?.proposalUuid || current?.ideaUuid) {
         const history = await tx.activity.findMany({
           where: { companyUuid: current.companyUuid, projectUuid: current.projectUuid, targetType: "task", targetUuid: uuid },
           select: { action: true, value: true },
@@ -930,6 +1074,7 @@ export async function createTasksFromProposal(
         assignedByType: true,
         assignedByUuid: true,
         proposalUuid: true,
+        ideaUuid: true,
         createdByUuid: true,
         createdAt: true,
         updatedAt: true,
@@ -946,7 +1091,7 @@ export async function createTasksFromProposal(
     }
   }
 
-  const formattedTasks = await Promise.all(rawTasks.map(formatTaskResponse));
+  const formattedTasks = await formatTaskResponsesBatch(rawTasks, {});
   return { tasks: formattedTasks, draftToTaskUuidMap };
 }
 
@@ -1140,6 +1285,16 @@ export async function getAcceptanceStatus(
 }
 
 // Check acceptance criteria gate for verify→done transition
+/** Lightweight AC rows (required + verification status) for scope summaries. */
+export async function listAcceptanceCriteriaStatus(
+  taskUuid: string,
+): Promise<Array<{ required: boolean; status: string }>> {
+  return prisma.acceptanceCriterion.findMany({
+    where: { taskUuid },
+    select: { required: true, status: true },
+  });
+}
+
 export async function checkAcceptanceCriteriaGate(
   taskUuid: string,
 ): Promise<{ allowed: boolean; reason?: string; summary?: AcceptanceSummary; unresolvedCriteria?: AcceptanceCriterionResponse[] }> {
@@ -1198,17 +1353,12 @@ async function processNewMentions(
 
   if (brandNewMentions.length === 0) return;
 
-  // Build content with only new mentions for createMentions to process
-  // We pass the full new content and let createMentions handle it, but we
-  // need to ensure only new mentions create records. We do this by calling
-  // createMentions with full new content (it deduplicates internally) and
-  // then the records are created. Since this is append-only, we only run
-  // when there are truly new mentions detected above.
   await mentionService.createMentions({
     companyUuid,
     sourceType,
     sourceUuid,
     content: newContent,
+    excludeMentions: oldMentions,
     actorType,
     actorUuid,
     projectUuid,
@@ -1463,6 +1613,7 @@ export async function getUnblockedTasks({
         assignedByType: true,
         assignedByUuid: true,
         proposalUuid: true,
+        ideaUuid: true,
         createdByUuid: true,
         createdAt: true,
         updatedAt: true,
@@ -1488,7 +1639,7 @@ export interface BlockerInfo {
   uuid: string;
   title: string;
   status: string;
-  assignee: { type: string; uuid: string; name: string } | null;
+  assignee: { type: string; uuid: string; name: string; avatarSeed?: string | null } | null;
   sessionCheckin: { sessionUuid: string; sessionName: string } | null;
 }
 
@@ -1501,6 +1652,7 @@ export async function checkDependenciesResolved(
     select: {
       dependsOn: {
         select: {
+          companyUuid: true,
           uuid: true,
           title: true,
           status: true,
@@ -1538,7 +1690,7 @@ export async function checkDependenciesResolved(
         session: { select: { name: true } },
       },
     }),
-    batchGetActorNames(
+    batchResolveActorIdentities(unresolvedDeps[0].dependsOn.companyUuid,
       unresolvedDeps
         .filter((d) => d.dependsOn.assigneeType && d.dependsOn.assigneeUuid)
         .map((d) => ({ type: d.dependsOn.assigneeType!, uuid: d.dependsOn.assigneeUuid! }))
@@ -1555,9 +1707,9 @@ export async function checkDependenciesResolved(
     const task = d.dependsOn;
     let assignee: BlockerInfo["assignee"] = null;
     if (task.assigneeType && task.assigneeUuid) {
-      const name = actorNames.get(task.assigneeUuid);
-      if (name) {
-        assignee = { type: task.assigneeType, uuid: task.assigneeUuid, name };
+      const identity = actorNames.get(`${task.assigneeType}:${task.assigneeUuid}`);
+      if (identity) {
+        assignee = identity;
       }
     }
 

@@ -90,8 +90,10 @@ def _is_str(value: Any) -> bool:
 
 def _mention_guidance(n: Mapping[str, Any], entity_type: str) -> str:
     return (
-        f"After completing your work, post a comment on this {entity_type} using "
-        f"chorus_add_comment with @mention: @[{_f(n, 'actorName')}]({_f(n, 'actorType')}:{_f(n, 'actorUuid')})"
+        "Only if the sender must act on your result (a question, requested decision, or work handoff), "
+        f"post a comment on this {entity_type} using chorus_add_comment with @mention: "
+        f"@[{_f(n, 'actorName')}]({_f(n, 'actorType')}:{_f(n, 'actorUuid')}). "
+        'Never @mention only to acknowledge or say "received".'
     )
 
 
@@ -124,6 +126,15 @@ def _waker_session_guidance(n: Mapping[str, Any]) -> Optional[str]:
         "replying here is simply where a reply lands via the normal return path. Prefer replying "
         "on this resource over opening a new session."
     )
+
+
+TEAM_REVIEW_MENTION_GUIDANCE = "\n".join([
+    "For a Team review handoff or direct review request only (not ordinary mentions): fetch the full comments, resolve source Ideas and refresh chorus_get_idea_team_context before acting. Do not treat the notification excerpt or sender as routing authority.",
+    "If you are the current orchestrator dispatching a review, load the current installed orchestrate protocol first. Send a remote request with chorus_request_review (targetType proposal, task or idea for the whole-Idea code review; targetUuid; reviewerUuid; round). The server renders the Team review request — <kind>, round N envelope and wakes only that reviewer in its review session; a hand-written comment never opens a review session. Never start a forwarding line with VERDICT:. End the turn after remote dispatch.",
+    "If you are the requested reviewer, load and follow the current installed matching reviewer instructions BEFORE reviewing, even in your own session: proposal → proposal-reviewer, task → task-reviewer, code (whole-Idea) → code-reviewer (use your host's equivalent skill or agent file). A direct wake does not preload them. Read the full request for kind, target, current round and expected PASS/FAIL recipients; recover missing values from authoritative context only when unambiguous, otherwise ask the current orchestrator for a corrected request and stop without a verdict. Honor paused state, all linked Idea gates and the 3-round cap.",
+    "Post exactly one review comment with exactly one final unformatted line starting at column 1: VERDICT: PASS, VERDICT: PASS WITH NOTES or VERDICT: FAIL. No bold, backticks, bullet, quote, indentation or code fence around that line, and no second verdict line. Re-read entity/Team context before posting and include exactly one actionable @mention: PASS/PASS WITH NOTES → current Idea orchestrator; proposal FAIL → current product delegate, else orchestrator; task FAIL → current logical task developer; whole-Idea FAIL → current orchestrator. If the recipient is unresolved, stop for repair rather than guess.",
+    "Reviewers stay read-only: no approve, verify, reject, reopen, assignment or fix-task creation. These Team review instructions override generic sender/orchestrator reply guidance: no acknowledgement-only mention and no second completion handoff after the routed verdict. Confirmed unmanaged work retains its existing review flow.",
+])
 
 
 HEADLESS_PREAMBLE = "\n".join([
@@ -308,6 +319,7 @@ def build_prompt_body(n: Mapping[str, Any]) -> Optional[str]:
             f"(entityType: {etype}, entityUuid: {uuid}, projectUuid: {project}): {_f(n, 'message')}\n"
             f'Review the {etype} and use chorus_get_comments (targetType: "{etype}", '
             f'targetUuid: "{uuid}") to see the conversation, then respond.\n{_mention_guidance(n, etype)}'
+            f"\n\n{TEAM_REVIEW_MENTION_GUIDANCE}"
         )
     if action == "elaboration_requested":
         return (
@@ -408,6 +420,35 @@ def build_prompt_body(n: Mapping[str, Any]) -> Optional[str]:
             f"[Chorus] Task '{title}' was verified and is now done (taskUuid: {uuid}, "
             f'projectUuid: {project}). Use chorus_get_unblocked_tasks (projectUuid: "{project}") '
             "to see whether this unblocked any tasks that are now ready to start."
+        )
+    if action == "swarm_run_completed":
+        # add-swarm-run-single-agent §3.8 — mirrors cli/prompts.mjs (Hermes does not run swarm
+        # workers itself, but must render the main-agent completion wake identically).
+        return (
+            f"[Chorus] A swarm run you own on {_f(n, 'entityType')} '{title}' finished "
+            f"(entityUuid: {uuid}, projectUuid: {project}): {_f(n, 'message')}\n"
+            "Read the results with chorus_swarm_get_deliveries (and chorus_swarm_get_run), merge each writable "
+            "worker's verified commit into your working branch with git merge --no-ff <verifiedSha> (the delivery's "
+            "verifiedSha, never the branch tip; stop and report any conflict), then call chorus_swarm_finalize with a "
+            "summary whose every item links its delivery + attempt (+ sha) and merged: [{ workerUuid, sha }] naming "
+            "the SHAs you merged, and continue the normal flow (report work, submit for verify). Finalize within 24 "
+            "hours, or Chorus finalizes the run as partially_failed for you."
+        )
+    if action == "swarm_requested":
+        # simplify-swarm-goal-entry — mirrors cli/prompts.mjs byte for byte.
+        return (
+            f"[Chorus] {_f(n, 'actorName')} requested a swarm run on {etype} '{title}' "
+            f"(entityUuid: {uuid}, projectUuid: {project}): {_f(n, 'message')}\n"
+            f"Read the {etype} first (chorus_get_{etype} plus chorus_get_comments). Split the goal "
+            "into parallel workers only when every shard has a clear input, a clear expected output and you can "
+            "aggregate the results. Size the worker count to the tier budget: its tokens and dollars are split evenly "
+            "across the workers, so on a small budget use fewer, fuller workers (often 2-3) rather than many thin "
+            "ones. Choose mode readonly for research or review; for code choose writable with "
+            "baseSha set to your current HEAD (git rev-parse HEAD) and non-overlapping writeScopes. Then call "
+            "chorus_swarm_launch with the runUuid and your plan (the budget comes from the requested tier; any "
+            "budget you set is ignored) and end your turn: you are woken again with swarm_run_completed when the "
+            "workers finish. If the goal should not be parallelised, call chorus_swarm_cancel with the runUuid and "
+            "a short reason instead. Never merge into the main branch yourself."
         )
     if action == "human_instruction":
         raw = _g(n, "instructionText")
@@ -525,4 +566,6 @@ WAKE_ACTIONS = frozenset({
     "human_instruction",
     "idea_creation_requested",
     "research_requested",
+    "swarm_run_completed",
+    "swarm_requested",
 })

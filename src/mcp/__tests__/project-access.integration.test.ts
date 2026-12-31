@@ -63,7 +63,10 @@ const fixture = vi.hoisted(() => {
     agentSession: model("session"),
     projectGroup: model("group"),
     projectGroupMember: model("projectGroupMember"),
-    agent: { findUnique: vi.fn(async () => ({ name: "Agent" })) },
+    agent: {
+      ...model("agent"),
+      findUnique: vi.fn(async () => ({ name: "Agent" })),
+    },
   };
   const entity = (name: string, uuid: string) => (rows[name] ?? []).find((r) => r.uuid === uuid) ?? null;
   const services = {
@@ -81,8 +84,13 @@ const fixture = vi.hoisted(() => {
     },
     idea: {
       getIdea: vi.fn(async (_company: string, uuid: string) => entity("idea", uuid)),
+      getIdeaWithDerivedStatus: vi.fn(async (_company: string, uuid: string) => entity("idea", uuid)),
       getIdeaByUuid: vi.fn(async (_company: string, uuid: string) => entity("idea", uuid)),
       createIdea: vi.fn(async (params: Row) => ({ uuid: "new-idea", ...params })),
+      moveIdea: vi.fn(async (_company: string, uuid: string, targetProjectUuid: string) => ({
+        uuid, project: { uuid: targetProjectUuid, name: targetProjectUuid },
+        moved: { ideas: 1, proposals: 0, documents: 0, tasks: 0, activities: 0 },
+      })),
     },
     document: { getDocument: vi.fn(async (_company: string, uuid: string) => entity("document", uuid)) },
     proposal: {
@@ -122,6 +130,7 @@ const fixture = vi.hoisted(() => {
       getMyAssignments: vi.fn(async () => ({ ideaTracker: {}, taskTracker: {} })),
     },
     checkin: { buildCheckinResponse: vi.fn(async () => ({ activeProjects: {} })) },
+    projectTeam: { getProjectAgentTeam: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => null) },
     search: { search: vi.fn(async () => ({ results: [], counts: {} })) },
   };
   return { rows, prisma, services };
@@ -143,6 +152,7 @@ vi.mock("@/services/proposal.service", async (importOriginal) => {
   fixture.services.proposal.createProposal.mockImplementation(actual.createProposal);
   return fixture.services.proposal;
 });
+vi.mock("@/services/idea-team.service", async (importOriginal) => ({ ...await importOriginal<typeof import("@/services/idea-team.service")>(), projectHasTeams: vi.fn(async () => false), isIdeaTeamProductDelegate: vi.fn(async () => false) }));
 vi.mock("@/services/activity.service", () => fixture.services.activity);
 vi.mock("@/services/comment.service", () => fixture.services.comment);
 vi.mock("@/services/reference-artifact.service", () => fixture.services.reference);
@@ -150,6 +160,7 @@ vi.mock("@/services/session.service", () => fixture.services.session);
 vi.mock("@/services/project-group.service", () => fixture.services.group);
 vi.mock("@/services/assignment.service", () => fixture.services.assignment);
 vi.mock("@/services/checkin.service", () => fixture.services.checkin);
+vi.mock("@/services/project-agent-team.service", () => fixture.services.projectTeam);
 vi.mock("@/services/search.service", () => fixture.services.search);
 vi.mock("@/services/notification.service", () => ({}));
 vi.mock("@/services/elaboration.service", () => fixture.services.elaboration);
@@ -200,6 +211,7 @@ function register(actor: AgentAuthContext) {
 beforeEach(() => {
   vi.clearAllMocks();
   for (const key of Object.keys(fixture.rows)) delete fixture.rows[key];
+  fixture.rows.agent = [{ uuid: "agent", companyUuid: "company", name: "Agent" }];
   fixture.rows.project = [
     { uuid: "public", companyUuid: "company", visibility: "public", name: "Public", groupUuid: "group" },
     { uuid: "private", companyUuid: "company", visibility: "private", name: "Private", groupUuid: "group" },
@@ -289,6 +301,33 @@ describe("MCP central project access", () => {
       );
     },
   );
+
+  it("project Team read requires project:read and delegates personal scope from auth", async () => {
+    const actor = auth("editor");
+    const { handlers } = register(actor);
+    const team = { myRoles: ["lead"], handoffWarning: null, roles: { lead: [{ agentUuid: actor.actorUuid, eligible: true, online: false, activeCount: 0 }] } };
+    fixture.services.projectTeam.getProjectAgentTeam.mockResolvedValueOnce(team);
+    const response = await handlers.chorus_get_project_team({ projectUuid: "private" });
+    expect(fixture.services.projectTeam.getProjectAgentTeam).toHaveBeenCalledWith(actor, "private");
+    expect(response.content).toEqual([{ type: "text", text: JSON.stringify({ team }, null, 2) }]);
+    const restricted = register(auth("editor", [...ROLE_PRESETS.admin_agent].filter((permission) => permission !== "project:read")));
+    expect(restricted.handlers.chorus_get_project_team).toBeUndefined();
+  });
+
+  it("project Team read returns explicit null for unconfigured or ownerless callers", async () => {
+    const { handlers } = register(auth());
+    const response = await handlers.chorus_get_project_team({ projectUuid: "public" });
+    expect(response.content).toEqual([{ type: "text", text: JSON.stringify({ team: null }, null, 2) }]);
+  });
+
+  it("project Team read allows viewers and hides inaccessible projects before service access", async () => {
+    const denied = register(auth("nonmember"));
+    expect(await denied.handlers.chorus_get_project_team({ projectUuid: "private" })).toEqual({ content: [{ type: "text", text: "Project not found" }], isError: true });
+    expect(fixture.services.projectTeam.getProjectAgentTeam).not.toHaveBeenCalled();
+    const viewer = register(auth("viewer"));
+    expect((await viewer.handlers.chorus_get_project_team({ projectUuid: "private" })).isError).not.toBe(true);
+    expect(fixture.services.projectTeam.getProjectAgentTeam).toHaveBeenCalledWith(expect.objectContaining({ ownerUuid: "viewer" }), "private");
+  });
 
   it("developer_agent can answer elaboration when its owner is a project Editor", async () => {
     const { handlers } = register(auth("editor", [...ROLE_PRESETS.developer_agent]));
@@ -461,6 +500,16 @@ describe("MCP central project access", () => {
     expect(eventBus.emitPresence).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["chorus_create_tasks", { projectUuid: "public", ideaUuid: "idea-private", tasks: [{ title: "New" }] }],
+    ["chorus_list_tasks", { projectUuid: "public", ideaUuid: "idea-private" }],
+  ] as [string, Record<string, unknown>][])("rejects an ideaUuid outside the declared project for visible ideas (%s)", async (name, params) => {
+    const { handlers, originals } = register(auth("editor"));
+    expect((await handlers[name](params)).isError).toBe(true);
+    expect(originals[name]).not.toHaveBeenCalled();
+    expect(eventBus.emitPresence).not.toHaveBeenCalled();
+  });
+
   it.each(["missing", "foreign"])("matches hidden and %s task errors", async (suffix) => {
     const { handlers } = register(auth("nonmember"));
     const hidden = await handlers.chorus_get_task({ taskUuid: "task-private" });
@@ -476,6 +525,10 @@ describe("MCP central project access", () => {
     ["chorus_pm_create_proposal", { projectUuid: "public", inputType: "idea", inputUuids: ["idea-private"], title: "New" }],
     ["chorus_pm_create_proposal", { projectUuid: "public", inputType: "document", inputUuids: ["document-private"], title: "New" }],
     ["chorus_pm_create_idea", { projectUuid: "public", parentUuid: "idea-private", title: "New" }],
+    // Direct Idea link (link-quick-task-to-idea): ideaUuid is an authorized entity field.
+    ["chorus_create_tasks", { projectUuid: "public", ideaUuid: "idea-private", tasks: [{ title: "New" }] }],
+    ["chorus_update_task", { taskUuid: "task-public", ideaUuid: "idea-private" }],
+    ["chorus_list_tasks", { projectUuid: "public", ideaUuid: "idea-private" }],
   ] as [string, Record<string, unknown>][])("checks secondary projects for %s before any handler/presence", async (name, params) => {
     const { handlers, originals } = register(auth("nonmember"));
     expect((await handlers[name](params)).isError).toBe(true);
@@ -678,7 +731,7 @@ describe("MCP central project access", () => {
           expect(JSON.parse((response.content[0] as { text: string }).text)).toEqual({
             uuid: proposal.uuid, status: "pending",
           });
-          expect(fixture.services.proposal.submitProposal).toHaveBeenCalledWith(proposal.uuid, "company");
+          expect(fixture.services.proposal.submitProposal).toHaveBeenCalledWith(proposal.uuid, "company", expect.objectContaining({ actorType: "agent" }));
           expect(fixture.prisma.proposal.update).toHaveBeenCalledOnce();
         }
         if (inputType === "document") expect(fixture.prisma.idea.findMany).not.toHaveBeenCalled();
@@ -695,10 +748,15 @@ describe("MCP central project access", () => {
         expect(text).toContain("CONFIDENTIAL ACQUISITION");
         expect(text).toContain("status: pending");
         if (name === "chorus_pm_validate_proposal") {
-          expect(JSON.parse(text)).toMatchObject({
-            valid: false,
-            issues: [expect.objectContaining({ id: "E5", field: "CONFIDENTIAL ACQUISITION" })],
-          });
+          // Advisory issues (e.g. I-KIND) may accompany the error; assert the
+          // blocking issue is present rather than pinning the whole array.
+          const payload = JSON.parse(text) as { valid: boolean; issues: Array<{ id: string }> };
+          expect(payload.valid).toBe(false);
+          expect(payload.issues).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ id: "E5", field: "CONFIDENTIAL ACQUISITION" }),
+            ]),
+          );
         } else {
           expect(response.isError).toBe(true);
           expect(text).toContain("Proposal validation failed");
@@ -835,6 +893,45 @@ describe("MCP central project access", () => {
       await client.close();
       await server.close();
     }
+  });
+
+  // fix-idea-move-dangling-assignee D4: caller Editor on source and target,
+  // gated by idea:write alone (no project:* bit).
+  describe("chorus_move_idea caller access", () => {
+    const ideaOnly = ["idea:read", "idea:write"] as AgentAuthContext["permissions"];
+
+    it("moves with only idea:write when the owner is Editor on source and target", async () => {
+      const { handlers } = register(auth("editor", ideaOnly));
+      const result = await handlers.chorus_move_idea({ ideaUuid: "idea-private", targetProjectUuid: "public" });
+      expect(result.isError, JSON.stringify(result)).not.toBe(true);
+      expect(fixture.services.idea.moveIdea).toHaveBeenCalledWith("company", "idea-private", "public", "agent", "agent");
+      expect(JSON.parse((result.content[0] as { text: string }).text).project.uuid).toBe("public");
+    });
+
+    it.each(["nonmember", "viewer"])("rejects a target the %s owner cannot edit without migrating", async (owner) => {
+      const { handlers } = register(auth(owner, ideaOnly));
+      const result = await handlers.chorus_move_idea({ ideaUuid: "idea-public", targetProjectUuid: "private" });
+      expect(result.isError).toBe(true);
+      expect((result.content[0] as { text: string }).text).toBe(
+        owner === "nonmember" ? "Target project not found" : "Insufficient project access",
+      );
+      expect(fixture.services.idea.moveIdea).not.toHaveBeenCalled();
+    });
+
+    it("reports a hidden target exactly like a missing one", async () => {
+      const { handlers } = register(auth("nonmember", ideaOnly));
+      const hidden = await handlers.chorus_move_idea({ ideaUuid: "idea-public", targetProjectUuid: "private" });
+      const missing = await handlers.chorus_move_idea({ ideaUuid: "idea-public", targetProjectUuid: "missing" });
+      expect(hidden).toEqual(missing);
+      expect(fixture.services.idea.moveIdea).not.toHaveBeenCalled();
+    });
+
+    it("rejects moving an idea the owner can only view without migrating", async () => {
+      const { handlers } = register(auth("viewer", ideaOnly));
+      const result = await handlers.chorus_move_idea({ ideaUuid: "idea-private", targetProjectUuid: "public" });
+      expect(result).toEqual({ content: [{ type: "text", text: "Insufficient project access" }], isError: true });
+      expect(fixture.services.idea.moveIdea).not.toHaveBeenCalled();
+    });
   });
 
   it("passes auth and header project scopes to filtered service callers", async () => {

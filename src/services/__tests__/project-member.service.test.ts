@@ -5,6 +5,15 @@ import type { AuthContext } from "@/types/auth";
 // ===== In-memory store with a per-project lock emulating SELECT … FOR UPDATE =====
 interface Row { uuid: string; projectUuid: string; userUuid: string; companyUuid: string; role: string }
 
+// Swarm executor revocation (add-swarm-cross-agent-delegation §6): recorded, never touches the db.
+const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn(), afterCommit: vi.fn() }));
+vi.mock("@/services/swarm-revocation.service", () => ({
+  revokeForExecutor: async (...args: unknown[]) => {
+    swarmRevocation.revokeForExecutor(...args);
+    return { workerUuids: [], afterCommit: async () => { swarmRevocation.afterCommit(); } };
+  },
+}));
+
 const state = vi.hoisted(() => ({
   visibility: "public" as string,
   members: [] as Row[],
@@ -216,15 +225,19 @@ describe("listMembers", () => {
       { uuid: "m1", userUuid: "u-a1", role: "admin", createdAt: new Date("2026-10-01T00:00:00Z") },
       { uuid: "m2", userUuid: "u-gone", role: "bogus", createdAt: new Date("2026-10-01T00:00:00Z") },
     ]);
-    mockPrisma.user.findMany.mockResolvedValue([{ uuid: "u-a1", name: "Ada", email: "ada@x" }]);
+    mockPrisma.user.findMany.mockResolvedValue([{ uuid: "u-a1", name: "Ada", email: "ada@x", avatarSeed: "ada-current-seed" }]);
 
     const members = await listMembers(user("u-a1"), P);
 
     expect(mockAccess.requireProjectAccess).toHaveBeenCalledWith(user("u-a1"), P, "viewer");
     expect(members).toEqual([
-      { uuid: "m1", userUuid: "u-a1", name: "Ada", email: "ada@x", role: "admin", createdAt: "2026-10-01T00:00:00.000Z" },
-      { uuid: "m2", userUuid: "u-gone", name: null, email: null, role: "viewer", createdAt: "2026-10-01T00:00:00.000Z" },
+      { uuid: "m1", userUuid: "u-a1", name: "Ada", email: "ada@x", avatarSeed: "ada-current-seed", role: "admin", createdAt: "2026-10-01T00:00:00.000Z" },
+      { uuid: "m2", userUuid: "u-gone", name: null, email: null, avatarSeed: null, role: "viewer", createdAt: "2026-10-01T00:00:00.000Z" },
     ]);
+    expect(mockPrisma.user.findMany).toHaveBeenCalledExactlyOnceWith({
+      where: { companyUuid: C, uuid: { in: ["u-a1", "u-gone"] } },
+      select: { uuid: true, name: true, email: true, avatarSeed: true },
+    });
   });
 });
 
@@ -264,7 +277,7 @@ describe("addMember", () => {
 
   it("rejects users from another company", async () => {
     await expect(addMember(user("u-a1"), P, "u-foreign", "viewer")).rejects.toMatchObject({ status: 400 });
-    expect(lastTx.tx!.user.findFirst).toHaveBeenCalledWith({ where: { uuid: "u-foreign", companyUuid: C }, select: { uuid: true } });
+    expect(lastTx.tx!.user.findFirst).toHaveBeenCalledWith({ where: { uuid: "u-foreign", companyUuid: C, status: "active", deletedAt: null }, select: { uuid: true } });
   });
 
   it("rejects duplicates with 409", async () => {
@@ -330,6 +343,11 @@ describe("removeMember", () => {
     expect(roles()).not.toHaveProperty("u-v");
     expect(mockCreateActivityInTx).toHaveBeenCalledWith(lastTx.tx, expect.objectContaining({ action: "project_member_removed" }));
     expect(mockEventBus.emitProjectAccessChanged).toHaveBeenCalledWith({ companyUuid: C, projectUuid: P, userUuids: ["u-v"] });
+    // Every live-run owner of the project is re-checked (and revoked) in the same transaction.
+    expect(swarmRevocation.revokeForExecutor).toHaveBeenCalledWith(lastTx.tx, {
+      companyUuid: C, projectUuid: P, source: "project_access",
+    });
+    expect(swarmRevocation.afterCommit).toHaveBeenCalled();
   });
 
   it("404s an unknown member", async () => {
