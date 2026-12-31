@@ -960,7 +960,8 @@ export class ClaudeSpawner {
       // until the check passes; instead a violation kills the whole process tree
       // at once. init precedes the model's first request, and once violated is
       // latched no later frame is forwarded, so nothing the leaked tools do can
-      // reach the daemon. Only "chorus" verifies; yolo has nothing to check.
+      // reach the daemon. Every mode reads the init: yolo has no tool registry to
+      // verify, but an accepted init also provides the capability report below.
       let enforcementViolated = false;
       let enforcementChecked = Array.isArray(swarm?.args);
 
