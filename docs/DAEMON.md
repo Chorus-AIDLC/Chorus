@@ -771,6 +771,29 @@ model tokens). Evidence:
 interrupt and process-tree cleanup are covered by injected platform tests only,
 not a live Windows run (the same limitation as the Codex backend).
 
+### Claude Code daemon: capability report
+
+At the start of each Claude Code wake, the daemon tells the Chorus server what the
+session has available. The Capabilities tab of the agent shows the latest
+report. No other backend sends one.
+
+- **Turn it off:** start the daemon with `CHORUS_CAPABILITY_REPORT=0` (or `false`).
+  Nothing is collected or sent then. This is a variable of the daemon process, for
+  all its agents; it cannot be set in an agent's own `env`.
+- **What is sent:** the Claude Code version, and the names and sources of skills,
+  workflows, plugins, MCP servers, subagents, hook events, settings keys and tools.
+  A source is, for example, the name of a plugin or `project.settings.json`.
+- **What is never sent:** values of settings, hook commands, contents of files, and
+  prompts.
+- **Who sees it:** the owner of the agent, workspace admins, and the people listed in
+  `CHORUS_AGENT_DASHBOARD_ADMINS` on the server.
+- **Remove an earlier list:** turning the report off keeps the last one on the
+  server. Turn it off, then replace the list with an empty one, as that agent:
+
+  ```bash
+  chorus mcp call chorus_report_capabilities '{"claude_code_version":"0","items":[]}' --agent <name|uuid>
+  ```
+
 ### Pi daemon: RPC transport
 
 Each Pi wake launches one `pi --mode rpc --session-id <backend-uuid>` process, which
@@ -1166,6 +1189,7 @@ unattended posture.
 | Restrict the woken agent | `--chorus-only` / `CHORUS_CHORUS_ONLY=1` |
 | Force full autonomy | `--yolo` / `CHORUS_YOLO=1` (also the default) |
 | Verbose per-wake logs | `--verbose` / `CHORUS_VERBOSE=1` |
+| Send no capability report | `CHORUS_CAPABILITY_REPORT=0` |
 | Choose agent backend | `--agent claude-code|codex|trae|kiro|pi|agy` / `CHORUS_AGENT` |
 | Point at a `claude` binary | `CHORUS_CLAUDE_PATH=/path/to/claude` |
 | Save credentials | `chorus login` (or interactive on first `chorus daemon`) |

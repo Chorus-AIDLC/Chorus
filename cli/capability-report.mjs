@@ -29,6 +29,10 @@ async function json(root, path) {
   return null;
 }
 
+/** On unless CHORUS_CAPABILITY_REPORT is 0 or false. */
+export const capabilityReportEnabled = env =>
+  env.CHORUS_CAPABILITY_REPORT !== "0" && env.CHORUS_CAPABILITY_REPORT !== "false";
+
 // Project only identifiers. Never serialize the init frame, hook bodies, or setting values.
 export async function collectCapabilities(init, cwd, env) {
   const version = init?.claude_code_version;

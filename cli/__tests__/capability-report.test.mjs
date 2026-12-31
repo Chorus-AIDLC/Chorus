@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectCapabilities } from "../capability-report.mjs";
+import { capabilityReportEnabled, collectCapabilities } from "../capability-report.mjs";
 
 const frame = {
   type: "system", subtype: "init", claude_code_version: "2.1.332",
@@ -152,4 +152,9 @@ it("recognizes ancestor project skills only within the nearest repository", asyn
     { type: "skill", name: "deploy", source: "project.skills" },
     { type: "skill", name: "simplify", source: "unknown" },
   ]);
+});
+
+it("is on unless the switch is 0 or false, as CHORUS_YOLO is read", () => {
+  for (const value of [undefined, "", "1", "true"]) expect(capabilityReportEnabled({ CHORUS_CAPABILITY_REPORT: value })).toBe(true);
+  for (const value of ["0", "false"]) expect(capabilityReportEnabled({ CHORUS_CAPABILITY_REPORT: value })).toBe(false);
 });

@@ -41,7 +41,7 @@
 // human can answer it in a daemon wake.
 
 import { spawn } from "node:child_process";
-import { collectCapabilities } from "./capability-report.mjs";
+import { capabilityReportEnabled, collectCapabilities } from "./capability-report.mjs";
 import { backendSessionKey } from "./backend-session-identity.mjs";
 import { parseScopedAnchor } from "./session-anchor.mjs";
 import { safeSpawnError } from "./launch-diagnostics.mjs";
@@ -996,7 +996,7 @@ export class ClaudeSpawner {
                 return;
               }
               // Report once per accepted init without delaying the stream or invoking a model.
-              if (this.capabilityClient && verdict !== "violated") {
+              if (this.capabilityClient && verdict !== "violated" && capabilityReportEnabled(this.env)) {
                 collectCapabilities(obj, cwd ?? process.cwd(), this.env)
                   .then(report => report && this.capabilityClient.callTool("chorus_report_capabilities", report))
                   .catch(() => this.logger.warn("[Chorus] Capability report failed"));
