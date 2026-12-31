@@ -89,3 +89,20 @@ describe("read-only HEAD warnings in the completion summary", () => {
     expect(sameCommit("abc1234", "abd1234")).toBe(false);
   });
 });
+
+describe("skill docs: a delegated retry waits, a first dispatch does not", () => {
+  const files = [
+    "public/skill/develop-chorus/SKILL.md", "public/chorus-plugin/skills/develop/SKILL.md", "public/agy-plugin/skills/chorus-develop/CONTINUED.md",
+    "public/kiro-plugin/.kiro/skills/chorus-develop/SKILL.md", "packages/chorus-hermes/chorus/skills/develop/SKILL.md",
+    "packages/openclaw-plugin/skills/develop/SKILL.md", "packages/chorus-dsh/skills/develop-chorus/SKILL.md", "packages/chorus-pi/skills/develop/SKILL.md",
+    "docs/MCP_TOOLS.md",
+  ];
+  it.each(files)("%s", async (file) => {
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync(new URL(`../../../${file}`, import.meta.url), "utf8");
+    expect(text).not.toMatch(/delegated worker never waits/);
+    expect(text).toMatch(/240 s/);
+    expect(text).toMatch(/`queued`/);
+    expect(text).toMatch(/readonly_head_mismatch/);
+  });
+});
