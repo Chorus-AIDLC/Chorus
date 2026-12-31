@@ -3264,6 +3264,7 @@
     "staleValue": "古いデータ",
     "effectiveState": "状態（最悪のウィンドウ）",
     "worstCredential": "バーは最悪の最新認証情報を表示",
+    "limitsDisplayOnly": "表示専用です。この制限に達しても、Chorus がエージェントを一時停止または停止することはありません。",
     "markerSlow": "{percent}% で低速",
     "markerStop": "{percent}% で停止",
     "markerTooltip": "{label} · 設定元: {source}",

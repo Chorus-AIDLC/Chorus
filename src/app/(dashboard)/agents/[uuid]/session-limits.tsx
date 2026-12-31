@@ -14,6 +14,7 @@ const fields = ["fiveHourSlowPercent", "fiveHourStopPercent", "weeklySlowPercent
 
 export function SessionLimits({ uuid, initial }: { uuid: string; initial: Snapshot }) {
   const t = useTranslations("sessionLimit");
+  const dashboard = useTranslations("agentsDashboard");
   const router = useRouter();
   const [data, setData] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -81,6 +82,7 @@ export function SessionLimits({ uuid, initial }: { uuid: string; initial: Snapsh
 
   return (
     <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">{dashboard("limitsDisplayOnly")}</p>
       <div className="grid items-start gap-4 xl:grid-cols-2">
         {card("agent", data.effective)}
         {data.company && card("company", data.company)}

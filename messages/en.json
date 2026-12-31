@@ -3264,6 +3264,7 @@
     "staleValue": "Stale",
     "effectiveState": "State (worst window)",
     "worstCredential": "Bars show the worst fresh credential",
+    "limitsDisplayOnly": "For display only: Chorus does not pause or stop an agent that reaches these limits.",
     "markerSlow": "Slow at {percent}%",
     "markerStop": "Stop at {percent}%",
     "markerTooltip": "{label} · Source: {source}",

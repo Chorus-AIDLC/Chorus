@@ -3264,6 +3264,7 @@
     "staleValue": "已过时",
     "effectiveState": "状态（最差窗口）",
     "worstCredential": "进度条显示最差的最新凭据",
+    "limitsDisplayOnly": "仅供显示：达到这些限制时，Chorus 不会暂停或停止智能体。",
     "markerSlow": "{percent}% 时减速",
     "markerStop": "{percent}% 时停止",
     "markerTooltip": "{label} · 来源：{source}",

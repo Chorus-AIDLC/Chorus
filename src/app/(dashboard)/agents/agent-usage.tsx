@@ -221,10 +221,13 @@ export function AgentLimits({ limits, now, compact = false }: { limits: AgentLim
   return (
     <div className="space-y-1" data-testid="agent-limits">
       {!compact && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-medium">{t("effectiveState")}</span>
-          <LimitStateBadge state={allNeutral ? "neutral" : limits.effectiveState} />
-          <span className="text-muted-foreground">{t("worstCredential")}</span>
+        <div className="space-y-1 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{t("effectiveState")}</span>
+            <LimitStateBadge state={allNeutral ? "neutral" : limits.effectiveState} />
+            <span className="text-muted-foreground">{t("worstCredential")}</span>
+          </div>
+          <p className="text-muted-foreground">{t("limitsDisplayOnly")}</p>
         </div>
       )}
       <div className="grid grid-cols-2 gap-2">

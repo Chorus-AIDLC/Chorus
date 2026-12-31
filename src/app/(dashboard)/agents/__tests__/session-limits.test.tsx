@@ -6,6 +6,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../../../generated/prisma/client";
 import en from "../../../../../messages/en.json";
+import ja from "../../../../../messages/ja.json";
+import ko from "../../../../../messages/ko.json";
+import zh from "../../../../../messages/zh.json";
 import AgentPage from "../[uuid]/page";
 import { SessionLimits } from "../[uuid]/session-limits";
 import { sessionLimits } from "../[uuid]/actions";
@@ -17,13 +20,14 @@ vi.mock("@/lib/auth-server", () => ({ getServerAuthContext: () => state.auth }))
 vi.mock("@/lib/auth", () => ({ isUser: () => true }));
 
 afterEach(cleanup);
+const messages = { en, ja, ko, zh };
 const effective = {
   unit: "percent", source: "builtin", fiveHourSlowPercent: 70, fiveHourStopPercent: 90,
   weeklySlowPercent: 70, weeklyStopPercent: 90,
 } as const;
 
-function mount(editable: boolean) {
-  render(<NextIntlClientProvider locale="en" messages={en}>
+function mount(editable: boolean, locale: keyof typeof messages = "en") {
+  render(<NextIntlClientProvider locale={locale} messages={messages[locale]}>
     <SessionLimits uuid="test" initial={{ name: "Test", editable, effective, company: null }} />
   </NextIntlClientProvider>);
 }
@@ -33,6 +37,16 @@ it("renders effective limits without mutation controls for viewers", () => {
   expect(screen.getAllByRole("spinbutton")).toHaveLength(4);
   for (const input of screen.getAllByRole("spinbutton")) expect(input).toHaveAttribute("readonly");
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it.each([
+  ["en", "Chorus does not pause or stop an agent"],
+  ["ja", "一時停止または停止することはありません"],
+  ["ko", "일시 중지하거나 중지하지 않습니다"],
+  ["zh", "不会暂停或停止智能体"],
+] as const)("says in %s that the limits are for display only", (locale, text) => {
+  mount(true, locale);
+  expect(screen.getByText(new RegExp(text))).toBeInTheDocument();
 });
 
 it.each(["", "0", "1.5", "90", "101"])("rejects slow value %s before submitting", value => {

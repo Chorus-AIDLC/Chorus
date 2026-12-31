@@ -3264,6 +3264,7 @@
     "staleValue": "오래됨",
     "effectiveState": "상태(가장 높은 기간)",
     "worstCredential": "막대는 가장 높은 최신 자격 증명을 표시",
+    "limitsDisplayOnly": "표시 전용입니다. 이 한도에 도달해도 Chorus는 에이전트를 일시 중지하거나 중지하지 않습니다.",
     "markerSlow": "{percent}%에서 느림",
     "markerStop": "{percent}%에서 중지",
     "markerTooltip": "{label} · 출처: {source}",
