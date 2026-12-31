@@ -718,5 +718,65 @@
   "name": "dark-zh requested (non-owner viewer): waiting label only, never claims offline 等待 主 Agent 制定计划目标Please plan this预算—过期23 小时 12 分 后",
   "ok": true,
   "source": "e2e-swarm3 (desktop, stdout)"
+ },
+ {
+  "name": "light: LIVE retrying + queued run (w2 retrying/queued, attempt1 failed) — drawer == menu dot == modal header == running, no callout",
+  "ok": true,
+  "detail": "{\"list\":\"running\",\"menu\":\"running\",\"menuText\":\"Swarm · Running 0/2\",\"modal\":\"running\",\"callouts\":0}",
+  "source": "e2e-final.mjs"
+ },
+ {
+  "name": "light: pending run — drawer == menu dot == modal header == needs_confirmation",
+  "ok": true,
+  "detail": "{\"list\":\"needs_confirmation\",\"menu\":\"needs_confirmation\",\"menuText\":\"Swarm · Needs your confirmation 0/1\",\"modal\":\"needs_confirmation\"}",
+  "source": "e2e-final.mjs"
+ },
+ {
+  "name": "light: finishing run — drawer == menu dot == modal header == finishing",
+  "ok": true,
+  "detail": "{\"list\":\"finishing\",\"menu\":\"finishing\",\"menuText\":\"Swarm · Finishing 1/1\",\"modal\":\"finishing\"}",
+  "source": "e2e-final.mjs"
+ },
+ {
+  "name": "light: concurrent edit while THIS run's dialog is open (goal \"live reconfirm light 1798712850260\") — 1 change before, both after, without reopening; contrast ≥4.5",
+  "ok": true,
+  "detail": "{\"dialogGoal\":\"live reconfirm light 1798712850260\",\"before\":[\"Worker 2: LiveA → LiveB\"],\"after\":[\"Worker 2: LiveA → LiveB\",\"Worker 1: LiveA → LiveB\"],\"contrast\":\"5.99\"}",
+  "source": "e2e-final.mjs"
+ },
+ {
+  "name": "dark: LIVE retrying + queued run (w2 retrying/queued, attempt1 failed) — drawer == menu dot == modal header == running, no callout",
+  "ok": true,
+  "detail": "{\"list\":\"running\",\"menu\":\"running\",\"menuText\":\"Swarm · Running 0/2\",\"modal\":\"running\",\"callouts\":0}",
+  "source": "e2e-final.mjs"
+ },
+ {
+  "name": "dark: pending run — drawer == menu dot == modal header == needs_confirmation",
+  "ok": true,
+  "detail": "{\"list\":\"needs_confirmation\",\"menu\":\"needs_confirmation\",\"menuText\":\"Swarm · Needs your confirmation 0/1\",\"modal\":\"needs_confirmation\"}",
+  "source": "e2e-final.mjs"
+ },
+ {
+  "name": "dark: finishing run — drawer == menu dot == modal header == finishing",
+  "ok": true,
+  "detail": "{\"list\":\"finishing\",\"menu\":\"finishing\",\"menuText\":\"Swarm · Finishing 1/1\",\"modal\":\"finishing\"}",
+  "source": "e2e-final.mjs"
+ },
+ {
+  "name": "dark: concurrent edit while THIS run's dialog is open (goal \"live reconfirm dark 1798712953887\") — 1 change before, both after, without reopening; contrast ≥4.5",
+  "ok": true,
+  "detail": "{\"dialogGoal\":\"live reconfirm dark 1798712953887\",\"before\":[\"Worker 2: LiveA → LiveB\"],\"after\":[\"Worker 2: LiveA → LiveB\",\"Worker 1: LiveA → LiveB\"],\"contrast\":\"9.02\"}",
+  "source": "e2e-final.mjs"
+ },
+ {
+  "name": "light: keyboard focus on the Swarm item is visibly highlighted (focused bg differs from menu bg)",
+  "ok": true,
+  "detail": "{\"t\":\"Use Swarm\",\"hl\":true,\"bg\":\"rgb(244, 243, 240)\",\"fg\":\"rgb(43, 43, 43)\",\"menuBg\":\"rgb(255, 255, 255)\"}",
+  "source": "e2e-final-kb.mjs"
+ },
+ {
+  "name": "dark: keyboard focus on the Swarm item is visibly highlighted (focused bg differs from menu bg)",
+  "ok": true,
+  "detail": "{\"t\":\"Use Swarm\",\"hl\":true,\"bg\":\"rgb(63, 58, 55)\",\"fg\":\"rgb(177, 168, 160)\",\"menuBg\":\"rgb(41, 38, 35)\"}",
+  "source": "e2e-final-kb.mjs"
  }
 ]
