@@ -12,7 +12,6 @@ import type { AgentSearchParams } from "../navigation";
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
-  allowed: vi.fn(),
   limits: vi.fn(),
   capabilities: vi.fn(),
   dashboard: vi.fn(),
@@ -21,7 +20,6 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/auth-server", () => ({ getServerAuthContext: mocks.auth }));
-vi.mock("@/lib/agent-dashboard-access", () => ({ canViewAgentDashboard: mocks.allowed }));
 vi.mock("@/lib/logger", () => ({ default: { error: mocks.log } }));
 vi.mock("@/services/agent-capabilities.service", () => ({ readCapabilities: mocks.capabilities }));
 vi.mock("@/services/agent-dashboard.service", () => ({ getAgentDashboard: mocks.dashboard }));
@@ -85,7 +83,6 @@ beforeEach(() => {
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
   mocks.auth.mockResolvedValue(auth);
-  mocks.allowed.mockResolvedValue(true);
   mocks.limits.mockResolvedValue({
     name: "Example agent",
     editable: true,
@@ -116,10 +113,10 @@ async function openPage(search: AgentSearchParams = {}) {
 const isBefore = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
 describe("Agent detail", () => {
-  it("loads an allow-listed viewer's summary and opens capabilities first", async () => {
+  it("loads the summary and opens capabilities first", async () => {
     await openPage({ from: "agents", q: "report" });
 
-    expect(mocks.capabilities).toHaveBeenCalledWith(auth.companyUuid, "agent");
+    expect(mocks.capabilities).toHaveBeenCalledWith(auth, "agent");
     expect(mocks.dashboard).toHaveBeenCalledWith(auth, undefined, "agent");
     expect(screen.getByRole("heading", { name: "Example agent" })).toBeVisible();
     for (const text of ["Online", "Example owner", "12%", "Partial history"]) {
@@ -272,24 +269,12 @@ describe("Agent detail", () => {
     expect(screen.getByRole("tab", { name: "Session limits" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("keeps the name and limits and never fetches dashboard data for other viewers", async () => {
-    mocks.allowed.mockResolvedValue(false);
-    window.history.replaceState(null, "", "/agents/agent?tab=sessions");
-    await openPage({ from: "agents", tab: "sessions" });
-
-    expect(mocks.dashboard).not.toHaveBeenCalled();
+  it.each(["someone without a login", "someone who may not see the agent"])("answers not found to %s and reads nothing", async (who) => {
+    if (who === "someone without a login") mocks.auth.mockResolvedValue(null);
+    else mocks.limits.mockResolvedValue(null);
+    await expect(AgentPage({ params: Promise.resolve({ uuid: "agent" }) })).rejects.toThrow("NEXT_HTTP_ERROR_FALLBACK;404");
     expect(mocks.capabilities).not.toHaveBeenCalled();
-    expect(screen.getByRole("heading", { name: "Example agent" })).toBeVisible();
-    expect(screen.getByLabelText("Weekly slow (%)")).toBeVisible();
-    expect(screen.queryByRole("tablist")).toBeNull();
-    expect(screen.queryByText("Example owner")).toBeNull();
-    expect(screen.queryByRole("region", { name: "Token spend and plan limits" })).toBeNull();
-    expect(screen.queryByTestId("agent-limits")).toBeNull();
-    expect(screen.queryByText("Example task")).toBeNull();
-    // What the server hands to the client component, and so to the browser.
-    const element = await AgentPage({ params: Promise.resolve({ uuid: "agent" }) });
-    expect(element.props).toMatchObject({ summary: null, capabilities: null });
-    expect(screen.getByRole("link", { name: "Back to Settings" })).toHaveAttribute("href", "/settings");
+    expect(mocks.dashboard).not.toHaveBeenCalled();
   });
 
   it("logs a summary failure and retains capabilities and limits", async () => {

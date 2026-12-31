@@ -10,6 +10,7 @@ vi.mock("@/lib/prisma", () => ({ prisma: {
 } }));
 
 const tool = { type: "tool", name: "Read", source: "builtin" } as const;
+const viewer = { type: "user", companyUuid: "c", actorUuid: "viewer" } as const;
 const custom = { ...tool, source: "my-plugin" };
 const report = { claude_code_version: "2.1.332", items: [tool, custom, custom] };
 
@@ -51,14 +52,14 @@ describe("agent inventory", () => {
   it("distinguishes missing agents from missing reports and scopes reads", async () => {
     const find = vi.mocked(prisma.agent.findFirst);
     find.mockResolvedValueOnce(null).mockResolvedValueOnce({ capabilitySnapshot: null } as never);
-    expect(await readCapabilities("c", "a")).toBeNull();
-    expect(await readCapabilities("c", "a")).toEqual({ status: "not reported", reportedAt: null, items: null });
-    expect(find).toHaveBeenCalledWith(expect.objectContaining({ where: { companyUuid: "c", uuid: "a" } }));
+    expect(await readCapabilities(viewer, "a")).toBeNull();
+    expect(await readCapabilities(viewer, "a")).toEqual({ status: "not reported", reportedAt: null, items: null });
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({ where: { companyUuid: "c", ownerUuid: "viewer", uuid: "a" } }));
   });
 
   it("returns only custom items from the init snapshot", async () => {
     vi.mocked(prisma.agent.findFirst).mockResolvedValueOnce({ capabilitySnapshot: initSnapshot } as never);
-    expect((await readCapabilities("c", "a"))?.items).toEqual(customItems);
+    expect((await readCapabilities(viewer, "a"))?.items).toEqual(customItems);
   });
 
   it.each([["2.1.332", [custom]], ["unknown", [custom]]] as const)(
@@ -67,6 +68,6 @@ describe("agent inventory", () => {
       vi.mocked(prisma.agent.findFirst).mockResolvedValueOnce({
         capabilitySnapshot: { claudeCodeVersion, items: report.items, reportedAt },
       } as never);
-      expect(await readCapabilities("c", "a")).toEqual({ status: "reported", reportedAt, items });
+      expect(await readCapabilities(viewer, "a")).toEqual({ status: "reported", reportedAt, items });
     });
 });

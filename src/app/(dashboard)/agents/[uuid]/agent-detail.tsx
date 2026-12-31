@@ -108,24 +108,22 @@ export function AgentDetail({ name, summary, backLink, capabilities, children }:
           </Card>
         </>
       )}
-      {capabilities ? (
-        <Tabs value={activeTab} onValueChange={updateTab} className="gap-4">
-          <TabsList aria-label={t("tabsLabel")}>
-            <TabsTrigger value="capabilities">{t("capabilities")}</TabsTrigger>
-            {summary && <TabsTrigger value="sessions">{t("sessions")}</TabsTrigger>}
-            <TabsTrigger value="limits">{t("limits")}</TabsTrigger>
-          </TabsList>
-          <TabsContent value="capabilities">{capabilities}</TabsContent>
-          {summary && (
-            <TabsContent value="sessions">
-              <Card className="py-4">
-                <CardContent className="px-4"><SessionList sessions={summary.activeSessions} /></CardContent>
-              </Card>
-            </TabsContent>
-          )}
-          <TabsContent value="limits" forceMount className="data-[state=inactive]:hidden">{children}</TabsContent>
-        </Tabs>
-      ) : children}
+      <Tabs value={activeTab} onValueChange={updateTab} className="gap-4">
+        <TabsList aria-label={t("tabsLabel")}>
+          <TabsTrigger value="capabilities">{t("capabilities")}</TabsTrigger>
+          {summary && <TabsTrigger value="sessions">{t("sessions")}</TabsTrigger>}
+          <TabsTrigger value="limits">{t("limits")}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="capabilities">{capabilities}</TabsContent>
+        {summary && (
+          <TabsContent value="sessions">
+            <Card className="py-4">
+              <CardContent className="px-4"><SessionList sessions={summary.activeSessions} /></CardContent>
+            </Card>
+          </TabsContent>
+        )}
+        <TabsContent value="limits" forceMount className="data-[state=inactive]:hidden">{children}</TabsContent>
+      </Tabs>
     </section>
   );
 }

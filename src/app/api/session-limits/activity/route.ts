@@ -9,7 +9,7 @@ import { isSessionLimitAdmin, listSessionLimitActivity, SESSION_LIMIT_ACTIONS } 
 export const GET = withErrorHandler(async (request: NextRequest) => {
   const auth = await getAuthContext(request);
   if (!auth) return errors.unauthorized();
-  if (!(await isSessionLimitAdmin(auth))) return errors.forbidden("Admin required");
+  if (!isSessionLimitAdmin(auth)) return errors.forbidden("Admin required");
   const requested = parseQuery(request).action;
   const action = SESSION_LIMIT_ACTIONS.find(a => a === requested);
   if (requested !== undefined && !action) {

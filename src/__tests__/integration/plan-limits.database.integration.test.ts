@@ -19,7 +19,7 @@ describe.skipIf(!url)("agent dashboard v2 against a real database", () => {
   const otherCompanyUuid = randomUUID();
   const claudeAgent = randomUUID();
   const codexAgent = randomUUID();
-  const auth = { type: "user" as const, companyUuid, actorUuid: randomUUID() };
+  const auth = { type: "user" as const, companyUuid, actorUuid: randomUUID(), workspaceAdmin: true };
   const H = 60 * 60 * 1000;
   const now = new Date("2026-12-09T17:00:00.000Z");
   const at = (ms: number) => new Date(now.getTime() - ms);

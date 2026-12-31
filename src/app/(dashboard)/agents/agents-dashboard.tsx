@@ -168,11 +168,9 @@ function AgentCard({ agent, generatedAt, href }: { agent: DashboardListAgent; ge
 }
 
 export function AgentsDashboard({
-  canViewAgents,
   checkingAccess = false,
   refreshSession,
 }: {
-  canViewAgents: boolean;
   checkingAccess?: boolean;
   refreshSession?: () => Promise<boolean>;
 }) {
@@ -180,13 +178,13 @@ export function AgentsDashboard({
   const common = useTranslations("common");
   const locale = useLocale();
   const format = useFormatter();
-  const { dashboard, status } = useAgentDashboard(canViewAgents, refreshSession);
+  const { dashboard, status } = useAgentDashboard(!checkingAccess, refreshSession);
   const searchParams = useSearchParams();
   const urlSearch = searchParams?.toString() ?? "";
   const syncedSearch = useRef(urlSearch);
   const [listState, setListState] = useState(() => parseAgentListState(searchParams));
   const { query, type, sort } = listState;
-  const forbidden = !checkingAccess && (!canViewAgents || status === "forbidden");
+  const forbidden = status === "forbidden";
   const generatedAt = dashboard && !forbidden ? new Date(dashboard.generatedAt) : null;
   const caps = useTranslations("agentCapabilities");
   const needle = query.trim().toLowerCase();

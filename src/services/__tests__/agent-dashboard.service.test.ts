@@ -39,11 +39,11 @@ import { NextRequest } from "next/server";
 import { GET } from "@/app/api/agents/dashboard/route";
 import { getAgentDashboard, getSessionIntervalHistoryStart } from "@/services/agent-dashboard.service";
 import { enrichAgentLiveness, searchMentionables, type Mentionable } from "@/services/mention.service";
-import type { AuthContext } from "@/types/auth";
+import type { UserAuthContext } from "@/types/auth";
 import { emptyAgentTokens } from "@/services/agent-token-usage.service";
 
 const companyUuid = "company-1";
-const auth = { type: "user", companyUuid, actorUuid: "user-1" } as AuthContext;
+const auth = { type: "user", companyUuid, actorUuid: "user-1" } as UserAuthContext;
 const H = 60 * 60 * 1000;
 const M = 60 * 1000;
 const now = new Date("2026-12-03T12:00:00.000Z");
@@ -185,7 +185,7 @@ const noReadingLimits = {
 };
 
 describe("getAgentDashboard", () => {
-  it("scopes the optional agent filter to the caller's company", async () => {
+  it("asks only for the caller's own agents, also with an agent filter", async () => {
     seedTwoAgents();
     mockPrisma.agent.findMany.mockResolvedValueOnce([{ uuid: "agent-a", name: "Alpha", owner: null }]);
 
@@ -193,7 +193,7 @@ describe("getAgentDashboard", () => {
 
     expect(agents.map(agent => agent.uuid)).toEqual(["agent-a"]);
     expect(mockPrisma.agent.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { companyUuid: auth.companyUuid, uuid: "agent-a" },
+      where: { companyUuid: auth.companyUuid, ownerUuid: auth.actorUuid, uuid: "agent-a" },
     }));
     expect(mockPrisma.agentSession.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ companyUuid: auth.companyUuid, agentUuid: { in: ["agent-a"] } }),

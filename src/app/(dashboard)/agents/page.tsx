@@ -9,13 +9,12 @@ export default function AgentsPage() {
 }
 
 function Dashboard() {
-  const { user, loading, canViewAgentDashboard, refreshSession } = useAuth();
+  const { user, loading, sessionEnded, refreshSession } = useAuth();
 
   return (
     <AgentsDashboard
-      key={`${user?.uuid ?? ""}:${canViewAgentDashboard === false}`}
-      canViewAgents={!loading && canViewAgentDashboard !== false}
-      checkingAccess={loading}
+      key={user?.uuid ?? ""}
+      checkingAccess={loading || sessionEnded}
       refreshSession={refreshSession}
     />
   );

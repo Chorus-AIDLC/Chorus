@@ -15,7 +15,7 @@ describe("agent navigation", () => {
     expect(getAgentTab(Object.fromEntries(detailUrl.searchParams))).toBe("capabilities");
     expect(parseAgentListState(detailUrl.searchParams)).toEqual(state);
 
-    const back = getAgentBackLink(Object.fromEntries(detailUrl.searchParams), true);
+    const back = getAgentBackLink(Object.fromEntries(detailUrl.searchParams));
     expect(back.destination).toBe("agents");
     expect(back.href).toBe(`/agents?${agentListParams(state)}`);
     expect(back.href).not.toContain("from");
@@ -32,24 +32,22 @@ describe("agent navigation", () => {
   it("falls back when parameters do not match the allowed values", () => {
     const invalid = { type: "bad", sort: "bogus", dir: "sideways", tab: "other" };
     expect(parseAgentListState(new URLSearchParams(invalid))).toEqual(parseAgentListState(null));
-    expect(getAgentBackLink(invalid, true)).toEqual({ href: "/agents", destination: "agents" });
+    expect(getAgentBackLink(invalid)).toEqual({ href: "/agents", destination: "agents" });
     expect(getAgentTab(invalid)).toBe("capabilities");
   });
 
-  it("opens limits from Settings and always returns restricted viewers to Settings", () => {
+  it("opens limits from Settings and returns there", () => {
     const settingsUrl = new URL(getAgentDetailHref("demo", { from: "settings" }), "https://chorus.example");
     const query = Object.fromEntries(settingsUrl.searchParams);
     const settings = { href: "/settings", destination: "settings" };
     expect(getAgentTab(query)).toBe("limits");
-    expect(getAgentBackLink(query, true)).toEqual(settings);
-    expect(getAgentBackLink({ from: "agents", q: "tools" }, false)).toEqual(settings);
-    expect(getAgentBackLink({}, false)).toEqual(settings);
+    expect(getAgentBackLink(query)).toEqual(settings);
   });
 
   it.each([undefined, "/projects", "https://elsewhere.example", "//elsewhere.example"])(
     "returns to Agents for an absent or unknown origin (%s)",
     (from) => {
-      expect(getAgentBackLink({ from, q: "tools" }, true)).toEqual({ href: "/agents?q=tools", destination: "agents" });
+      expect(getAgentBackLink({ from, q: "tools" })).toEqual({ href: "/agents?q=tools", destination: "agents" });
     },
   );
 

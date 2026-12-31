@@ -18,7 +18,6 @@ import {
   clearUserManager,
 } from "@/lib/auth-client";
 import { clientLogger } from "@/lib/logger-client";
-import { AGENT_DASHBOARD_ACCESS_HEADER } from "@/types/auth";
 
 // User info from OIDC
 interface UserInfo {
@@ -39,7 +38,8 @@ interface AuthContextState {
   user: UserInfo | null;
   company: CompanyInfo | null;
   loading: boolean;
-  canViewAgentDashboard: boolean | null;
+  /** Logged out or expired. Stays false while the session is only unknown, as after a network failure. */
+  sessionEnded: boolean;
   error: string | null;
   logout: () => Promise<void>;
   refreshSession: () => Promise<boolean>;
@@ -49,14 +49,15 @@ interface AuthContextState {
 
 const AuthContext = createContext<AuthContextState | null>(null);
 const SESSION_PROBE_TIMEOUT_MS = 10_000;
-const UNKNOWN_ACCESS_RETRY_MS = 5_000;
+const UNKNOWN_SESSION_RETRY_MS = 5_000;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<UserInfo | null>(null);
   const [company, setCompany] = useState<CompanyInfo | null>(null);
   const [loading, setLoading] = useState(true);
-  const [canViewAgentDashboard, setCanViewAgentDashboard] = useState<boolean | null>(null);
+  // True once a probe answered or the session ended; until then the probe is retried.
+  const [sessionKnown, setSessionKnown] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const avatarSaveRevision = useRef(0);
   const nameSaveRevision = useRef(0);
@@ -75,7 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Defined before fetchSession so the 401 path below can call it.
   const handleSessionExpired = useCallback(() => {
     setUser(null);
-    setCanViewAgentDashboard(false);
+    setSessionKnown(true);
     setCompany(null);
     setError("Session expired. Please log in again.");
     // The verdict's recovery attempt has already proven the stored refresh token dead —
@@ -143,7 +144,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           };
         });
         setCompany(data.data.company);
-        setCanViewAgentDashboard(response.headers?.get(AGENT_DASHBOARD_ACCESS_HEADER) === "true");
+        setSessionKnown(true);
         return true;
       }
       return false;
@@ -181,12 +182,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshSession]);
 
   useEffect(() => {
-    if (loading || canViewAgentDashboard !== null) return;
+    if (loading || sessionKnown) return;
     const timer = setInterval(() => {
       if (!document.hidden) void refreshSession();
-    }, UNKNOWN_ACCESS_RETRY_MS);
+    }, UNKNOWN_SESSION_RETRY_MS);
     return () => clearInterval(timer);
-  }, [loading, canViewAgentDashboard, refreshSession]);
+  }, [loading, sessionKnown, refreshSession]);
 
   useEffect(() => {
     const onPageShow = (e: PageTransitionEvent) => {
@@ -216,7 +217,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await authLogout();
 
       setUser(null);
-      setCanViewAgentDashboard(false);
+      setSessionKnown(true);
       setCompany(null);
       router.push("/login");
     } catch (err) {
@@ -233,7 +234,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         company,
         loading,
-        canViewAgentDashboard,
+        sessionEnded: sessionKnown && !user,
         error,
         logout,
         refreshSession,

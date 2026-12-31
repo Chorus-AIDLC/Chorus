@@ -18,13 +18,10 @@ it.skipIf(!connectionString)("reads only the latest report through the company-s
   state.db = db;
   const { uuid: companyUuid } = await db.company.create({ data: { name: "capability test" } });
   try {
-    const { uuid } = await db.agent.create({ data: { companyUuid, name: "collector" } });
+    const { uuid } = await db.agent.create({ data: { companyUuid, name: "collector", ownerUuid: "viewer" } });
     const get = () => GET(new NextRequest(`http://localhost/api/agents/${uuid}/capabilities`), {
       params: Promise.resolve({ uuid }),
     });
-    vi.stubEnv("CHORUS_AGENT_DASHBOARD_ADMINS", "");
-    expect((await get()).status).toBe(403);
-    vi.stubEnv("CHORUS_AGENT_DASHBOARD_ADMINS", "viewer");
     state.companyUuid = crypto.randomUUID();
     expect((await get()).status).toBe(404);
     state.companyUuid = companyUuid;
@@ -41,7 +38,6 @@ it.skipIf(!connectionString)("reads only the latest report through the company-s
       .rejects.toThrow("Agent no longer exists");
     expect(await db.agentCapabilitySnapshot.count({ where: { agentUuid: uuid } })).toBe(0);
   } finally {
-    vi.unstubAllEnvs();
     await db.agent.deleteMany({ where: { companyUuid } });
     await db.company.delete({ where: { uuid: companyUuid } });
     await db.$disconnect();

@@ -46,8 +46,8 @@ const PROJECT_OR_ENTITY_ROUTE = [
 // Every other route must be listed here with the reason it needs no per-project
 // check. Adding a route to the API without classifying it fails the test.
 const NON_PROJECT_ROUTES: Record<string, string> = {
-  "src/app/api/agents/dashboard/route.ts": "company agent dashboard for allow-listed users; checked-in titles respect project visibility",
-  "src/app/api/agents/[uuid]/capabilities/route.ts": "company agent inventory (dashboard allow-listed users only)",
+  "src/app/api/agents/dashboard/route.ts": "agent list with presence, busy time and limits (own agents; all for workspace admins and the allow-list), no project data",
+  "src/app/api/agents/[uuid]/capabilities/route.ts": "agent inventory (own agents; all for workspace admins and the allow-list), no project data",
   "src/app/api/agent-report/plan-limits/route.ts": "agent API key only; writes the calling agent's own plan-limit samples, identity never read from the body",
   "src/app/api/session-limits/activity/route.ts": "company-level session limit audit entries (no project); workspace admin or allow-listed user only",
   "src/app/api/admin/companies/[uuid]/route.ts": "SuperAdmin panel (unchanged by design)",
@@ -186,7 +186,7 @@ const ACTION_ACCESS = /\b(denyUnlessProjectAccess|denyUnlessEntityAccess|denyUnl
 // Exported server actions that intentionally carry no per-project check.
 const NON_PROJECT_ACTIONS: Record<string, string> = {
   "src/app/(dashboard)/agents/[uuid]/actions.ts#sessionLimits":
-    "company-scoped agent lookup; owner or admin may edit agent limits, admins may edit company defaults",
+    "agent limits on agents the user may see, no project data; owner or admin may edit an agent's limits, admins the company default",
   "src/actions/project.ts#createProject": "creates a new project; creator becomes admin (access core)",
   "src/app/(dashboard)/projects/[uuid]/dashboard/panels/actions.ts#getProjectsAndGroupsAction":
     "company-wide move-target picker; listProjects/listProjectGroups filter by accessibleProjectWhere(auth)",

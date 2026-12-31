@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { clearAgentLimit, getEffectiveLimit, getEffectiveLimits, listSessionLimitActivity, setAgentLimit, setCompanyDefault } from "../session-limit.service";
+import { clearAgentLimit, getEffectiveLimit, getEffectiveLimits, isSessionLimitAdmin, listSessionLimitActivity, setAgentLimit, setCompanyDefault } from "../session-limit.service";
 
 const tx = vi.hoisted(() => ({
   $queryRaw: vi.fn(),
@@ -83,6 +83,12 @@ describe("session limits", () => {
     tx.$queryRaw.mockResolvedValue([]);
     await expect(setAgentLimit(admin, "foreign", limit)).rejects.toMatchObject({ status: 404 });
     await expect(clearAgentLimit(admin, "")).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("counts workspace admins and the allow-list as admins, not an owner, another user or an agent key", () => {
+    expect([admin, { ...other, workspaceAdmin: true }].map(isSessionLimitAdmin)).toEqual([true, true]);
+    expect([owner, other, { ...other, workspaceAdmin: false }, { ...key, roles: [...key.roles] }].map(isSessionLimitAdmin))
+      .toEqual([false, false, false, false]);
   });
 
   it("reserves the company default for admins", async () => {

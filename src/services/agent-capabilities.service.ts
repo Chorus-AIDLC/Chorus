@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { viewableAgents } from "@/lib/agent-dashboard-access";
 import { prisma } from "@/lib/prisma";
+import type { UserAuthContext } from "@/types/auth";
 import { isBuiltIn } from "./claude-code-builtins";
 
 // Check raw lengths before normalization. Accept paths and scoped plugin names,
@@ -37,9 +39,10 @@ export async function reportCapabilities(agentUuid: string, report: z.infer<type
   });
 }
 
-export async function readCapabilities(companyUuid: string, uuid: string) {
+/** Null for an unknown agent and for one the user may not see, so that callers answer both alike. */
+export async function readCapabilities(auth: UserAuthContext, uuid: string) {
   const agent = await prisma.agent.findFirst({
-    where: { companyUuid, uuid },
+    where: { ...viewableAgents(auth), uuid },
     select: { capabilitySnapshot: true },
   });
   if (!agent) return null;

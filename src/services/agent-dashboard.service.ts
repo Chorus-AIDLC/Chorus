@@ -1,7 +1,8 @@
 // src/services/agent-dashboard.service.ts
-// Company-wide agent dashboard: presence, sessions, busy time, token spend and plan limits.
+// Agent dashboard, for the agents the user may see: presence, sessions, busy time, token spend and plan limits.
 
 import { visibleCapabilities } from "./agent-capabilities.service";
+import { viewableAgents } from "@/lib/agent-dashboard-access";
 import { prisma } from "@/lib/prisma";
 import { enrichAgentLiveness, type Mentionable } from "@/services/mention.service";
 import { SESSION_STALE_THRESHOLD_MS } from "@/services/session.service";
@@ -9,7 +10,7 @@ import { directIdeaUuidOfProposal } from "@/services/lineage.service";
 import { accessibleProjectUuids } from "@/services/project-access.service";
 import { getEffectiveLimits } from "@/services/session-limit.service";
 import { agentLimitState, type AgentLimitState } from "@/lib/plan-limit-state";
-import type { AuthContext } from "@/types/auth";
+import type { AuthContext, UserAuthContext } from "@/types/auth";
 import { emptyAgentTokens, getAgentTokenUsage, type AgentTokens } from "@/services/agent-token-usage.service";
 import {
   buildPlanLimits,
@@ -103,21 +104,21 @@ function laterOf(a: Date | null | undefined, b: Date | null | undefined): Date |
   return a.getTime() >= b.getTime() ? a : b;
 }
 
-/** The Agents list: every agent in the company, without sessions, tokens or limits per login. */
-export async function getAgentDashboardList(auth: AuthContext, now: Date = new Date()): Promise<AgentDashboardList> {
-  const agents = await findAgents(auth.companyUuid);
+/** The Agents list: the agents the user may see, without sessions, tokens or limits per login. */
+export async function getAgentDashboardList(auth: UserAuthContext, now: Date = new Date()): Promise<AgentDashboardList> {
+  const agents = await findAgents(auth);
   const rows = agents.length > 0 ? await readListRows(auth.companyUuid, agents, now) : [];
   return { generatedAt: now.toISOString(), agents: rows.map((r) => r.agent) };
 }
 
 /** The list's fields plus active sessions, token usage and limits per login. */
 export async function getAgentDashboard(
-  auth: AuthContext,
+  auth: UserAuthContext,
   now: Date = new Date(),
   agentUuid?: string,
 ): Promise<AgentDashboard> {
   const { companyUuid } = auth;
-  const agents = await findAgents(companyUuid, agentUuid);
+  const agents = await findAgents(auth, agentUuid);
   if (agents.length === 0) return { generatedAt: now.toISOString(), agents: [] };
   const agentUuids = agents.map((a) => a.uuid);
 
@@ -144,9 +145,9 @@ export async function getAgentDashboard(
   };
 }
 
-function findAgents(companyUuid: string, agentUuid?: string) {
+function findAgents(auth: UserAuthContext, agentUuid?: string) {
   return prisma.agent.findMany({
-    where: { companyUuid, ...(agentUuid !== undefined && { uuid: agentUuid }) },
+    where: { ...viewableAgents(auth), ...(agentUuid !== undefined && { uuid: agentUuid }) },
     select: { uuid: true, name: true, capabilitySnapshot: true, owner: { select: { uuid: true, name: true } } },
     orderBy: { name: "asc" },
   });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AgentSessionLimit } from "@/generated/prisma/client";
-import { canViewAgentDashboard } from "@/lib/agent-dashboard-access";
+import { isAgentDashboardAdmin } from "@/lib/agent-dashboard-access";
 import { isUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { AuthContext } from "@/types/auth";
@@ -87,13 +87,13 @@ type Change = { kind: "default"; input: unknown } |
   { kind: "clear"; agentUuid: string };
 
 /** Who may set the company default and any agent's override, and read the audit entries. */
-export async function isSessionLimitAdmin(auth: AuthContext) {
-  return isUser(auth) && (auth.workspaceAdmin || await canViewAgentDashboard(auth));
+export function isSessionLimitAdmin(auth: AuthContext) {
+  return isUser(auth) && (auth.workspaceAdmin === true || isAgentDashboardAdmin(auth));
 }
 
 async function changeLimit(auth: AuthContext, change: Change) {
   if (!isUser(auth)) throw new SessionLimitError(403, "Human session required");
-  const admin = await isSessionLimitAdmin(auth);
+  const admin = isSessionLimitAdmin(auth);
   const { companyUuid, actorUuid } = auth;
   const agentUuid = change.kind === "default" ? null : change.agentUuid;
   return prisma.$transaction(async tx => {

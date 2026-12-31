@@ -1,8 +1,8 @@
 import { getServerAuthContext } from "@/lib/auth-server";
-import { canViewAgentDashboard } from "@/lib/agent-dashboard-access";
 import logger from "@/lib/logger";
 import { readCapabilities } from "@/services/agent-capabilities.service";
 import { getAgentDashboard } from "@/services/agent-dashboard.service";
+import type { UserAuthContext } from "@/types/auth";
 import { notFound } from "next/navigation";
 import { CapabilityDetail } from "../capabilities";
 import { getAgentBackLink, type AgentSearchParams } from "../navigation";
@@ -10,7 +10,7 @@ import { AgentDetail, type AgentSummary } from "./agent-detail";
 import { sessionLimits } from "./actions";
 import { SessionLimits } from "./session-limits";
 
-async function readSummary(auth: NonNullable<Awaited<ReturnType<typeof getServerAuthContext>>>, uuid: string): Promise<AgentSummary | null> {
+async function readSummary(auth: UserAuthContext, uuid: string): Promise<AgentSummary | null> {
   try {
     const { agents: [agent], generatedAt } = await getAgentDashboard(auth, undefined, uuid);
     if (!agent) return null;
@@ -38,21 +38,19 @@ export default async function AgentPage({ params, searchParams }: {
   searchParams?: Promise<AgentSearchParams>;
 }) {
   const [{ uuid }, query] = await Promise.all([params, searchParams ?? {}]);
-  const initial = await sessionLimits(uuid);
-  if (!initial) notFound();
-  const auth = await getServerAuthContext();
-  const allowed = auth !== null && await canViewAgentDashboard(auth);
-  const [snapshot, summary] = allowed && auth
-    ? await Promise.all([readCapabilities(auth.companyUuid, uuid), readSummary(auth, uuid)])
-    : [null, null];
+  const [auth, initial] = await Promise.all([getServerAuthContext(), sessionLimits(uuid)]);
+  // No limits: an unknown agent, or one this user may not see.
+  if (!auth || !initial) notFound();
+  const [snapshot, summary] = await Promise.all([readCapabilities(auth, uuid), readSummary(auth, uuid)]);
+  if (!snapshot) notFound();
 
   return (
     <AgentDetail
       key={uuid}
       name={initial.name}
       summary={summary}
-      backLink={getAgentBackLink(query, allowed)}
-      capabilities={snapshot && <CapabilityDetail snapshot={snapshot} />}
+      backLink={getAgentBackLink(query)}
+      capabilities={<CapabilityDetail snapshot={snapshot} />}
     >
       <SessionLimits uuid={uuid} initial={initial} />
     </AgentDetail>

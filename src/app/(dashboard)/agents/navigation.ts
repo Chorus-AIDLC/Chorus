@@ -61,8 +61,8 @@ export function getAgentDetailHref(uuid: string, origin: { from: "agents"; state
   return `/agents/${encodeURIComponent(uuid)}?${query}`;
 }
 
-export function getAgentBackLink(query: AgentSearchParams, canViewAgents: boolean) {
-  if (!canViewAgents || firstValue(query.from) === "settings") {
+export function getAgentBackLink(query: AgentSearchParams) {
+  if (firstValue(query.from) === "settings") {
     return { href: "/settings", destination: "settings" } as const;
   }
   const state = readAgentListState((name) => firstValue(query[name]));

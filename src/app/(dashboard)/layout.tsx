@@ -27,7 +27,7 @@ import { PixelCanvasWidget } from "@/components/pixel-canvas-widget";
 import { RealtimeProvider } from "@/contexts/realtime-context";
 import { AgentPresenceProvider } from "@/contexts/agent-presence-context";
 import { PixelActivityProvider } from "@/contexts/pixel-activity-context";
-import { AuthProvider, useAuth } from "@/contexts/auth-context";
+import { AuthProvider } from "@/contexts/auth-context";
 import { UserIdentityAvatar } from "@/components/user-identity-avatar";
 import { UserIdentityName } from "@/components/user-identity-name";
 import { DaemonPresenceEntry } from "@/components/daemon-presence-entry";
@@ -324,11 +324,10 @@ export default function DashboardLayout({
 
   // Shared sidebar content used by both desktop aside and mobile Sheet
   const SidebarContent = ({ mobile = false }: { mobile?: boolean }) => {
-    const { canViewAgentDashboard } = useAuth();
     const globalNavItems = [
       { href: "/projects", label: t("nav.projects"), icon: FolderKanban, badge: false },
       { href: "/pending", label: t("nav.pending"), icon: Inbox, badge: true },
-      ...(canViewAgentDashboard ? [{ href: "/agents", label: t("nav.agents"), icon: Bot, badge: false }] : []),
+      { href: "/agents", label: t("nav.agents"), icon: Bot, badge: false },
     ];
 
     // Mobile drawer uses larger text/icons since it has more room (280px vs 220px)

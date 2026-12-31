@@ -72,8 +72,8 @@ it.skipIf(!connectionString)("saves defaults and owner overrides through the pag
     await screen.findByText("Using company default");
     expect(screen.getByLabelText("Weekly slow (%)")).toHaveValue(50);
     state.auth = user;
-    await openPage();
-    expect(screen.queryByRole("button")).toBeNull();
+    await expect(openPage()).rejects.toThrow("NEXT_HTTP_ERROR_FALLBACK;404");
+    expect(await sessionLimits(uuid)).toBeNull();
     expect(await sessionLimits(uuid, { kind: "clear" })).toBeNull();
     // One entry per threshold: default set (4), override set (4), override cleared (4).
     const entries = await db.activity.findMany({ where: { companyUuid }, orderBy: { id: "asc" } });

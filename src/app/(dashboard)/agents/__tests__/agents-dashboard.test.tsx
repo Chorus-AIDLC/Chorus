@@ -6,7 +6,6 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authFetch, resyncRefreshTokenFromStore } from "@/lib/auth-client";
 import { AuthProvider, useAuth } from "@/contexts/auth-context";
-import { AGENT_DASHBOARD_ACCESS_HEADER } from "@/types/auth";
 import type { WindowLimitState } from "@/lib/plan-limit-state";
 import type { DashboardListAgent } from "@/services/agent-dashboard.service";
 import en from "../../../../../messages/en.json";
@@ -15,6 +14,7 @@ import { AgentsDashboard, LIST_MIN_TABLE_WIDTH, LIST_MODE_HYSTERESIS, LIST_WRAP_
 
 vi.mock("@/lib/auth-client", () => ({
   authFetch: vi.fn(),
+  logout: vi.fn(),
   resyncRefreshTokenFromStore: vi.fn(),
   purgeDeadSession: vi.fn(),
 }));
@@ -29,15 +29,14 @@ vi.mock("next/navigation", async (importOriginal) => ({
   useSearchParams: () => new URLSearchParams(observedSearch.value),
 }));
 
-function TestSidebar() {
-  return useAuth().canViewAgentDashboard ? <a href="/agents">Agents</a> : null;
+function SignedInAs() {
+  const { user, company } = useAuth();
+  return user && company ? <p>{`${user.uuid} of ${company.uuid}`}</p> : null;
 }
+const SIGNED_IN = "member of company";
 
-function sessionResponse(allowed: boolean) {
-  return Response.json(
-    { success: true, data: { user: { uuid: "member" }, company: { uuid: "company" } } },
-    { headers: allowed ? { [AGENT_DASHBOARD_ACCESS_HEADER]: "true" } : {} },
-  );
+function sessionResponse() {
+  return Response.json({ success: true, data: { user: { uuid: "member" }, company: { uuid: "company" } } });
 }
 
 const limitWindow = (window: WindowLimitState["window"], over: Partial<WindowLimitState> = {}): WindowLimitState => ({
@@ -84,7 +83,7 @@ function response(agents: DashboardListAgent[] = AGENTS, generatedAt = GENERATED
   return Response.json({ success: true, data: { agents, generatedAt } });
 }
 
-function renderLocalized(children = <AgentsDashboard canViewAgents />) {
+function renderLocalized(children = <AgentsDashboard />) {
   return render(
     <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
       {children}
@@ -262,35 +261,37 @@ describe("Agents dashboard", () => {
     expect(screen.getByRole("table")).toBeVisible();
   });
 
-  it("opens the direct route after cookie recovery grants access", async () => {
+  it("opens the direct route after cookie recovery", async () => {
     vi.mocked(authFetch)
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
-      .mockResolvedValueOnce(sessionResponse(true))
+      .mockResolvedValueOnce(sessionResponse())
       .mockResolvedValueOnce(response());
     vi.mocked(resyncRefreshTokenFromStore).mockResolvedValueOnce(true);
-    renderLocalized(<AuthProvider><TestSidebar /><AgentsPage /></AuthProvider>);
+    renderLocalized(<AuthProvider><SignedInAs /><AgentsPage /></AuthProvider>);
 
-    expect(await screen.findByRole("link", { name: "Agents" })).toHaveAttribute("href", "/agents");
+    expect(await screen.findByText(SIGNED_IN)).toBeVisible();
     expect(await screen.findByRole("table")).toBeVisible();
     expect(resyncRefreshTokenFromStore).toHaveBeenCalledTimes(1);
     expect(authFetch).toHaveBeenNthCalledWith(4, "/api/agents/dashboard", expect.any(Object));
   });
 
-  it("recovers sidebar access after repeated transient failures without opening Agents", async () => {
+  it("recovers the user and company after repeated transient failures", async () => {
     vi.useFakeTimers();
     vi.mocked(authFetch)
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(sessionResponse(true));
-    renderLocalized(<AuthProvider><TestSidebar /></AuthProvider>);
+      .mockResolvedValueOnce(sessionResponse());
+    renderLocalized(<AuthProvider><SignedInAs /></AuthProvider>);
     await act(async () => {});
-    expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
+    expect(screen.queryByText(SIGNED_IN)).toBeNull();
 
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
+    expect(screen.queryByText(SIGNED_IN)).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    expect(screen.getByRole("link", { name: "Agents" })).toBeVisible();
+    expect(screen.getByText(SIGNED_IN)).toBeVisible();
+    // Once the session is known, the retries stop.
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
     expect(authFetch).toHaveBeenCalledTimes(3);
   });
 
@@ -310,11 +311,11 @@ describe("Agents dashboard", () => {
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     const sessionFetches = vi.fn()
       .mockReturnValueOnce(new Promise(() => {}))
-      .mockResolvedValueOnce(sessionResponse(true));
+      .mockResolvedValueOnce(sessionResponse());
     vi.mocked(authFetch).mockImplementation(async (url) => (
       url === "/api/agents/dashboard" ? response() : sessionFetches()
     ));
-    renderLocalized(<AuthProvider><TestSidebar /><AgentsPage /></AuthProvider>);
+    renderLocalized(<AuthProvider><SignedInAs /><AgentsPage /></AuthProvider>);
     const signal = vi.mocked(authFetch).mock.calls[0][1]?.signal;
 
     visibility.mockReturnValue("visible");
@@ -324,7 +325,7 @@ describe("Agents dashboard", () => {
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(signal?.aborted).toBe(true);
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    expect(screen.getByRole("link", { name: "Agents" })).toBeVisible();
+    expect(screen.getByText(SIGNED_IN)).toBeVisible();
     expect(screen.getByRole("table")).toBeVisible();
     expect(sessionFetches).toHaveBeenCalledTimes(2);
   });
@@ -341,7 +342,7 @@ describe("Agents dashboard", () => {
       }
       sessionCalls++;
       if (sessionCalls === 2 || sessionCalls === 3) return new Response(null, { status: 401 });
-      return sessionResponse(true);
+      return sessionResponse();
     });
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -362,13 +363,46 @@ describe("Agents dashboard", () => {
     expect(dashboardCalls).toBe(3);
   });
 
-  it("denies direct navigation and hides the nav capability when the session lacks access", async () => {
-    vi.mocked(authFetch).mockResolvedValueOnce(sessionResponse(false));
-    renderLocalized(<AuthProvider><TestSidebar /><AgentsPage /></AuthProvider>);
+  it("never asks for the dashboard when the first probe finds a dead session", async () => {
+    vi.useFakeTimers();
+    vi.mocked(resyncRefreshTokenFromStore).mockResolvedValue(false);
+    vi.mocked(authFetch).mockImplementation(async (url) => (
+      url === "/api/session" ? new Response(null, { status: 401 }) : response()
+    ));
+    renderLocalized(<AuthProvider><AgentsPage /></AuthProvider>);
+    await act(async () => {});
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+
+    expect(vi.mocked(authFetch).mock.calls.map(([url]) => url)).toEqual(["/api/session", "/api/session"]);
+  });
+
+  it("asks for nothing more after logout", async () => {
+    function Logout() {
+      const { logout } = useAuth();
+      return <button onClick={() => void logout()}>Log out</button>;
+    }
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 200 })));
+    vi.mocked(authFetch).mockImplementation(async (url) => url === "/api/session" ? sessionResponse() : response());
+    renderLocalized(<AuthProvider><SignedInAs /><Logout /><AgentsPage /></AuthProvider>);
+    expect(await screen.findByRole("table")).toBeVisible();
+    vi.mocked(authFetch).mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+
+    await waitFor(() => expect(screen.queryByText(SIGNED_IN)).toBeNull());
+    await act(async () => {});
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(authFetch).not.toHaveBeenCalled();
+  });
+
+  it("shows the denial when the server answers 403", async () => {
+    vi.mocked(authFetch).mockImplementation(async (url) => (
+      url === "/api/session" ? sessionResponse() : new Response(null, { status: 403 })
+    ));
+    renderLocalized(<AuthProvider><AgentsPage /></AuthProvider>);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("not authorised");
-    expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
-    expect(authFetch).toHaveBeenCalledExactlyOnceWith("/api/session", expect.any(Object));
+    expect(screen.queryByRole("table")).toBeNull();
   });
 });
 
@@ -498,7 +532,8 @@ describe("Agents dashboard grid view", () => {
 
   it("keeps the empty, error and forbidden states in grid mode", async () => {
     localStorage.setItem(VIEW_MODE_KEY, "grid");
-    vi.mocked(authFetch).mockResolvedValueOnce(response([])).mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(authFetch).mockResolvedValueOnce(response([])).mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
     const first = renderLocalized();
     expect(await screen.findByText("No agents to display.")).toBeVisible();
     expect(screen.queryByRole("combobox")).toBeNull();
@@ -509,8 +544,8 @@ describe("Agents dashboard grid view", () => {
     expect(cards()).toHaveLength(0);
     second.unmount();
 
-    renderLocalized(<AgentsDashboard canViewAgents={false} />);
-    expect(screen.getByRole("alert")).toHaveTextContent("not authorised");
+    renderLocalized();
+    expect(await screen.findByRole("alert")).toHaveTextContent("not authorised");
     expect(screen.queryByRole("group", { name: "View" })).toBeNull();
   });
 
@@ -520,7 +555,7 @@ describe("Agents dashboard grid view", () => {
     vi.mocked(authFetch).mockReturnValue(new Promise(() => {}));
     const tree = (
       <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
-        <AgentsDashboard canViewAgents />
+        <AgentsDashboard />
       </NextIntlClientProvider>
     );
     // A real server has no storage, so render before the preference exists.
@@ -793,7 +828,7 @@ describe("Custom capabilities", () => {
     ]));
     const tree = () => (
       <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
-        <AgentsDashboard canViewAgents />
+        <AgentsDashboard />
       </NextIntlClientProvider>
     );
     const { rerender } = render(tree());
@@ -832,7 +867,7 @@ describe("Custom capabilities", () => {
           observedSearch.value = "";
           window.history.pushState(null, "", "/agents");
         }}>Agents sidebar</a>
-        <AgentsDashboard canViewAgents />
+        <AgentsDashboard />
       </NextIntlClientProvider>
     );
     const { rerender } = render(tree());
