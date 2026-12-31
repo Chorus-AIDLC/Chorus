@@ -27,7 +27,7 @@ function RunningRing({ runUuid }: { runUuid: string }) {
 }
 
 export function SwarmHealthDot({ health, runUuid }: { health: string; runUuid?: string }) {
-  return <span aria-hidden="true" className={cn("relative inline-block size-2 shrink-0 rounded-full", swarmTone(health).dot)}>
+  return <span aria-hidden="true" data-testid="swarm-health-dot" data-health={health} className={cn("relative inline-block size-2 shrink-0 rounded-full", swarmTone(health).dot)}>
     {health === "running" && runUuid && <RunningRing key={runUuid} runUuid={runUuid} />}
   </span>;
 }

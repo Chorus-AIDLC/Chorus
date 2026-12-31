@@ -243,6 +243,24 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
       expect((await events(run.uuid)).filter((e) => e.type === "dispatched")).toHaveLength(2);
     });
 
+    it("run detail projects executorOnline from an effectively-online swarm-capable connection only (unify-swarm-ux)", async () => {
+      const run = await startRun();
+      const online = async () => (await svc.getRun({ ...user }, run.uuid)).workers.map((w) => w.executorOnline);
+      // Online + swarmWorker → true.
+      expect(await online()).toEqual([true, true]);
+      // Online but NOT swarm-capable → false (a non-swarm daemon never reads as Online).
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: [] } });
+      expect(await online()).toEqual([false, false]);
+      // Swarm-capable but stale (past the presence threshold) → false.
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { capabilities: ["swarmWorker"], lastSeenAt: new Date(Date.now() - 10 * 60_000) } });
+      expect(await online()).toEqual([false, false]);
+      // Explicitly offline → false; back online and fresh → true.
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline", lastSeenAt: new Date() } });
+      expect(await online()).toEqual([false, false]);
+      await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
+      expect(await online()).toEqual([true, true]);
+    });
+
     it("an agy-only agent keeps workers pending with exactly one no_capable_daemon event, then dispatches on the fixed place", async () => {
       await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { clientType: "agy", capabilities: [] } });
       const run = await startRun();

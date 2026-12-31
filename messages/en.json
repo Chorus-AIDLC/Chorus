@@ -3278,7 +3278,8 @@
       "unconfirmed": "Unconfirmed",
       "planCapability": "Running code or tests is not guaranteed. Plan a separate verification step.",
       "keepHint": "If you don’t merge, the branch and worktree stay on the executor’s machine after finalization for you to review."
-    }
+    },
+    "labelValue": "{label}: {value}"
   },
   "ideaTeamSection": {
     "title": "Team",

@@ -3278,7 +3278,8 @@
       "unconfirmed": "未確認",
       "planCapability": "コードやテストの実行は保証されません。別途検証手順を用意してください。",
       "keepHint": "マージしない場合、完了後もブランチと作業ツリーは実行者のマシンに残り、自分で確認できます。"
-    }
+    },
+    "labelValue": "{label}：{value}"
   },
   "ideaTeamSection": {
     "title": "Team",

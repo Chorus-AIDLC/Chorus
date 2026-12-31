@@ -3278,7 +3278,8 @@
       "unconfirmed": "미확인",
       "planCapability": "코드나 테스트 실행은 보장되지 않습니다. 별도의 검증 단계를 마련하세요.",
       "keepHint": "병합하지 않으면 종료 후에도 브랜치와 작업 트리가 실행자의 컴퓨터에 남아 직접 검토할 수 있습니다."
-    }
+    },
+    "labelValue": "{label}: {value}"
   },
   "ideaTeamSection": {
     "title": "Team",

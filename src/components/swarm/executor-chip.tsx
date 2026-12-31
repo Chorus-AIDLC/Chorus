@@ -172,7 +172,7 @@ export function ExecutorCell({ executor, mode, compact = false, className, onlin
           data-testid="swarm-executor-kind"
           data-kind={kind}
         >
-          {t("executor.kindLabel")}: {t(`executor.kind.${KIND_KEYS.has(kind) ? kind : "research"}`)}
+          {t("labelValue", { label: t("executor.kindLabel"), value: t(`executor.kind.${KIND_KEYS.has(kind) ? kind : "research"}`) })}
         </Badge>
       )}
       <ExecutorSourceChip source={executor.executorSource} />

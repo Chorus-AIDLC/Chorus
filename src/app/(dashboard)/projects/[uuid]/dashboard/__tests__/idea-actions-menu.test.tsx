@@ -511,5 +511,16 @@ describe("Swarm in Actions", { timeout: 20_000 }, () => {
     expect(reopened.querySelector(".swarm-breathe")).toBeNull();
     await user.click(reopened);
     expect(screen.getByText("running-menu")).toBeTruthy();
+    // Menu vs run-modal header agreement (unify-swarm-ux): the modal header derives health from
+    // the loaded workers; the same run with a running worker + a `queued` retry is `running` there
+    // too, and the menu dot carries exactly that state.
+    const { deriveSwarmHealth } = await import("@/components/swarm/swarm-health");
+    const detail = { status: "running", workers: [
+      { uuid: "w1", status: "running", currentAttempt: 1, dispatchWaitStartedAt: null, waitReason: null, attempts: [{ attempt: 1, status: "running", ackAt: new Date().toISOString(), lastHeartbeatAt: new Date().toISOString(), connectionUuid: null }] },
+      { uuid: "w2", status: "retrying", currentAttempt: 1, dispatchWaitStartedAt: null, waitReason: "queued", attempts: [] },
+    ] } as unknown as Parameters<typeof deriveSwarmHealth>[0];
+    const modalHeader = deriveSwarmHealth(detail, null).state;
+    expect(modalHeader).toBe("running");
+    expect(reopened.querySelector("[data-testid=swarm-health-dot]")?.getAttribute("data-health")).toBe(modalHeader);
   });
 });

@@ -360,3 +360,51 @@ describe("runDaemon — multi-agent branch", () => {
     expect(builtCalled).toBe(false);
   });
 });
+
+// harden-swarm-dispatch-resilience D9 (task 452a924e AC-3): a daemon serving TWO agents routes a
+// `swarm_cleanup` control to the worktree store of the agent whose connection it targets — never
+// the other agent's store.
+describe("swarm_cleanup routing in a multi-agent daemon", () => {
+  it("cleans only the targeted agent's worktrees", async () => {
+    const { buildDaemon } = await import("../daemon.mjs");
+    const managers = {
+      k1: { cleanup: vi.fn(async () => []) },
+      k2: { cleanup: vi.fn(async () => []) },
+    };
+    const listeners = [];
+    const d = buildMultiAgentDaemon(
+      [
+        CFG({ apiKey: "k1", agentType: "claude-code", cwds: ["/a"], label: "agents[0]" }),
+        CFG({ apiKey: "k2", agentType: "claude-code", cwds: ["/b"], label: "agents[1]" }),
+      ],
+      {
+        logger: silent,
+        build: (creds, deps) => buildDaemon(creds, { ...deps, swarmWorktreeManager: managers[creds.apiKey], swarmAttemptStore: { list: () => [], listAttempts: () => [], get: () => null, put: () => {}, remove: () => {} } }),
+        makeSseListener: (opts) => { listeners.push(opts); return { connect: async () => {}, disconnect: () => {} }; },
+        spawner: { wake: async () => ({}) },
+        mcpClient: { disconnect: async () => {}, callTool: async () => null },
+        lineage: { resolve: async () => null },
+        hooks: { onConnect: async () => {} },
+        fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ success: true, data: {} }) }),
+      },
+    );
+    await d.start();
+    expect(listeners).toHaveLength(2);
+    listeners[0].onConnectionId("conn-agent-1");
+    listeners[1].onConnectionId("conn-agent-2");
+    for (const m of Object.values(managers)) m.cleanup.mockClear();
+    const cleanup = (target) => ({ type: "control", command: "swarm_cleanup", targetConnectionUuid: target, entityType: "swarm_run", entityUuid: "run-1" });
+    // Every runtime sees every control event of its own stream; deliver the event to both
+    // listeners as a shared bus would — only the targeted connection's runtime may act.
+    for (const l of listeners) l.onControl(cleanup("conn-agent-2"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(managers.k2.cleanup).toHaveBeenCalledTimes(1);
+    expect(managers.k2.cleanup.mock.calls[0][0]).toMatchObject({ runUuid: "run-1" });
+    expect(managers.k1.cleanup).not.toHaveBeenCalled();
+    for (const l of listeners) l.onControl(cleanup("conn-agent-1"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(managers.k1.cleanup).toHaveBeenCalledTimes(1);
+    expect(managers.k2.cleanup).toHaveBeenCalledTimes(1);
+    await d.stop();
+  });
+});

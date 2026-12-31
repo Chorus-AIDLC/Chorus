@@ -3278,7 +3278,8 @@
       "unconfirmed": "未确认",
       "planCapability": "不保证能运行代码或测试。如需测试证据，请安排单独验证。",
       "keepHint": "如果不合并，运行结束后分支和工作树会留在执行 Agent 的机器上，供你自行审查。"
-    }
+    },
+    "labelValue": "{label}：{value}"
   },
   "ideaTeamSection": {
     "title": "Team",

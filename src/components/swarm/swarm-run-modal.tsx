@@ -677,7 +677,7 @@ function RunCallout({ run, health, agent, onSelectWorker, attentionCount }: {
   if (health.state === "attention" && health.attention) {
     const worker = run.workers.find((w) => w.uuid === health.attention?.workerUuid);
     text = t(`callout.attention.${health.attention.reason}`, { executor: worker?.executorName ?? worker?.executorAgentUuid ?? t("agents.group.main"), worker: worker ? t("workerLabel", { index: worker.index }) : t("aWorker") });
-    if (attentionCount > 1) text += ` · ${t("ux.more", { count: attentionCount - 1 })}`;
+    if (attentionCount > 1) text += `${t("sep")}${t("ux.more", { count: attentionCount - 1 })}`;
     if (worker) action = <Button size="sm" variant="outline" onClick={() => onSelectWorker(worker.uuid)} data-testid="swarm-callout-action">{t("callout.showWorker")}</Button>;
   } else if (health.state === "needs_confirmation") {
     // The header already carries "Review plan" as its primary action.
@@ -887,7 +887,7 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
           {retained.length > 0 && (
             <div className={cn(SWARM_CALLOUT.AMBER, "flex min-w-0 flex-col gap-1 px-3 py-2 text-xs", WRAP)} data-testid="swarm-retained">
               <p className="font-medium">{t("result.retained", { count: retained.length })}</p>
-              {retained.map((w) => <p key={w.uuid} className="font-mono">{w.worktreePath ?? w.branch ?? t("workerLabel", { index: w.index })} · {t("ux.retainedOn", { executor: w.executorName ?? w.executorAgentUuid ?? t("agents.group.main") })}</p>)}
+              {retained.map((w) => <p key={w.uuid} className="font-mono">{w.worktreePath ?? w.branch ?? t("workerLabel", { index: w.index })}{t("sep")}{t("ux.retainedOn", { executor: w.executorName ?? w.executorAgentUuid ?? t("agents.group.main") })}</p>)}
             </div>
           )}
         </section>
@@ -1271,7 +1271,7 @@ function AttemptCard({ attempt, current, deliveries, events, diagnostic, now, f 
           </Button>
         </CollapsibleTrigger>
         <CollapsibleContent className="flex min-w-0 flex-col gap-3">
-          <Badge variant="secondary" className="w-fit" data-testid="swarm-attempt-capability">{t.has("execution.label") ? `${t("execution.label")}: ${t(`execution.level.${capability}`)}` : t("ux.capability", { value: t(`ux.${capability}`) })}</Badge>
+          <Badge variant="secondary" className="w-fit" data-testid="swarm-attempt-capability">{t("labelValue", { label: t("execution.label"), value: t(`execution.level.${capability}`) })}</Badge>
           {/* Three separate signals — never one combined dot. */}
           <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
             <Signal title={t("signal.connection")} testId="swarm-signal-connection">

@@ -61,7 +61,7 @@ export function IdeaTeamSection({ ideaUuid }: { ideaUuid: string }) {
   return (
     <section className="mt-5" data-testid="idea-team-section">
       <div className="flex items-center gap-2">
-        <Users className="size-4 text-swarm" aria-hidden />
+        <Users className="size-4 text-muted-foreground" aria-hidden />
         <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t("title")}</span>
         <Badge className={cn("text-[10px]", STATE_PILL[state])} data-testid="idea-team-state" data-state={state}>
           {t(`state.${state}`)}

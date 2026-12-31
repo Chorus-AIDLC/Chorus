@@ -39,7 +39,7 @@ import {
 import { createActivity } from "@/services/activity.service";
 import { loadRetainedBranchStates, type RetainedBranchState } from "@/services/swarm-retained-branch";
 import { ApiError } from "@/lib/api-handler";
-import { getUserAccountState } from "./local-user.service";
+import { isAgentOwnerEligible } from "@/lib/api-key";
 import { isRevokedForRun, startedWritableBranch, revocationForRun, terminateWorkerForRevocation } from "./swarm-revocation.service";
 import { effectiveKind, recommendSwarmExecutors, type SwarmMainPlace } from "@/services/swarm-executor.service";
 import { projectTeamRolesByAgent } from "@/services/project-agent-team.service";
@@ -624,10 +624,8 @@ function storedPool(run: Pick<RunRow, "mainAgentUuid" | "candidateAgentUuids">):
 const mainAgentRevoked = () => Object.assign(new ApiError("main_agent_revoked", "The main agent lost access to this run", 409), { swarmCode: "main_agent_revoked" });
 
 async function agentEligible(tx: Tx, target: ExecutorTarget, agent: { uuid: string; ownerUuid: string | null }) {
-  if (agent.ownerUuid) {
-    const owner = await getUserAccountState(target.companyUuid, agent.ownerUuid, tx);
-    if (!owner || owner.status !== "active" || owner.deletedAt || (owner.authType === "local" && (!owner.company.localAuthEnabled || owner.company.oidcEnabled))) return false;
-  }
+  // The ONE owner-eligibility rule (shared with API-key and worker-token auth), read in this tx.
+  if (!await isAgentOwnerEligible({ companyUuid: target.companyUuid, ownerUuid: agent.ownerUuid }, tx)) return false;
   return canActorAccessProject(target.companyUuid, { type: "agent", uuid: agent.uuid }, target.projectUuid, "viewer", tx);
 }
 
