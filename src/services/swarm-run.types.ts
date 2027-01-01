@@ -161,7 +161,8 @@ export const DELEGATED_RETRY_GRACE_MS = 240_000;
  * The one dispatch-wait timeout predicate (D1), shared by the sweeper's SQL selection and the
  * locked `failWorker` guard: only a classified counting wait can expire, at the earlier of the
  * total bound (`dispatchWaitStartedAt + dispatchWaitSec`) and — for a delegated retry offline —
- * the grace bound (`offlineSince + DELEGATED_RETRY_GRACE_MS`). Null = not expired.
+ * the grace bound (`offlineSince + DELEGATED_RETRY_GRACE_MS`), attributed to whichever absolute
+ * deadline came first. Null = not expired.
  */
 export function dispatchWaitExpiry(
   worker: {
@@ -174,11 +175,15 @@ export function dispatchWaitExpiry(
   if (worker.status !== "pending" && worker.status !== "retrying") return null;
   if (!isCountingWaitReason(worker.waitReason) || !worker.dispatchWaitStartedAt) return null;
   const t = now.getTime();
+  const total = worker.dispatchWaitStartedAt.getTime() + run.dispatchWaitSec * 1000;
   const grace = worker.executorAgentUuid !== run.mainAgentUuid && worker.status === "retrying" &&
-    worker.waitReason === "executor_offline" && worker.offlineSince !== null &&
-    worker.offlineSince.getTime() + DELEGATED_RETRY_GRACE_MS <= t;
-  if (grace) return { deadline: "grace" };
-  if (worker.dispatchWaitStartedAt.getTime() + run.dispatchWaitSec * 1000 <= t) return { deadline: "total" };
+    worker.waitReason === "executor_offline" && worker.offlineSince !== null
+    ? worker.offlineSince.getTime() + DELEGATED_RETRY_GRACE_MS
+    : null;
+  // Attribute the expiry to the EARLIER absolute deadline that has passed (a tie goes to the
+  // total bound); when both have passed, the one that fired first wins.
+  if (grace !== null && grace <= t && grace < total) return { deadline: "grace" };
+  if (total <= t) return { deadline: "total" };
   return null;
 }
 

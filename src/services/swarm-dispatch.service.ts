@@ -581,9 +581,10 @@ const sameWaitState = (a: WaitState, b: WaitState) =>
  * `wait:<worker>:<attempt>:<seq>`); a pass that finds the stored reason writes nothing. The
  * legacy run-level `no_capable_daemon` event (now with `executorAgentUuid`) is written only when
  * a MAIN-AGENT worker newly waits `executor_offline`. Workers dispatched or ended since the
- * snapshot are left alone.
+ * snapshot, or re-classified by a concurrent pass (their `waitSeq` moved past the snapshot's),
+ * are left alone. Exported for the concurrency tests.
  */
-async function recordWorkerWaits(run: RunRow, waits: ReadonlyArray<{ worker: WorkerRow; reason: SwarmWaitReason }>, now: Date): Promise<void> {
+export async function recordWorkerWaits(run: RunRow, waits: ReadonlyArray<{ worker: WorkerRow; reason: SwarmWaitReason }>, now: Date): Promise<void> {
   const changed = waits.filter(({ worker, reason }) => !sameWaitState(worker, nextWaitState(worker, reason, now)));
   if (changed.length === 0) return;
   const written = await runTx(async (tx) => {
@@ -598,12 +599,15 @@ async function recordWorkerWaits(run: RunRow, waits: ReadonlyArray<{ worker: Wor
     for (const { worker: snapshot, reason } of changed) {
       const current = byUuid.get(snapshot.uuid);
       if (!current || (current.status !== "pending" && current.status !== "retrying") || current.currentAttempt !== snapshot.currentAttempt) continue;
+      // waitSeq CAS: a pass that classified a NEWER reason since this pass's snapshot bumped the
+      // sequence — this pass's reason is stale and must not overwrite it (the next pass re-reads).
+      if (current.waitSeq !== snapshot.waitSeq) continue;
       const next = nextWaitState(current, reason, now);
       if (sameWaitState(current, next)) continue;
       const transition = current.waitReason !== reason;
       const seq = transition ? current.waitSeq + 1 : current.waitSeq;
       const { count } = await tx.swarmWorker.updateMany({
-        where: { uuid: current.uuid, companyUuid: run.companyUuid, status: current.status, currentAttempt: current.currentAttempt },
+        where: { uuid: current.uuid, companyUuid: run.companyUuid, status: current.status, currentAttempt: current.currentAttempt, waitSeq: current.waitSeq },
         data: { ...next, waitSeq: seq },
       });
       if (count === 0 || !transition) continue;
@@ -1706,13 +1710,18 @@ async function sweepAttempts(now: Date, result: SweepResult): Promise<void> {
  * same predicate as `dispatchWaitExpiry` (D1): only the classified counting reasons, at the
  * earlier of the total bound and — for a delegated retry offline — the 240 s grace from
  * `offlineSince`. A worker with no wait reason (legacy row, not classified yet) or `queued`
- * is never selected; the sweep classifies (dispatch) before it runs this pass.
+ * is never selected.
+ *
+ * Every candidate's run is dispatched (and so re-classified) THIS tick before the candidate can
+ * be failed: the fairness window of {@link sweepDispatch} does not cover every live run, and an
+ * executor that reconnected before the deadline must get its worker dispatched, not timed out.
+ * `failWorker` then re-checks the expiry on the locked, freshly classified row.
  */
-async function sweepDispatchWaits(now: Date, result: SweepResult): Promise<void> {
+async function sweepDispatchWaits(now: Date, result: SweepResult, dispatchedRuns: Set<string>): Promise<void> {
   const at = sqlTime(now);
   const graceSec = DELEGATED_RETRY_GRACE_MS / 1000;
-  const workers = await prisma.$queryRaw<Array<{ uuid: string; companyUuid: string }>>`
-    SELECT w."uuid", w."companyUuid" FROM "SwarmWorker" w
+  const workers = await prisma.$queryRaw<Array<{ uuid: string; companyUuid: string; runUuid: string }>>`
+    SELECT w."uuid", w."companyUuid", w."runUuid" FROM "SwarmWorker" w
     JOIN "SwarmRun" r ON r."uuid" = w."runUuid" AND r."companyUuid" = w."companyUuid"
     WHERE w."status" IN ('pending', 'retrying') AND r."status" = 'running'
       AND w."waitReason" IN ('executor_offline', 'main_place_pending', 'exit_confirm')
@@ -1725,6 +1734,10 @@ async function sweepDispatchWaits(now: Date, result: SweepResult): Promise<void>
     LIMIT ${SWEEP_BATCH_LIMIT}`;
   for (const worker of workers) {
     try {
+      if (!dispatchedRuns.has(worker.runUuid)) {
+        dispatchedRuns.add(worker.runUuid);
+        result.dispatched += await dispatchSweptRun(worker.companyUuid, worker.runUuid, now);
+      }
       if ((await failWorker(worker.companyUuid, worker.uuid, "no_capable_daemon_timeout", SYSTEM_ACTOR, { dispatchWaitExpiredAt: now })).changed) result.waitTimeouts++;
     } catch (error) {
       if (error instanceof SwarmError && error.swarmCode === "not_found") continue;
@@ -1733,27 +1746,65 @@ async function sweepDispatchWaits(now: Date, result: SweepResult): Promise<void>
   }
 }
 
+/** Runs the sweep dispatches per tick (a rotating window over every live run). */
+export const SWEEP_DISPATCH_RUN_LIMIT = 200;
+
 /**
- * Running runs with undispatched (`pending` / `retrying`) workers, least recently touched
- * first: every dispatch attempt takes the run lock (bumping `updatedAt`), so runs that are
- * still waiting for a daemon rotate to the back and never starve newer ones. The advisory
- * budget stop runs inside `dispatchPending`; a run with nothing left to dispatch has nothing
- * to stop.
+ * Rotating keyset cursor (run uuid) of {@link sweepDispatch}. A run whose workers stay offline
+ * writes nothing (no lock, no `updatedAt` bump), so an `updatedAt` order would hand the same
+ * stable-offline runs the whole window forever; the cursor walks every live run in turn instead.
+ * Per process — the sweeper lock serialises ticks, and any instance's cursor is fair on its own.
  */
-async function sweepDispatch(now: Date, result: SweepResult): Promise<void> {
-  const runs = await prisma.swarmRun.findMany({
-    where: { status: "running", workers: { some: { status: { in: ["pending", "retrying"] } } } },
-    select: { uuid: true, companyUuid: true },
-    orderBy: [{ updatedAt: "asc" }, { uuid: "asc" }],
-    take: 200,
-  });
-  for (const run of runs) {
-    try {
-      result.dispatched += (await dispatchPending(run.companyUuid, run.uuid, { now })).dispatched.length;
-    } catch (error) {
-      dispatchLogger.error({ err: error, runUuid: run.uuid }, "Swarm sweep dispatch failed");
-    }
+let sweepDispatchCursor: string | null = null;
+
+/** Test hook: restart the rotating dispatch window from the first run. */
+export function resetSweepDispatchCursor(): void {
+  sweepDispatchCursor = null;
+}
+
+async function dispatchSweptRun(companyUuid: string, runUuid: string, now: Date): Promise<number> {
+  try {
+    return (await dispatchPending(companyUuid, runUuid, { now })).dispatched.length;
+  } catch (error) {
+    dispatchLogger.error({ err: error, runUuid }, "Swarm sweep dispatch failed");
+    return 0;
   }
+}
+
+/**
+ * Running runs with undispatched (`pending` / `retrying`) workers, a window of
+ * {@link SWEEP_DISPATCH_RUN_LIMIT} per tick that rotates over every such run by uuid (wrapping
+ * around), so no set of runs can starve the others. The advisory budget stop runs inside
+ * `dispatchPending`; a run with nothing left to dispatch has nothing to stop. Returns the runs
+ * dispatched this tick (the dispatch-wait pass dispatches any expiring run not among them).
+ */
+async function sweepDispatch(now: Date, result: SweepResult): Promise<Set<string>> {
+  const where = { status: "running" as const, workers: { some: { status: { in: ["pending" as const, "retrying" as const] } } } };
+  const select = { uuid: true, companyUuid: true } as const;
+  const cursor = sweepDispatchCursor;
+  const runs = await prisma.swarmRun.findMany({
+    where: cursor ? { ...where, uuid: { gt: cursor } } : where,
+    select,
+    orderBy: { uuid: "asc" },
+    take: SWEEP_DISPATCH_RUN_LIMIT,
+  });
+  if (cursor && runs.length < SWEEP_DISPATCH_RUN_LIMIT) {
+    // Wrap around to the start of the ring.
+    runs.push(...await prisma.swarmRun.findMany({
+      where: { ...where, uuid: { lte: cursor } },
+      select,
+      orderBy: { uuid: "asc" },
+      take: SWEEP_DISPATCH_RUN_LIMIT - runs.length,
+    }));
+  }
+  sweepDispatchCursor = runs.length > 0 ? runs[runs.length - 1].uuid : null;
+  const visited = new Set<string>();
+  for (const run of runs) {
+    if (visited.has(run.uuid)) continue;
+    visited.add(run.uuid);
+    result.dispatched += await dispatchSweptRun(run.companyUuid, run.uuid, now);
+  }
+  return visited;
 }
 
 /**
@@ -1777,8 +1828,8 @@ export async function sweepSwarm(options: { now?: Date } = {}): Promise<SweepRes
   // D1: dispatch (which classifies every undispatched worker's wait reason, resetting a queued
   // worker's clock) BEFORE the dispatch-wait timeouts, so a legacy unclassified row or a worker
   // whose executor reappeared this tick is never failed.
-  await sweepDispatch(now, result);
-  await sweepDispatchWaits(now, result);
+  const dispatchedRuns = await sweepDispatch(now, result);
+  await sweepDispatchWaits(now, result, dispatchedRuns);
   result.completions = await redriveCompletions({ now, olderThanMs: COMPLETION_REDRIVE_AFTER_MS });
   // A `requested` run has no workers or attempts: it is only expired, or its wake re-driven.
   result.expiredRequests = await expireRequestedRuns({ now });

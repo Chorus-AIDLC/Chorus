@@ -33,6 +33,12 @@ export type AttentionReason =
   | "stalled" | "offline" | "waiting_daemon" | "retrying"
   | "executor_offline" | "main_place_pending" | "exit_confirm";
 
+const ATTENTION_REASONS: readonly AttentionReason[] = [
+  "stalled", "offline", "waiting_daemon", "retrying", "executor_offline", "main_place_pending", "exit_confirm",
+];
+export const isAttentionReason = (value: string | null | undefined): value is AttentionReason =>
+  !!value && (ATTENTION_REASONS as readonly string[]).includes(value);
+
 /** Mirrors `SWARM_WAIT_REASONS` in swarm-run.types (a value import would pull zod into the client). */
 export const WAIT_REASONS = ["queued", "executor_offline", "main_place_pending", "exit_confirm"] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number];
@@ -176,6 +182,11 @@ export interface RunLike {
   workerCounts?: Record<string, number> | null;
   /** I-3 (list rows): attention workers counted by the server; queued workers never count. */
   attentionCount?: number | null;
+  /**
+   * I-3 (list rows): the reason of the first worker (by index) the server counted in
+   * `attentionCount` — the same worker and reason the detail names. Absent from an older server.
+   */
+  attentionReason?: string | null;
   waitingCounts?: Partial<Record<WaitReason, number>> | null;
   workers?: ReadonlyArray<
     Pick<SwarmWorkerDTO, "uuid" | "status" | "attempts" | "currentAttempt" | "dispatchWaitStartedAt"> & { waitReason?: string | null }
@@ -199,8 +210,8 @@ const RUN_STATUS_HEALTH: Record<string, SwarmHealthState> = {
 /**
  * One health state for a run. `running` is split into `running` / `attention` from the
  * workers when the detail is loaded; a list row without workers uses the server's
- * `attentionCount` (I-3: queued workers never count) and names the reason from its
- * `waitingCounts`; a row from an older server without the aggregate stays neutral `running`
+ * `attentionCount` (I-3: queued workers never count) and its `attentionReason` (an older
+ * server without it: guessed from `waitingCounts`); a row from an older server without the aggregate stays neutral `running`
  * (raw status counts alone cannot identify attention).
  */
 export function deriveSwarmHealth(
@@ -222,6 +233,8 @@ export function deriveSwarmHealth(
     return { state: "running", attention: null };
   }
   if (typeof run.attentionCount === "number" && run.attentionCount > 0) {
+    if (isAttentionReason(run.attentionReason)) return { state: "attention", attention: { workerUuid: null, reason: run.attentionReason } };
+    // An older server without `attentionReason`: guess from the wait counts.
     const counts = run.waitingCounts ?? {};
     const reason: AttentionReason = (counts.executor_offline ?? 0) > 0 ? "executor_offline"
       : (counts.main_place_pending ?? 0) > 0 ? "main_place_pending"
