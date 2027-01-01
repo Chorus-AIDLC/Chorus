@@ -195,7 +195,7 @@ describe('validateApiKey', () => {
       uuid: 'key-uuid',
       keyHash: 'hash',
       revokedAt: null,
-      expiresAt: new Date('2027-01-01'), // Future date
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), // A day from now, on any date
       agent: {
         uuid: 'agent-uuid',
         companyUuid: 'company-uuid',
