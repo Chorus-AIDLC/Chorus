@@ -8,7 +8,7 @@ import {
   dispatchWaitExpiry,
   parsePlan,
 } from "../swarm-run.types";
-import { readonlyHeadSummary, sameCommit } from "../swarm-run.service";
+import { readonlyHeadGroups, readonlyHeadSummary, sameCommit } from "../swarm-run.service";
 import { nextWaitState } from "../swarm-dispatch.service";
 
 const NOW = new Date("2026-12-31T12:00:00Z");
@@ -37,6 +37,19 @@ describe("dispatchWaitExpiry", () => {
     for (const waitReason of ["executor_offline", "main_place_pending", "exit_confirm"]) {
       expect(dispatchWaitExpiry(waiting({ waitReason, executorAgentUuid: "A", dispatchWaitStartedAt: ago(1800_000) }), RUN, NOW)).toEqual({ deadline: "total" });
     }
+  });
+});
+
+describe("dispatchWaitExpiry: attribution to the earliest absolute deadline", () => {
+  it("both deadlines passed: the one that fired FIRST wins (the total bound can precede the grace)", () => {
+    // The total clock started long before the retry went offline: total fired first.
+    const totalFirst = waiting({ dispatchWaitStartedAt: ago(1800_000 + 600_000), offlineSince: ago(DELEGATED_RETRY_GRACE_MS + 1000) });
+    expect(dispatchWaitExpiry(totalFirst, RUN, NOW)).toEqual({ deadline: "total" });
+    // The grace fired before the total bound.
+    const graceFirst = waiting({ dispatchWaitStartedAt: ago(1800_000 + 1000), offlineSince: ago(1800_000) });
+    expect(dispatchWaitExpiry(graceFirst, RUN, NOW)).toEqual({ deadline: "grace" });
+    // Only the total passed while the grace is still open (offline just started).
+    expect(dispatchWaitExpiry(waiting({ dispatchWaitStartedAt: ago(1800_000), offlineSince: ago(1000) }), RUN, NOW)).toEqual({ deadline: "total" });
   });
 });
 
@@ -87,6 +100,28 @@ describe("read-only HEAD warnings in the completion summary", () => {
     expect(text).toContain("abc1234 (worker 1); def5678 (worker 2)");
     expect(sameCommit("abc1234", "abc1234ffff")).toBe(true);
     expect(sameCommit("abc1234", "abd1234")).toBe(false);
+  });
+});
+
+describe("completion wake HEAD grouping is regrouped from the attempts", () => {
+  it("includes every worker, even one that acked after the last divergence event, using each worker's latest HEAD", () => {
+    const indexOf = new Map([["w1", 1], ["w2", 2], ["w3", 3]]);
+    const staleEvent = [{ type: "readonly_head_divergence" as const, payload: { heads: [{ head: "aaa1111", workerUuids: ["w1"] }, { head: "bbb2222", workerUuids: ["w2"] }] } }];
+    const groups = readonlyHeadGroups([
+      { workerUuid: "w1", attempt: 1, startHead: "aaa1111" },
+      { workerUuid: "w2", attempt: 1, startHead: "aaa1111" },
+      { workerUuid: "w2", attempt: 2, startHead: "bbb2222" },
+      { workerUuid: "w3", attempt: 1, startHead: "aaa1111" },
+      { workerUuid: "w3", attempt: 2, startHead: null },
+    ]);
+    expect(groups).toEqual([{ head: "aaa1111", workerUuids: ["w1", "w3"] }, { head: "bbb2222", workerUuids: ["w2"] }]);
+    const text = readonlyHeadSummary(staleEvent, indexOf, groups);
+    expect(text).toContain("aaa1111 (worker 1, worker 3); bbb2222 (worker 2)");
+    // A single HEAD (or a baseSha run: null) writes no divergence line, whatever the events say.
+    expect(readonlyHeadGroups([{ workerUuid: "w1", attempt: 1, startHead: "aaa1111" }, { workerUuid: "w2", attempt: 1, startHead: "aaa1111" }])).toBeNull();
+    expect(readonlyHeadSummary(staleEvent, indexOf, null)).toBe("");
+    // No groups argument (older caller): the last event is still used.
+    expect(readonlyHeadSummary(staleEvent, indexOf)).toContain("aaa1111 (worker 1); bbb2222 (worker 2)");
   });
 });
 

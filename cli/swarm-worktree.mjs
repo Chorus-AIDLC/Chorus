@@ -1056,6 +1056,23 @@ export function createSwarmWorktreeManager(deps = {}) {
   // A foreign lock's pid may be killed only when this host recorded that attempt with that pid.
   const isRecordedAttempt = (attemptUuid, pid) =>
     (deps.store?.list?.(deps.agentUuid ?? null) ?? []).some((e) => e.attemptUuid === attemptUuid && e.pid === pid);
+  // A cleanup that found a worktree `in_use` (held by a local attempt) retries ONCE when this
+  // manager's lock on that path is released: path -> { runUuid, rest }. The retry goes through
+  // `deps.scheduleCleanup(runUuid)` (the daemon's coalesced per-run pass) when wired, else this
+  // manager's own `cleanup`. Idempotent: the pass re-reads the server state.
+  const retryOnRelease = new Map();
+  const releasedLock = (path) => {
+    const pending = retryOnRelease.get(path);
+    if (!pending) return;
+    retryOnRelease.delete(path);
+    setImmediate(() => {
+      Promise.resolve()
+        .then(() => (typeof deps.scheduleCleanup === "function"
+          ? deps.scheduleCleanup(pending.runUuid)
+          : cleanup({ rest: pending.rest, runUuid: pending.runUuid })))
+        .catch((err) => logger.warn(`[Chorus] swarm worktree cleanup retry for ${path} failed: ${err?.message ?? err}`));
+    });
+  };
 
   /**
    * The Waker's `prepareWorktree({ payload, cwd, command })`: resolve the repo, ensure the
@@ -1097,7 +1114,10 @@ export function createSwarmWorktreeManager(deps = {}) {
       /** After a LATE exit (the attempt had already ended, e.g. its executor was revoked): report the branch's final HEAD. */
       reportRetainedHead: (rest) =>
         reportRetainedHeadOf(rest, payload.workerUuid, wt.path, { branch: wt.branch, baseSha: payload.baseSha ?? null }, { logger, ...gitOpts }),
-      cleanup: () => lock.release(),
+      cleanup: () => {
+        lock.release();
+        releasedLock(wt.path);
+      },
     };
   }
 
@@ -1106,8 +1126,11 @@ export function createSwarmWorktreeManager(deps = {}) {
    * every kept one that the server should list as retained. Runs at daemon start, after a
    * `swarm_run_completed` wake and on a `swarm_cleanup` control command for one run
    * (harden-swarm-dispatch-resilience D9; `runUuid` filters the records). A removal whose
-   * report failed stays recorded (`removed_unreported`) and is re-reported next pass. Never
-   * throws; returns per-worktree outcomes.
+   * report failed stays recorded (`removedUnreported`): later passes ONLY re-send `removed`
+   * (the path is never inspected or removed again — it may hold another worktree by then) and
+   * drop the record once the server takes it (`ok: true`) or already says `removed`. A tree
+   * found `in_use` by a local attempt is retried once when that attempt releases its lock.
+   * Never throws; returns per-worktree outcomes.
    *
    * @param {{ rest: { getRun: (runUuid: string) => Promise<any>, reportWorktree?: (workerUuid: string, body: object) => Promise<any> },
    *   runUuid?: string|null }} params
@@ -1122,14 +1145,30 @@ export function createSwarmWorktreeManager(deps = {}) {
       try {
         if (!runs.has(record.runUuid)) runs.set(record.runUuid, await rest.getRun(record.runUuid));
         const result = runs.get(record.runUuid);
+        const run = result?.ok ? result.data : null;
+        const worker = run?.workers?.find?.((w) => w.uuid === record.workerUuid);
+        const state = worker?.worktreeState ?? null;
+        if (record.removedUnreported) {
+          // Already removed by an earlier pass: never touch the path again, only the report.
+          if (state === "removed") {
+            dropRecord(store, record);
+            outcomes.push({ ...record, action: "removed" });
+            continue;
+          }
+          const report = await rest.reportWorktree?.(record.workerUuid, { state: "removed" });
+          if (report?.ok === true) {
+            dropRecord(store, record);
+            outcomes.push({ ...record, action: "removed" });
+          } else {
+            outcomes.push({ ...record, action: "removed_unreported" });
+          }
+          continue;
+        }
         if (!result?.ok) {
           // A run the server says is gone (404) can never be marked merged: keep the tree.
           outcomes.push({ ...record, action: "kept", reason: "state_unavailable" });
           continue;
         }
-        const run = result.data;
-        const worker = run?.workers?.find?.((w) => w.uuid === record.workerUuid);
-        const state = worker?.worktreeState ?? null;
         if (!worker) {
           outcomes.push({ ...record, action: "kept", reason: "unknown_worker" });
           continue;
@@ -1146,10 +1185,10 @@ export function createSwarmWorktreeManager(deps = {}) {
           const removal = await removeIfSafe(record.path, { merged: true, repoRoot: record.repoRoot, logger, isRecordedAttempt, ...gitOpts, ...lockOpts });
           if (removal.removed || removal.reason === "missing") {
             const report = await rest.reportWorktree?.(record.workerUuid, { state: "removed" });
-            if (report && report.ok === false) {
+            if (report?.ok !== true) {
               // harden-swarm-dispatch-resilience D9: the tree is gone but the server did not take
-              // the report (network error, server down). Keep the record, marked, so the next pass
-              // (the tree is then `missing`) re-sends `removed`; drop it only after ok: true.
+              // the report (network error, server down, no reporter). Keep the record, marked, so
+              // the next pass only re-sends `removed`; drop it only after ok: true.
               store?.recordWorktree?.({ ...record, removedUnreported: true });
               outcomes.push({ ...record, action: "removed_unreported" });
               continue;
@@ -1159,6 +1198,9 @@ export function createSwarmWorktreeManager(deps = {}) {
             continue;
           }
           if (removal.reason === "in_use") {
+            // Retry once this daemon's attempt releases the lock (a foreign holder is retried by
+            // the next startup / completion / swarm_cleanup pass).
+            retryOnRelease.set(record.path, { runUuid: record.runUuid, rest });
             outcomes.push({ ...record, action: "kept", reason: "in_use" });
             continue;
           }
@@ -1192,4 +1234,10 @@ export function createSwarmWorktreeManager(deps = {}) {
   }
 
   return { prepareWorktree, cleanup };
+}
+
+/** Drop a `removedUnreported` record — only if the path still maps to THAT record (never a newer one). */
+function dropRecord(store, record) {
+  if (typeof store?.removeWorktree !== "function") return;
+  store.removeWorktree(record.path, { onlyIf: (entry) => entry?.removedUnreported === true && entry?.workerUuid === record.workerUuid });
 }

@@ -187,4 +187,16 @@ describe("wait reasons", () => {
     expect(deriveSwarmHealth({ ...listRow, waitingCounts: { executor_offline: 1 }, attentionCount: 1 }, null, NOW))
       .toEqual({ state: "attention", attention: { workerUuid: null, reason: "executor_offline" } });
   });
+
+  it("a list row names the server's attentionReason (the worker actually in attention), not a guess from all waits", () => {
+    // Worker 1 stalled; worker 2 only just started waiting executor_offline (not attention yet).
+    const stalled = worker({ attempts: [attempt({ lastHeartbeatAt: ago(HEARTBEAT_STALL_MS + 5_000) })] });
+    const fresh = waiting({ uuid: "w2", waitReason: "executor_offline", dispatchWaitStartedAt: ago(5_000) });
+    const detail = deriveSwarmHealth({ status: "running", workers: [stalled, fresh] }, online, NOW);
+    expect(detail.attention?.reason).toBe("stalled");
+    const listRow = { status: "running", waitingCounts: { executor_offline: 1 }, attentionCount: 1, attentionReason: "stalled" };
+    expect(deriveSwarmHealth(listRow, null, NOW)).toEqual({ state: "attention", attention: { workerUuid: null, reason: detail.attention!.reason } });
+    // An unknown reason from a newer server falls back to the old guess.
+    expect(deriveSwarmHealth({ ...listRow, attentionReason: "future" }, null, NOW).attention?.reason).toBe("executor_offline");
+  });
 });

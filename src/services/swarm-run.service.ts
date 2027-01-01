@@ -99,7 +99,7 @@ import {
   type SwarmWaitReason,
   type SwarmWaitingCounts,
 } from "@/services/swarm-run.types";
-import { waitAttention } from "@/components/swarm/swarm-health";
+import { deriveWorkerState, type AttentionReason, type ConnectionLike } from "@/components/swarm/swarm-health";
 
 export * from "@/services/swarm-run.types";
 export { resolveSwarmOwner } from "@/services/swarm-owner.service";
@@ -2263,11 +2263,38 @@ export interface ReadonlyHeadWarning {
   payload: unknown;
 }
 
+/** A group of workers whose latest attempt started on the same HEAD. */
+export interface ReadonlyHeadGroup {
+  head: string;
+  workerUuids: string[];
+}
+
+/**
+ * D8: every worker's LATEST reported start HEAD, grouped by HEAD — regrouped from the attempts
+ * (never from the last divergence event, which only names the workers known when it was
+ * written). Null when fewer than two distinct HEADs were read.
+ */
+export function readonlyHeadGroups(attempts: ReadonlyArray<Pick<AttemptRow, "workerUuid" | "attempt" | "startHead">>): ReadonlyHeadGroup[] | null {
+  const latest = new Map<string, string>();
+  for (const attempt of [...attempts].sort((a, b) => a.attempt - b.attempt)) {
+    if (attempt.startHead) latest.set(attempt.workerUuid, attempt.startHead);
+  }
+  const groups = new Map<string, string[]>();
+  for (const [workerUuid, head] of latest) groups.set(head, [...(groups.get(head) ?? []), workerUuid]);
+  return groups.size > 1 ? [...groups].map(([head, workerUuids]) => ({ head, workerUuids })) : null;
+}
+
 /**
  * harden-swarm-dispatch-resilience D8: the completion wake's HEAD-drift lines, so the main agent
- * can weigh read-only results that read different code. Empty when nothing drifted.
+ * can weigh read-only results that read different code. Empty when nothing drifted. `groups`
+ * (from {@link readonlyHeadGroups}) is the divergence source; without it (older callers) the
+ * last `readonly_head_divergence` event is used.
  */
-export function readonlyHeadSummary(warnings: readonly ReadonlyHeadWarning[], indexOf: ReadonlyMap<string, number>): string {
+export function readonlyHeadSummary(
+  warnings: readonly ReadonlyHeadWarning[],
+  indexOf: ReadonlyMap<string, number>,
+  groups?: ReadonlyArray<ReadonlyHeadGroup> | null,
+): string {
   const worker = (uuid: unknown) => (typeof uuid === "string" && indexOf.has(uuid) ? `worker ${indexOf.get(uuid)}` : "a worker");
   const lines: string[] = [];
   for (const warning of warnings) {
@@ -2277,9 +2304,11 @@ export function readonlyHeadSummary(warnings: readonly ReadonlyHeadWarning[], in
     }
   }
   const divergence = warnings.filter((w) => w.type === "readonly_head_divergence").at(-1);
-  const heads = Array.isArray((divergence?.payload as { heads?: unknown } | undefined)?.heads)
-    ? ((divergence!.payload as { heads: Array<{ head?: unknown; workerUuids?: unknown }> }).heads)
-    : [];
+  const heads: ReadonlyArray<{ head?: unknown; workerUuids?: unknown }> = groups !== undefined
+    ? groups ?? []
+    : Array.isArray((divergence?.payload as { heads?: unknown } | undefined)?.heads)
+      ? ((divergence!.payload as { heads: Array<{ head?: unknown; workerUuids?: unknown }> }).heads)
+      : [];
   if (heads.length > 1) {
     lines.push(`workers read different commits (no baseSha set): ${heads.map((h) =>
       `${String(h.head)} (${(Array.isArray(h.workerUuids) ? h.workerUuids : []).map(worker).join(", ")})`).join("; ")}`);
@@ -2340,7 +2369,7 @@ export async function deliverCompletion(
     });
     return { delivered: false, wakeNotificationUuid };
   }
-  const [workers, project, title, name, headWarnings] = await Promise.all([
+  const [workers, project, title, name, headWarnings, headAttempts] = await Promise.all([
     prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, select: { status: true, uuid: true, index: true } }),
     prisma.project.findFirst({ where: { uuid: run.projectUuid, companyUuid }, select: { name: true } }),
     targetTitle(companyUuid, run.targetType, run.targetUuid),
@@ -2352,9 +2381,18 @@ export async function deliverCompletion(
         select: { type: true, payload: true },
       })
       : Promise.resolve([]),
+    run.mode === "readonly" && !run.baseSha
+      ? prisma.swarmAttempt.findMany({ where: { runUuid, companyUuid }, select: { workerUuid: true, attempt: true, startHead: true } })
+      : Promise.resolve([]),
   ]);
   const usage = await computeUsage(companyUuid, run);
-  const headLines = readonlyHeadSummary(headWarnings as ReadonlyHeadWarning[], new Map(workers.map((w) => [w.uuid, w.index])));
+  // With a baseSha there is no divergence (mismatch lines only); without one, regroup every
+  // worker's latest HEAD from the attempts.
+  const headLines = readonlyHeadSummary(
+    headWarnings as ReadonlyHeadWarning[],
+    new Map(workers.map((w) => [w.uuid, w.index])),
+    run.mode === "readonly" ? (run.baseSha ? null : readonlyHeadGroups(headAttempts)) : undefined,
+  );
   const base = {
     companyUuid,
     projectUuid: run.projectUuid,
@@ -2925,27 +2963,83 @@ export async function emitSwarmSessionUsageChanged(companyUuid: string, sessionI
 }
 
 /** The worker fields the I-3 list aggregation reads (`waitingCounts` / `attentionCount`). */
-type WaitAggregateRow = { status: string } & Partial<Pick<WorkerRow, "waitReason" | "dispatchWaitStartedAt">>;
+type WaitAggregateRow = { status: string } & Partial<Pick<WorkerRow, "uuid" | "index" | "currentAttempt" | "waitReason" | "dispatchWaitStartedAt">>;
+
+/** The attempt fields the aggregation reads to see a started worker's stalled heartbeat / offline connection. */
+type AggregateAttempt = Pick<AttemptRow, "workerUuid" | "attempt" | "status" | "ackAt" | "lastHeartbeatAt" | "connectionUuid">;
+
+/**
+ * The list-row attention reason: the reason of the FIRST worker (by index) in attention — the
+ * same worker and reason the detail's `deriveSwarmHealth` names. Optional for an older client.
+ */
+export interface SwarmListAttention {
+  attentionReason?: AttentionReason | null;
+}
+
+interface WaitAggregates extends SwarmListAttention {
+  waitingCounts: SwarmWaitingCounts;
+  attentionCount: number;
+}
 
 /**
  * harden-swarm-dispatch-resilience I-3: undispatched workers per wait reason, and the workers
- * whose derived state is attention without attempt data (the same `waitAttention` rule as the
- * client's `deriveWorkerState`): queued workers never count.
+ * whose derived state is attention — the client's own `deriveWorkerState` on each worker with
+ * its attempts and connections, so a started worker whose heartbeat stalled (or whose
+ * connection is offline) counts like in the detail, and queued workers never count.
+ * `attentionReason` is the reason of the first worker in attention in index order.
  */
-function waitAggregates(workers: ReadonlyArray<WaitAggregateRow>, now: number = Date.now()): { waitingCounts: SwarmWaitingCounts; attentionCount: number } {
+function waitAggregates(
+  workers: ReadonlyArray<WaitAggregateRow>,
+  attempts: ReadonlyArray<AggregateAttempt> = [],
+  connections: readonly ConnectionLike[] | null = null,
+  now: number = Date.now(),
+): WaitAggregates {
   const waitingCounts: SwarmWaitingCounts = { queued: 0, executor_offline: 0, main_place_pending: 0, exit_confirm: 0 };
   let attentionCount = 0;
-  for (const worker of workers) {
-    if (worker.status !== "pending" && worker.status !== "retrying") continue;
+  let attentionReason: AttentionReason | null = null;
+  const byWorker = new Map<string, AggregateAttempt[]>();
+  for (const attempt of attempts) byWorker.set(attempt.workerUuid, [...(byWorker.get(attempt.workerUuid) ?? []), attempt]);
+  const ordered = [...workers].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+  for (const worker of ordered) {
     const reason = worker.waitReason ?? null;
-    if (reason && (SWARM_WAIT_REASONS as readonly string[]).includes(reason)) waitingCounts[reason as SwarmWaitReason]++;
-    const dispatchWaitStartedAt = worker.dispatchWaitStartedAt ? worker.dispatchWaitStartedAt.toISOString() : null;
-    if (waitAttention({ status: worker.status, waitReason: reason, dispatchWaitStartedAt }, now)) attentionCount++;
+    if ((worker.status === "pending" || worker.status === "retrying") && reason && (SWARM_WAIT_REASONS as readonly string[]).includes(reason)) {
+      waitingCounts[reason as SwarmWaitReason]++;
+    }
+    const view = {
+      status: worker.status,
+      currentAttempt: worker.currentAttempt ?? 0,
+      waitReason: reason,
+      dispatchWaitStartedAt: worker.dispatchWaitStartedAt ? worker.dispatchWaitStartedAt.toISOString() : null,
+      attempts: (worker.uuid ? byWorker.get(worker.uuid) ?? [] : []).map((attempt) => ({
+        attempt: attempt.attempt,
+        status: attempt.status,
+        ackAt: iso(attempt.ackAt),
+        lastHeartbeatAt: iso(attempt.lastHeartbeatAt),
+        connectionUuid: attempt.connectionUuid,
+      })),
+    } as unknown as Parameters<typeof deriveWorkerState>[0];
+    const health = deriveWorkerState(view, connections, now);
+    if (health.state !== "attention" || !health.reason) continue;
+    attentionCount++;
+    attentionReason ??= health.reason;
   }
-  return { waitingCounts, attentionCount };
+  return { waitingCounts, attentionCount, attentionReason };
 }
 
-function toRunDTO(run: RunRow, workers: ReadonlyArray<WaitAggregateRow>): SwarmRunDTO {
+/** Presence of the connections the active attempts run on (the client's `ConnectionLike`). */
+async function attemptConnections(attempts: ReadonlyArray<AggregateAttempt>): Promise<ConnectionLike[]> {
+  const uuids = [...new Set(attempts.map((attempt) => attempt.connectionUuid).filter((uuid): uuid is string => !!uuid))];
+  if (uuids.length === 0) return [];
+  const rows = await prisma.daemonConnection.findMany({ where: { uuid: { in: uuids } }, select: { uuid: true, status: true, lastSeenAt: true } });
+  return rows.map((row) => ({ uuid: row.uuid, effectiveStatus: isEffectivelyOnline(row.status, row.lastSeenAt) ? "online" : "offline" }));
+}
+
+function toRunDTO(
+  run: RunRow,
+  workers: ReadonlyArray<WaitAggregateRow>,
+  attempts: ReadonlyArray<AggregateAttempt> = [],
+  connections: readonly ConnectionLike[] | null = null,
+): SwarmRunDTO & SwarmListAttention {
   return {
     uuid: run.uuid,
     projectUuid: run.projectUuid,
@@ -2985,7 +3079,7 @@ function toRunDTO(run: RunRow, workers: ReadonlyArray<WaitAggregateRow>): SwarmR
     createdAt: run.createdAt.toISOString(),
     updatedAt: run.updatedAt.toISOString(),
     workerCounts: countStatuses(workers),
-    ...waitAggregates(workers),
+    ...waitAggregates(workers, attempts, connections),
   };
 }
 
@@ -3168,9 +3262,12 @@ async function getRunDetail(companyUuid: string, runUuid: string, viewer?: Pick<
       .map((agent) => [agent.uuid, agent.name]),
   );
   const drift = readonlyHeadDrift(run, workers, attempts);
-  const onlineExecutors = await swarmCapableOnline(companyUuid, executors);
+  const [onlineExecutors, connections] = await Promise.all([
+    swarmCapableOnline(companyUuid, executors),
+    attemptConnections(attempts.filter((attempt) => (ACTIVE_ATTEMPT_STATUSES as readonly string[]).includes(attempt.status))),
+  ]);
   return {
-    ...toRunDTO(run, workers),
+    ...toRunDTO(run, workers, attempts, connections),
     workers: workers.map((worker) => ({
       ...toWorkerDTO(worker, attempts, agentNames, teamRoles),
       executorOnline: onlineExecutors.has(worker.executorAgentUuid),
@@ -3208,10 +3305,18 @@ export async function listRunsForIdea(auth: AuthContext, ideaUuid: string): Prom
   const runs = await prisma.swarmRun.findMany({
     where: { companyUuid: auth.companyUuid, rootIdeaUuid: ideaUuid },
     orderBy: [{ createdAt: "desc" }, { uuid: "desc" }],
-    include: { workers: { select: { status: true, waitReason: true, dispatchWaitStartedAt: true } } },
+    include: { workers: { select: { uuid: true, index: true, status: true, currentAttempt: true, waitReason: true, dispatchWaitStartedAt: true } } },
     take: MAX_RUNS_PER_IDEA,
   });
   if (runs.length === 0) return [];
+  // I-3: the live runs' active attempts (and their connections), so a started worker whose
+  // heartbeat stalled counts toward `attentionCount` like in the detail.
+  const liveRuns = runs.filter((run) => run.status === "running").map((run) => run.uuid);
+  const activeAttempts = liveRuns.length === 0 ? [] : await prisma.swarmAttempt.findMany({
+    where: { companyUuid: auth.companyUuid, runUuid: { in: liveRuns }, status: { in: [...ACTIVE_ATTEMPT_STATUSES] } },
+    select: { runUuid: true, workerUuid: true, attempt: true, status: true, ackAt: true, lastHeartbeatAt: true, connectionUuid: true },
+  });
+  const connections = await attemptConnections(activeAttempts);
   const idsOf = (type: string) => [...new Set(runs.filter((run) => run.targetType === type).map((run) => run.targetUuid))];
   const [tasks, proposals, ideas, usages] = await Promise.all([
     idsOf("task").length > 0
@@ -3231,7 +3336,7 @@ export async function listRunsForIdea(auth: AuthContext, ideaUuid: string): Prom
     ...ideas.map((row) => [`idea:${row.uuid}`, row.title] as [string, string]),
   ]);
   return runs.map(({ workers, ...run }) => ({
-    ...toRunDTO(run as RunRow, workers),
+    ...toRunDTO(run as RunRow, workers, activeAttempts.filter((attempt) => attempt.runUuid === run.uuid), connections),
     targetTitle: titles.get(`${run.targetType}:${run.targetUuid}`) ?? null,
     usage: usages.get(run.uuid)?.total ?? emptyUsage(),
   }));

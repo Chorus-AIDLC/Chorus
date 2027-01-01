@@ -1580,6 +1580,108 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
         expect(failed.payload).toMatchObject({ executorAgentUuid: bUuid, waitReason: "executor_offline", deadline: "grace" });
       });
 
+      describe("review fixes: sweep fairness, waitSeq CAS, list attention", () => {
+        /**
+         * `n` live runs of an agent with no daemon (stable executor_offline waits: they never lock
+         * or bump `updatedAt`), each with one pending worker, with the lowest uuids and the oldest
+         * `updatedAt` — under the old `updatedAt`-first window of 200 they always came first.
+         */
+        async function offlineFillers(n: number, over: { waitReason?: string | null; prefix?: string } = {}) {
+          const ghost = (await db.agent.create({ data: { companyUuid, name: "Ghost", ownerUuid: userUuid, roles: ["developer_agent"], permissions: [] } })).uuid;
+          const old = new Date(Date.now() - 24 * 3600 * SEC);
+          const uuids: string[] = [];
+          const batch = Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0");
+          for (let i = 0; i < n; i++) {
+            const uuid = `${over.prefix ?? "00000000"}-${batch}-4000-8000-${String(i).padStart(12, "0")}`;
+            uuids.push(uuid);
+            await db.swarmRun.create({ data: {
+              uuid, companyUuid, projectUuid, targetType: "task", targetUuid: taskUuid, rootIdeaUuid: ideaUuid,
+              mainAgentUuid: ghost, mainSessionId: `task:${taskUuid}`, createdByType: "user", createdByUuid: userUuid,
+              mode: "readonly", status: "running", goal: "filler", maxWorkers: 1, workerTimeoutSec: 600, dispatchWaitSec: 100_000,
+              candidateAgentUuids: [ghost],
+              workers: { create: [{
+                companyUuid, index: 1, goal: "w", input: {}, expectedOutput: "o", status: "pending", executorAgentUuid: ghost,
+                waitReason: over.waitReason === undefined ? "executor_offline" : over.waitReason,
+                dispatchWaitStartedAt: old, offlineSince: null,
+              }] },
+            } });
+          }
+          await db.$executeRawUnsafe(`UPDATE "SwarmRun" SET "updatedAt" = $1 WHERE "uuid" = ANY($2::text[])`, old, uuids);
+          return uuids;
+        }
+
+        it("with >200 live runs, a delegated retry whose executor reconnected before its deadline is dispatched, not timed out", async () => {
+          await offlineFillers(205);
+          const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
+          const a2 = await attemptOf(run.uuid, 2);
+          await db.daemonConnection.update({ where: { uuid: bConnection }, data: { status: "offline" } });
+          await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true });
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "retrying", waitReason: "executor_offline" });
+          // B came back, but the stored reason still says offline and the grace has passed: the
+          // worker is a timeout candidate while its run is outside the 200-run dispatch window.
+          await db.swarmRun.update({ where: { uuid: run.uuid }, data: { goal: run.goal } }); // newest updatedAt
+          dsp.resetSweepDispatchCursor();
+          const now = at(245 * SEC);
+          await seen(now);
+          expect(await dsp.sweepSwarm({ now })).toMatchObject({ waitTimeouts: 0 });
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", currentAttempt: 2 });
+        }, 120_000);
+
+        it("stable-offline runs cannot starve others: the rotating window reaches every live run", async () => {
+          await offlineFillers(205);
+          const [late] = await offlineFillers(1, { waitReason: null, prefix: "ffffffff" });
+          dsp.resetSweepDispatchCursor();
+          const now = at(10 * SEC);
+          await seen(now);
+          await dsp.sweepSwarm({ now });
+          // 205 stable runs fill the first window; the next tick wraps to the rest.
+          expect((await db.swarmWorker.findFirstOrThrow({ where: { runUuid: late } })).waitReason).toBeNull();
+          await dsp.sweepSwarm({ now });
+          expect((await db.swarmWorker.findFirstOrThrow({ where: { runUuid: late } })).waitReason).toBe("executor_offline");
+        }, 120_000);
+
+        it("waitSeq CAS: a pass whose snapshot predates a newer classification cannot regress waitReason", async () => {
+          const proposed = await svc.proposePlan(agent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+          await db.swarmRun.update({ where: { uuid: proposed.uuid }, data: { maxWorkers: 1 } });
+          await svc.confirmPlan({ ...user }, proposed.uuid, { planVersion: 1, idempotencyKey: key() });
+          const runRow = await db.swarmRun.findUniqueOrThrow({ where: { uuid: proposed.uuid } });
+          // The older pass snapshots the worker while A is offline, classifying executor_offline…
+          await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "offline" } });
+          const stale = await workerOf(proposed.uuid, 2);
+          // …meanwhile a newer pass (A back) records the fresher reason first.
+          await db.daemonConnection.update({ where: { uuid: connectionUuid }, data: { status: "online", lastSeenAt: new Date() } });
+          await db.swarmWorker.update({ where: { uuid: stale.uuid }, data: { waitReason: "exit_confirm", waitSeq: stale.waitSeq + 1, dispatchWaitStartedAt: new Date() } });
+          const before = await workerOf(proposed.uuid, 2);
+          await dsp.recordWorkerWaits(runRow, [{ worker: stale, reason: "executor_offline" }], new Date());
+          expect(await workerOf(proposed.uuid, 2)).toMatchObject({ waitReason: "exit_confirm", waitSeq: before.waitSeq });
+          // A pass whose snapshot is current still records its transition.
+          await dsp.recordWorkerWaits(runRow, [{ worker: before, reason: "executor_offline" }], new Date());
+          expect(await workerOf(proposed.uuid, 2)).toMatchObject({ waitReason: "executor_offline", waitSeq: before.waitSeq + 1 });
+        });
+
+        it("a running worker with a stalled heartbeat counts in attentionCount; the list reason matches the detail", async () => {
+          const { deriveSwarmHealth } = await import("@/components/swarm/swarm-health");
+          const proposed = await svc.proposePlan(agent(), { targetType: "task", targetUuid: taskUuid, plan: PLAN });
+          await db.swarmRun.update({ where: { uuid: proposed.uuid }, data: { maxWorkers: 1 } });
+          await svc.confirmPlan({ ...user }, proposed.uuid, { planVersion: 1, idempotencyKey: key() });
+          const a1 = await attemptOf(proposed.uuid, 1);
+          await dsp.receivedAttempt(agent(), a1.uuid, { connectionUuid });
+          await ack(a1.uuid);
+          // Worker 1 runs with a stalled heartbeat; worker 2 only just started waiting executor_offline
+          // (within the grace — not attention) — the old list guess named executor_offline.
+          await db.swarmAttempt.update({ where: { uuid: a1.uuid }, data: { lastHeartbeatAt: new Date(Date.now() - 10 * MIN), ackAt: new Date(Date.now() - 11 * MIN) } });
+          await db.swarmWorker.update({ where: { uuid: (await workerOf(proposed.uuid, 2)).uuid }, data: { waitReason: "executor_offline", dispatchWaitStartedAt: new Date(), offlineSince: new Date() } });
+          const [listed] = (await svc.listRunsForIdea({ ...user }, ideaUuid)).filter((r) => r.uuid === proposed.uuid);
+          expect(listed).toMatchObject({ attentionCount: 1, attentionReason: "stalled", waitingCounts: { executor_offline: 1 } });
+          const detail = await svc.getRun({ ...user }, proposed.uuid);
+          const online = [{ uuid: connectionUuid, effectiveStatus: "online" }];
+          const fromDetail = deriveSwarmHealth(detail, online);
+          const fromList = deriveSwarmHealth({ ...listed, workers: undefined });
+          expect(fromDetail.attention?.reason).toBe("stalled");
+          expect(fromList).toEqual({ state: "attention", attention: { workerUuid: null, reason: fromDetail.attention!.reason } });
+        });
+      });
+
       it("a read-only retry pinned to cwd1 waits instead of moving to cwd2", async () => {
         const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
         const a2 = await attemptOf(run.uuid, 2);
