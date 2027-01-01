@@ -1394,6 +1394,10 @@ model SwarmWorkerCredential {
   workerUuid  String
   attempt     Int
   agentUuid   String
+  // Owners at issue: the executor's (`agentUuid`) and the run's main agent's. Owner-scoped
+  // revocations match these, so reassigning an agent to a new owner never escapes one.
+  agentOwnerUuid     String?
+  mainAgentOwnerUuid String?
   tokenHash   String    @unique
   tokenPrefix String
   expiresAt   DateTime
