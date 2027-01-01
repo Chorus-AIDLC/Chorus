@@ -790,5 +790,29 @@
   "ok": true,
   "detail": "{\"item\":\"Swarm · Needs attention 0/3\",\"shadow\":\"rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgb(177, 168, 160) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px\",\"ringRgb\":\"rgb(177, 168, 160)\",\"menuBg\":\"rgb(41, 38, 35)\",\"itemBg\":\"rgb(63, 58, 55)\",\"vsMenu\":\"6.43\",\"vsItem\":\"4.80\"}",
   "source": "e2e-focus.mjs"
+ },
+ {
+  "name": "light: focus ring on the Swarm item (browser)",
+  "ok": true,
+  "detail": "{\"item\":\"Swarm · Needs attention 0/3\",\"ring\":\"rgb(107, 107, 107)\",\"vsMenu\":\"5.33\",\"vsItem\":\"4.80\"}",
+  "source": "e2e-focus2.mjs (after Leo fixes)"
+ },
+ {
+  "name": "light: focus stays on the Swarm item while its progress text changes",
+  "ok": true,
+  "detail": "{\"before\":\"Swarm · Needs attention 0/3\",\"after\":{\"t\":\"Swarm · Finishing 0/3\",\"role\":\"menuitem\",\"hl\":true},\"cancel\":true}",
+  "source": "e2e-focus2.mjs (after Leo fixes)"
+ },
+ {
+  "name": "dark: focus ring on the Swarm item (browser)",
+  "ok": true,
+  "detail": "{\"item\":\"Swarm · Needs attention 0/3\",\"ring\":\"rgb(177, 168, 160)\",\"vsMenu\":\"6.43\",\"vsItem\":\"4.80\"}",
+  "source": "e2e-focus2.mjs (after Leo fixes)"
+ },
+ {
+  "name": "dark: focus stays on the Swarm item while its progress text changes",
+  "ok": true,
+  "detail": "{\"before\":\"Swarm · Needs attention 0/3\",\"after\":{\"t\":\"Swarm · Finishing 0/3\",\"role\":\"menuitem\",\"hl\":true},\"cancel\":true}",
+  "source": "e2e-focus2.mjs (after Leo fixes)"
  }
 ]

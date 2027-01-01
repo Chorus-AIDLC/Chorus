@@ -64,6 +64,12 @@ This folder holds the evidence for idea `e8398f41` (PR #673), covering tasks `73
 
 - Keyboard focus ring, read from computed styles in the browser: a 2px inset ring. Light `rgb(107,107,107)`: 5.33:1 against the menu and 4.80:1 against the focused item. Dark `rgb(177,168,160)`: 6.43:1 and 4.80:1. Screenshots: `screenshots/focus-ring-*`. Script: `rig/e2e-focus.mjs`.
 
+- After Leo's external-review fixes (task ef58721f), re-checked in the browser on an isolated :8637 server built from the merged branch. In each theme, a fresh run was seeded and the Swarm item in the Actions menu was keyboard-focused:
+  - the focus ring shows: light `rgb(107,107,107)`, 5.33:1 against the menu and 4.80:1 against the item; dark `rgb(177,168,160)`, 6.43:1 and 4.80:1;
+  - while the menu was open and focused, every live worker was cancelled through the API; the item's text changed from "Needs attention 0/3" to "Finishing 0/3", and focus stayed on the same highlighted item.
+
+  Screenshots: `screenshots/focus2-*-before|after`. Script: `rig/e2e-focus2.mjs`.
+
 ## Known gaps
 
 - **Two stale failures in `results.json`:** two checks from the first scripted pass (`e2e-results.json`) are recorded as failures. The isolated server's sweeper had moved those heartbeat-less seeded runs on before the check. The same states were re-checked live and passed (see the queued and attention rows above).
