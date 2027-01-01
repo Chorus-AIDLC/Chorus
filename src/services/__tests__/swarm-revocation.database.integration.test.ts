@@ -727,6 +727,42 @@ describe("swarm executor revocation on a real database", () => {
     }
   });
 
+  // ===== Conditional cancel ("Cancel plan" never interrupts a run another editor confirmed) =====
+
+  it("cancel with expected pending_confirmation + planVersion conflicts and cancels nothing once the run is running (service + route)", async () => {
+    const { POST: cancelPost } = await import("@/app/api/swarm-runs/[uuid]/cancel/route");
+    const issued = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "main" });
+    const post = (runUuid: string, body: unknown) => cancelPost(rest(`/api/swarm-runs/${runUuid}/cancel`, issued.key, body), { params: Promise.resolve({ uuid: runUuid }) });
+    const expected = { expectedStatus: "pending_confirmation", expectedPlanVersion: 1 };
+
+    const confirmedMeanwhile = await propose();
+    await svc.confirmPlan(owner(), confirmedMeanwhile.uuid, { planVersion: 1, idempotencyKey: key() });
+    await expect(svc.cancelRun(owner(), confirmedMeanwhile.uuid, expected)).rejects.toMatchObject({ swarmCode: "stale_plan_version", status: 409 });
+    const response = await post(confirmedMeanwhile.uuid, expected);
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toMatchObject({ code: "stale_plan_version" });
+    const stored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: confirmedMeanwhile.uuid } });
+    expect(stored).toMatchObject({ status: "running", cancelReason: null });
+    expect((await workers(confirmedMeanwhile.uuid)).map((worker) => worker.status)).toEqual(["dispatched", "dispatched"]);
+    expect(await events(confirmedMeanwhile.uuid, "cancelled")).toHaveLength(0);
+    expect(await db.swarmWorkerCredential.count({ where: { runUuid: confirmedMeanwhile.uuid, revokedAt: null } })).toBe(2);
+
+    // A newer plan version than the one shown also conflicts; the matching one cancels.
+    const edited = await propose();
+    await db.swarmRun.update({ where: { uuid: edited.uuid }, data: { planVersion: 2 } });
+    expect((await post(edited.uuid, expected)).status).toBe(409);
+    expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: edited.uuid } })).status).toBe("pending_confirmation");
+    expect((await post(edited.uuid, { ...expected, expectedPlanVersion: "2" })).status).toBe(400);
+    const cancelled = await post(edited.uuid, { ...expected, expectedPlanVersion: 2 });
+    expect(cancelled.status).toBe(200);
+    expect((await cancelled.json()).data).toMatchObject({ status: "cancelled" });
+    // Already cancelled: an idempotent success.
+    expect((await post(edited.uuid, { ...expected, expectedPlanVersion: 2 })).status).toBe(200);
+    // No precondition: the unconditional run cancel is unchanged.
+    expect((await post(confirmedMeanwhile.uuid, {})).status).toBe(200);
+    expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: confirmedMeanwhile.uuid } })).status).toBe("cancelled");
+  });
+
   it("concurrent requests after a delegate loses access terminate and interrupt its attempt only once", async () => {
     const run = await startRun();
     const [, worker] = await workers(run.uuid);

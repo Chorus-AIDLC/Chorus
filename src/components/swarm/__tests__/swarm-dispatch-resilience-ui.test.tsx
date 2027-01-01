@@ -221,7 +221,7 @@ describe("confirm dialog stays on one plan version", () => {
     let version = 3;
     let events = [created];
     handler = (url, init) => {
-      if (url === "/api/swarm-runs/r1") return ok(runDetail({ planVersion: version }));
+      if (url === "/api/swarm-runs/r1") return ok(runDetail({ planVersion: version, lastEventSeq: events.length }));
       if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events, lastSeq: events.length });
       if (url.startsWith("/api/swarm-runs/eligibility")) return ok({ eligible: true, connection: null });
       if (url === "/api/swarm-runs/r1/confirm" && init?.method === "POST") return ok(runDetail({ status: "running" }));
@@ -244,7 +244,7 @@ describe("confirm dialog stays on one plan version", () => {
   it("a stale_plan_version rejection refreshes the dialog and asks for a review", async () => {
     let version = 3;
     handler = (url, init) => {
-      if (url === "/api/swarm-runs/r1") return ok(runDetail({ planVersion: version }));
+      if (url === "/api/swarm-runs/r1") return ok(runDetail({ planVersion: version, lastEventSeq: 1 }));
       if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [created], lastSeq: 1 });
       if (url.startsWith("/api/swarm-runs/eligibility")) return ok({ eligible: true, connection: null });
       if (url === "/api/swarm-runs/r1/confirm" && init?.method === "POST") {
@@ -260,5 +260,64 @@ describe("confirm dialog stays on one plan version", () => {
     expect(await screen.findByText("Plan v5")).toBeTruthy();
     expect(screen.getByTestId("swarm-plan-dialog")).toBeTruthy();
     expect(confirmBodies()[0]).toMatchObject({ planVersion: 3 });
+  });
+
+  it("confirm stays disabled with Retry while events fail to load or lag behind lastEventSeq", async () => {
+    let mode: "fail" | "behind" | "ok" = "fail";
+    handler = (url, init) => {
+      if (url === "/api/swarm-runs/r1") return ok(runDetail({ planVersion: 4, lastEventSeq: 2 }));
+      if (url.startsWith("/api/swarm-runs/r1/events")) {
+        if (mode === "fail") return { status: 500, body: { success: false, error: { code: "internal", message: "down" } } };
+        const events = mode === "behind" ? [created] : [created, moved];
+        return ok({ events, lastSeq: events.length });
+      }
+      if (url.startsWith("/api/swarm-runs/eligibility")) return ok({ eligible: true, connection: null });
+      if (url === "/api/swarm-runs/r1/confirm" && init?.method === "POST") return ok(runDetail({ status: "running" }));
+    };
+    renderDialog();
+    fireEvent.click(screen.getByText("open-confirm"));
+    expect(await screen.findByText("Plan v4")).toBeTruthy();
+    const confirm = () => screen.getByTestId("swarm-plan-confirm") as HTMLButtonElement;
+    const retry = await screen.findByTestId("swarm-plan-events-retry");
+    expect(retry.textContent).toContain(en.swarm.plan.eventsBehind);
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(confirm());
+    // Retry with a replay that is still behind lastEventSeq: still disabled.
+    mode = "behind";
+    fireEvent.click(within(retry).getByRole("button", { name: en.swarm.ux.retry }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => String(u).startsWith("/api/swarm-runs/r1/events")).length).toBeGreaterThanOrEqual(2));
+    expect(screen.getByTestId("swarm-plan-events-retry")).toBeTruthy();
+    expect(confirm().disabled).toBe(true);
+    // Caught up: the change list renders and confirm is enabled.
+    mode = "ok";
+    fireEvent.click(within(screen.getByTestId("swarm-plan-events-retry")).getByRole("button", { name: en.swarm.ux.retry }));
+    await waitFor(() => expect(screen.queryByTestId("swarm-plan-events-retry")).toBeNull());
+    expect((await screen.findByTestId("swarm-reconfirm-change")).textContent).toBe("Worker 2: Ada → Bea");
+    expect(confirm().disabled).toBe(false);
+    expect(confirmBodies()).toHaveLength(0);
+    fireEvent.click(confirm());
+    await waitFor(() => expect(confirmBodies()).toEqual([expect.objectContaining({ planVersion: 4 })]));
+  });
+
+  it("Cancel plan is conditional on pending_confirmation + the shown version; a mismatch says the plan changed", async () => {
+    let version = 3;
+    handler = (url, init) => {
+      if (url === "/api/swarm-runs/r1") return ok(runDetail({ planVersion: version, lastEventSeq: 1 }));
+      if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [created], lastSeq: 1 });
+      if (url.startsWith("/api/swarm-runs/eligibility")) return ok({ eligible: true, connection: null });
+      if (url === "/api/swarm-runs/r1/cancel" && init?.method === "POST") {
+        version = 4;
+        return { status: 409, body: { success: false, error: { code: "stale_plan_version", message: "The run is running" } } };
+      }
+    };
+    renderDialog();
+    fireEvent.click(screen.getByText("open-confirm"));
+    expect(await screen.findByText("Plan v3")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("swarm-plan-cancel"));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: en.swarm.plan.cancelPlan }));
+    expect((await screen.findByTestId("swarm-plan-error")).textContent).toBe(en.swarm.plan.cancelStale);
+    const bodies = fetchMock.mock.calls.filter(([u, i]) => String(u) === "/api/swarm-runs/r1/cancel" && i?.method === "POST").map(([, i]) => JSON.parse(String(i!.body)));
+    expect(bodies).toEqual([{ expectedStatus: "pending_confirmation", expectedPlanVersion: 3 }]);
+    expect(await screen.findByText("Plan v4")).toBeTruthy();
   });
 });

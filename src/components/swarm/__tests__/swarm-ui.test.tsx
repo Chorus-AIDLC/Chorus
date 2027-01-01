@@ -504,11 +504,12 @@ describe("SwarmPlanDialog (start)", () => {
 describe("SwarmPlanDialog (confirm)", () => {
   it("shows the full shared plan summary and surfaces a stale-version error", async () => {
     const pending = runDetail({
-      status: "pending_confirmation", planVersion: 3, createdByType: "agent", workerBudgetUsd: 1.25,
+      status: "pending_confirmation", planVersion: 3, createdByType: "agent", workerBudgetUsd: 1.25, lastEventSeq: 0,
       workers: [worker({ status: "pending", attempts: [], currentAttempt: 0 }), worker({ uuid: "w2", index: 2, goal: "Audit B", status: "pending", attempts: [], currentAttempt: 0 })],
     });
     handler = (url, init) => {
       if (url === "/api/swarm-runs/r1") return ok(pending);
+      if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [], lastSeq: 0 });
       if (url.includes("/eligibility")) return ok(eligibility());
       if (url.endsWith("/confirm") && init?.method === "POST") {
         expect(JSON.parse(String(init.body))).toMatchObject({ planVersion: 3 });

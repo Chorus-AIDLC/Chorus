@@ -2879,6 +2879,8 @@
       "start": "Start swarm",
       "confirm": "Confirm and start",
       "cancelPlan": "Cancel plan",
+      "cancelStale": "The plan changed (it may have been confirmed meanwhile), so it was not cancelled. Review it again.",
+      "eventsBehind": "The plan history did not fully load, so a change you must re-confirm may be missing. Retry before confirming.",
       "close": "Close",
       "started": "Swarm started",
       "confirmed": "Swarm plan confirmed",

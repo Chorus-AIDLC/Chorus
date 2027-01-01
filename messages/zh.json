@@ -2879,6 +2879,8 @@
       "start": "启动 Swarm",
       "confirm": "确认并启动",
       "cancelPlan": "取消计划",
+      "cancelStale": "计划已发生变化（可能已被他人确认），因此未取消。请重新查看。",
+      "eventsBehind": "计划历史未完整加载，可能缺少需要重新确认的变更。请先重试再确认。",
       "close": "关闭",
       "started": "Swarm 已启动",
       "confirmed": "Swarm 计划已确认",

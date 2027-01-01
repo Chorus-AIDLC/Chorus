@@ -161,11 +161,39 @@ export function confirmSwarmRun(runUuid: string, planVersion: number, idempotenc
   return call<SwarmRunDetailDTO>(`/api/swarm-runs/${encodeURIComponent(runUuid)}/confirm`, json({ planVersion, idempotencyKey }));
 }
 
+/** Cancel one worker, or the whole run (no precondition). */
 export function cancelSwarmRun(runUuid: string, workerUuid?: string) {
   return call<SwarmRunDetailDTO>(
     `/api/swarm-runs/${encodeURIComponent(runUuid)}/cancel`,
     json(workerUuid ? { workerUuid } : {}),
   );
+}
+
+/**
+ * "Cancel plan": cancel the run only while it is still `pending_confirmation` at the plan
+ * version shown. Once another editor confirmed it (or saved a newer version) the server
+ * answers `stale_plan_version` and the running run is left alone.
+ */
+export function cancelSwarmPlan(runUuid: string, planVersion: number) {
+  return call<SwarmRunDetailDTO>(
+    `/api/swarm-runs/${encodeURIComponent(runUuid)}/cancel`,
+    json({ expectedStatus: "pending_confirmation", expectedPlanVersion: planVersion }),
+  );
+}
+
+/**
+ * Whether the replayed events reach the run's `lastEventSeq`. The re-confirm prompt is derived
+ * from the event log, so a plan must not be confirmed from a failed or lagging replay.
+ */
+export function swarmEventsCaughtUp(
+  run: { lastEventSeq?: number | null },
+  events: ReadonlyArray<{ seq: number }>,
+  loaded: boolean,
+): boolean {
+  if (!loaded) return false;
+  let last = 0;
+  for (const event of events) if (event.seq > last) last = event.seq;
+  return last >= (run.lastEventSeq ?? 0);
 }
 
 /**
