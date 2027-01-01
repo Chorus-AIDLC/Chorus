@@ -60,6 +60,10 @@ This folder holds the evidence for idea `e8398f41` (PR #673), covering tasks `73
   - Eligibility Retry works by keyboard and by touch (Pixel 7 emulation).
   - On iPhone 13, in en and zh with long agent names, the Actions sheet entry and the run sheet stay within the viewport, with no console errors.
 
+## Full-review fixes (fe51d7d7 and later)
+
+- Keyboard focus ring, read from computed styles in the browser: a 2px inset ring. Light `rgb(107,107,107)`: 5.33:1 against the menu and 4.80:1 against the focused item. Dark `rgb(177,168,160)`: 6.43:1 and 4.80:1. Screenshots: `screenshots/focus-ring-*`. Script: `rig/e2e-focus.mjs`.
+
 ## Known gaps
 
 - **Two stale failures in `results.json`:** two checks from the first scripted pass (`e2e-results.json`) are recorded as failures. The isolated server's sweeper had moved those heartbeat-less seeded runs on before the check. The same states were re-checked live and passed (see the queued and attention rows above).

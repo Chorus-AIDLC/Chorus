@@ -2817,7 +2817,7 @@
       "more": "Swarm actions",
       "showAll": "Show all ({count})",
       "showFewer": "Show fewer",
-      "attention": "{count} need attention"
+      "attention": "{count, plural, one {# needs attention} other {# need attention}}"
     },
     "request": {
       "goal": "What should the swarm do?",

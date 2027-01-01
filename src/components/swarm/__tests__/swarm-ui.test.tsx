@@ -679,6 +679,23 @@ describe("SwarmRunsSection", () => {
     await waitFor(() => expect(cancels).toHaveLength(1));
   });
 
+  it("drawer cancel of a pending plan is conditional on the shown version; a confirmed-meanwhile run is left running", async () => {
+    const bodies: unknown[] = [];
+    handler = (url, init) => {
+      if (url.startsWith("/api/swarm-runs?ideaUuid=i1")) return ok([{ ...listItem(), status: "pending_confirmation", planVersion: 4 }]);
+      if (url === "/api/swarm-runs/r1/cancel" && init?.method === "POST") {
+        bodies.push(JSON.parse(String(init.body)));
+        return { ok: false, status: 409, json: async () => ({ success: false, error: { code: "stale_plan_version", message: "stale" } }) } as unknown as Response;
+      }
+      return undefined;
+    };
+    renderShell(<SwarmRunsSection ideaUuid="i1" />);
+    openMenu(await screen.findByTestId("swarm-run-menu"));
+    fireEvent.click(await screen.findByTestId("swarm-run-cancel"));
+    fireEvent.click(await screen.findByTestId("swarm-run-cancel-confirm"));
+    await waitFor(() => expect(bodies).toEqual([{ expectedStatus: "pending_confirmation", expectedPlanVersion: 4 }]));
+  });
+
   it("renders nothing without runs, reloads on swarm_run events, and a row opens the run view", async () => {
     let runs: unknown[] = [];
     handler = (url) => {
@@ -1295,7 +1312,7 @@ describe("Swarm executor presentation", () => {
     expect(row.getAttribute("data-health")).toBe("attention");
     // The bar keeps the real status buckets (2 undispatched = queued); attention is a separate fact.
     expect([...row.querySelectorAll("[data-segment]")].map((s) => s.getAttribute("data-segment"))).toEqual(["queued"]);
-    expect(within(row).getByTestId("swarm-run-usage").textContent).toContain(en.swarm.section.attention.replace("{count}", "1"));
+    expect(within(row).getByTestId("swarm-run-usage").textContent).toContain("1 needs attention");
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/swarm-runs/r1")).toBe(false);
     cleanup();
     await openRun(run);

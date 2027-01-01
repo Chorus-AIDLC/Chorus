@@ -778,5 +778,17 @@
   "ok": true,
   "detail": "{\"t\":\"Use Swarm\",\"hl\":true,\"bg\":\"rgb(63, 58, 55)\",\"fg\":\"rgb(177, 168, 160)\",\"menuBg\":\"rgb(41, 38, 35)\"}",
   "source": "e2e-final-kb.mjs"
+ },
+ {
+  "name": "light: keyboard focus ring on the Swarm item (browser, computed)",
+  "ok": true,
+  "detail": "{\"item\":\"Swarm · Needs attention 0/3\",\"shadow\":\"rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgb(107, 107, 107) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px\",\"ringRgb\":\"rgb(107, 107, 107)\",\"menuBg\":\"rgb(255, 255, 255)\",\"itemBg\":\"rgb(244, 243, 240)\",\"vsMenu\":\"5.33\",\"vsItem\":\"4.80\"}",
+  "source": "e2e-focus.mjs"
+ },
+ {
+  "name": "dark: keyboard focus ring on the Swarm item (browser, computed)",
+  "ok": true,
+  "detail": "{\"item\":\"Swarm · Needs attention 0/3\",\"shadow\":\"rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgb(177, 168, 160) 0px 0px 0px 2px inset, rgba(0, 0, 0, 0) 0px 0px 0px 0px\",\"ringRgb\":\"rgb(177, 168, 160)\",\"menuBg\":\"rgb(41, 38, 35)\",\"itemBg\":\"rgb(63, 58, 55)\",\"vsMenu\":\"6.43\",\"vsItem\":\"4.80\"}",
+  "source": "e2e-focus.mjs"
  }
 ]

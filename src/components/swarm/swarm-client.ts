@@ -161,11 +161,15 @@ export function confirmSwarmRun(runUuid: string, planVersion: number, idempotenc
   return call<SwarmRunDetailDTO>(`/api/swarm-runs/${encodeURIComponent(runUuid)}/confirm`, json({ planVersion, idempotencyKey }));
 }
 
-/** Cancel one worker, or the whole run (no precondition). */
-export function cancelSwarmRun(runUuid: string, workerUuid?: string) {
+/**
+ * Cancel one worker, or the whole run. `expect` makes a whole-run cancel conditional on the
+ * status (and plan version) the user saw: a run another editor confirmed meanwhile answers
+ * `stale_plan_version` instead of being stopped.
+ */
+export function cancelSwarmRun(runUuid: string, workerUuid?: string, expect?: { status: string; planVersion?: number }) {
   return call<SwarmRunDetailDTO>(
     `/api/swarm-runs/${encodeURIComponent(runUuid)}/cancel`,
-    json(workerUuid ? { workerUuid } : {}),
+    json(workerUuid ? { workerUuid } : expect ? { expectedStatus: expect.status, ...(expect.planVersion !== undefined ? { expectedPlanVersion: expect.planVersion } : {}) } : {}),
   );
 }
 

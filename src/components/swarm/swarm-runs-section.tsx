@@ -86,11 +86,19 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
     cancelInFlight.current = true;
     setCancelling(true);
     try {
-      const result = await cancelSwarmRun(cancelRun.uuid);
+      // Conditional on what the drawer showed: a requested / pending plan that another editor
+      // launched or confirmed meanwhile is never stopped from here (stale_plan_version).
+      const expect = cancelRun.status === "pending_confirmation"
+        ? { status: cancelRun.status, planVersion: cancelRun.planVersion }
+        : cancelRun.status === "requested" ? { status: cancelRun.status } : undefined;
+      const result = await cancelSwarmRun(cancelRun.uuid, undefined, expect);
       const requested = cancelRun.status === "requested";
       setCancelRun(null);
       if (result.ok) {
         toast.success(t(requested ? "cancel.requestDone" : "cancel.runDone"));
+        void load();
+      } else if (result.code === "stale_plan_version") {
+        toast.error(t("plan.cancelStale"));
         void load();
       } else {
         toast.error(swarmErrorText(t, result.code));
