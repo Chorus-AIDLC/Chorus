@@ -12,7 +12,7 @@ const D7_MS = BUSY_WINDOWS_MS["7d"];
 type TokenCoverage = "daemon" | "cli_session";
 
 export interface TokenTotals {
-  /** Uncached input for every backend; Codex-family input_tokens has its cached part removed. */
+  /** Uncached input. */
   in: number;
   out: number;
   cacheRead: number;
@@ -37,9 +37,6 @@ export interface AgentTokens {
 
 const emptyTotals = (estUsd: number | null = 0): TokenTotals => ({ in: 0, out: 0, cacheRead: 0, cacheWrite: 0, estUsd });
 
-// Backends whose inputTokens (OpenAI input_tokens) already include cacheReadTokens.
-const CACHED_INPUT_INCLUSIVE_SOURCES = new Set(["codex", "trae"]);
-
 export function emptyAgentTokens(): AgentTokens {
   return { h24: emptyTotals(), d7: emptyTotals(), byModel: [], coverage: [] };
 }
@@ -49,9 +46,7 @@ function tokenCount(value: unknown): number {
 }
 
 interface ParsedUsage {
-  /** As reported; the price math needs the raw form. */
   inputTokens: number;
-  uncachedInputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
@@ -61,24 +56,17 @@ interface ParsedUsage {
 function parseUsage(raw: unknown): ParsedUsage | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const u = raw as Record<string, unknown>;
-  const model = normalizeModel(typeof u.model === "string" ? u.model : null);
-  const inputTokens = tokenCount(u.inputTokens);
-  const cacheReadTokens = tokenCount(u.cacheReadTokens);
-  const inclusive =
-    priceFor(model)?.provider === "openai" ||
-    (typeof u.source === "string" && CACHED_INPUT_INCLUSIVE_SOURCES.has(u.source));
   return {
-    inputTokens,
-    uncachedInputTokens: inclusive ? Math.max(0, inputTokens - cacheReadTokens) : inputTokens,
+    inputTokens: tokenCount(u.inputTokens),
     outputTokens: tokenCount(u.outputTokens),
-    cacheReadTokens,
+    cacheReadTokens: tokenCount(u.cacheReadTokens),
     cacheCreationTokens: tokenCount(u.cacheCreationTokens),
-    model,
+    model: normalizeModel(typeof u.model === "string" ? u.model : null),
   };
 }
 
 function add(totals: TokenTotals, usage: ParsedUsage, usd: number | null): void {
-  totals.in += usage.uncachedInputTokens;
+  totals.in += usage.inputTokens;
   totals.out += usage.outputTokens;
   totals.cacheRead += usage.cacheReadTokens;
   totals.cacheWrite += usage.cacheCreationTokens;

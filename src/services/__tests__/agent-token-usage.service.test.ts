@@ -20,7 +20,7 @@ describe("aggregateAgentTokens", () => {
       [
         { agentUuid: "a", trigger: "task_assigned", endedAt: at(1 * H), usage: claudeUsage("claude-opus-5-6", 1_000_000, 100_000, 2_000_000, 0) },
         { agentUuid: "a", trigger: "cli_session", endedAt: at(3 * 24 * H), usage: claudeUsage("opus", 1_000_000, 0) },
-        { agentUuid: "b", trigger: "mentioned", endedAt: at(2 * H), usage: { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadTokens: 600_000, cacheCreationTokens: null, model: "gpt-6.2-sol", source: "codex" } },
+        { agentUuid: "b", trigger: "mentioned", endedAt: at(2 * H), usage: { inputTokens: 300_000, outputTokens: 100_000, cacheReadTokens: 600_000, cacheCreationTokens: 100_000, model: "gpt-6.2-sol", source: "codex" } },
       ],
       now
     );
@@ -32,10 +32,8 @@ describe("aggregateAgentTokens", () => {
     expect(a.byModel).toEqual([{ model: "claude-opus-5-6", h24: a.h24, d7: a.d7 }]);
     expect(a.coverage).toEqual(["daemon", "cli_session"]);
 
-    // Codex: 400k×$2 + 600k×$0.10 + 100k×$10 = 0.8 + 0.06 + 1
-    expect(result.get("b")!.d7.estUsd).toBeCloseTo(1.86, 10);
-    // Codex input_tokens includes the cached part; `in` is uncached for every backend.
-    expect(result.get("b")!.d7).toMatchObject({ in: 400_000, cacheRead: 600_000 });
+    // Codex: 300k×$2 + 600k×$0.10 + 100k×$2.50 + 100k×$10 = 0.6 + 0.06 + 0.25 + 1
+    expect(result.get("b")!.d7).toEqual({ in: 300_000, out: 100_000, cacheRead: 600_000, cacheWrite: 100_000, estUsd: 1.91 });
     expect(result.get("b")!.coverage).toEqual(["daemon"]);
   });
 
@@ -55,9 +53,9 @@ describe("aggregateAgentTokens", () => {
     expect(unknown.h24).toEqual({ in: 0, out: 0, cacheRead: 0, cacheWrite: 0, estUsd: null });
   });
 
-  it("removes cached input from a model-less Codex-family turn", () => {
+  it("takes the input of a Codex-family turn as the daemon sends it, without the cached part", () => {
     const result = aggregateAgentTokens(
-      [{ agentUuid: "t", trigger: "x", endedAt: at(H), usage: { inputTokens: 100, cacheReadTokens: 30, outputTokens: 1, model: null, source: "trae" } }],
+      [{ agentUuid: "t", trigger: "x", endedAt: at(H), usage: { inputTokens: 70, cacheReadTokens: 30, outputTokens: 1, model: null, source: "trae" } }],
       now
     );
     expect(result.get("t")!.d7).toEqual({ in: 70, out: 1, cacheRead: 30, cacheWrite: 0, estUsd: null });

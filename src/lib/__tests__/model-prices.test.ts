@@ -47,19 +47,18 @@ describe("estimateUsd", () => {
     ["claude-fable-5-2", 8, 40, 0.2, 10],
     ["claude-opus-5-6", 4, 20, 0.2, 5],
     ["claude-sonnet-5-6", 2, 10, 0.1, 2.5],
+    ["claude-opus-5-5", 4, 20, 0.2, 5],
+    ["claude-sonnet-5-5", 2, 10, 0.1, 2.5],
+    ["claude-haiku-5-5", 0.1, 0.5, 0.01, 0.125],
+    ["gpt-6.3-astra", 8, 40, 0.4, 10],
+    ["gpt-6.2-sol", 2, 10, 0.1, 2.5],
+    ["gpt-6.1-terra", 1, 5, 0.05, 1.25],
+    ["gpt-6-luna", 0.1, 0.5, 0.01, 0.125],
   ])("prices %s at its list prices", (model, input, output, cacheRead, cacheWrite) => {
     expect(estimateUsd(model, usage(1_000_000, 0))).toBeCloseTo(input, 10);
     expect(estimateUsd(model, usage(0, 1_000_000))).toBeCloseTo(output, 10);
     expect(estimateUsd(model, usage(0, 0, 1_000_000))).toBeCloseTo(cacheRead, 10);
     expect(estimateUsd(model, usage(0, 0, 0, 1_000_000))).toBeCloseTo(cacheWrite, 10);
-  });
-
-  it("prices Codex cached tokens at the cached rate, out of input_tokens", () => {
-    // gpt-6.2-sol: $2 in, $0.10 cached, $10 out. 1M input of which 600k cached.
-    expect(estimateUsd("gpt-6.2-sol", usage(1_000_000, 100_000, 600_000))).toBeCloseTo(0.8 + 0.06 + 1, 10);
-    // No cache-write rate: cache-write tokens are already inside input.
-    expect(estimateUsd("gpt-6.2-sol", usage(1_000_000, 0, 0, 500_000))).toBeCloseTo(2, 10);
-    expect(estimateUsd("gpt-6.2-sol", usage(100, 0, 500))).toBeCloseTo(0.00005, 12);
   });
 
   it("prices <synthetic> at 0", () => {
