@@ -3,6 +3,7 @@
 // parsed JSON, and validateAndFetchIdentity extracts the agent identity.
 // (cli-daemon AC "ChorusMcpClient ... returns parsed JSON" + login validation.)
 import { describe, it, expect, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ChorusClient, validateAndFetchIdentity } from "../chorus-client.mjs";
 
 /** Build a ChorusClient with its internal MCP client + connect() stubbed. */
@@ -99,4 +100,20 @@ describe("ChorusClient.callTool tool-error vs session-expiry", () => {
     expect(callTool).toHaveBeenCalledTimes(2); // first failed, retried after reconnect
     expect(connects()).toBe(1);
   });
+});
+
+it("shares startup, retries a failed connection and reconnects once for concurrent expiry", async ({ onTestFinished }) => {
+  const client = new ChorusClient({ url: "https://example.invalid", apiKey: "test" });
+  const connect = vi.spyOn(Client.prototype, "connect").mockRejectedValueOnce(new Error("offline")).mockResolvedValue();
+  const call = vi.spyOn(Client.prototype, "callTool")
+    .mockRejectedValueOnce(new Error("HTTP 404"))
+    .mockRejectedValueOnce(new Error("HTTP 404"))
+    .mockResolvedValue({ content: [{ type: "text", text: "true" }] });
+  onTestFinished(() => { connect.mockRestore(); call.mockRestore(); });
+  const concurrent = () => [client.callTool("chorus_report_capabilities"), client.callTool("chorus_checkin")];
+  expect((await Promise.allSettled(concurrent())).map(r => r.status)).toEqual(["rejected", "rejected"]);
+  expect(connect).toHaveBeenCalledTimes(1);
+  expect(await Promise.all(concurrent())).toEqual([true, true]);
+  expect(connect).toHaveBeenCalledTimes(3);
+  expect(call).toHaveBeenCalledTimes(4);
 });

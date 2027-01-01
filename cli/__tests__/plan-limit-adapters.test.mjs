@@ -6,7 +6,7 @@ import {
   createCodexRateLimitTracker,
   mergeCodexRateLimitSnapshot,
 } from "../plan-limit-adapters.mjs";
-import { planLimitSnapshotSchema } from "./fixtures/plan-limits/c1-schema.mjs";
+import { planLimitSnapshotSchema } from "../../src/services/plan-limit.service.ts";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/plan-limits/${name}`, import.meta.url), "utf8"));
 const CLAUDE = fixture("claude-rate-limit-events.json").frames;

@@ -166,11 +166,9 @@ export function buildDaemon(creds, deps = {}) {
   const lineage =
     deps.lineage ??
     new LineageResolver({ url: creds.url, apiKey: creds.apiKey, logger, fetchImpl: deps.fetchImpl });
-  // Inject the spawner for the resolved backend. claude-code → ClaudeSpawner
-  // (construction byte-identical to before); codex → CodexSpawner. `creds` are
-  // passed through so the Codex backend can export the daemon key into the woken
-  // process env (the Claude backend ignores creds — it gets its key via --mcp-config).
+  // Claude shares the agent MCP client to report its capability inventory.
   const spawner = deps.spawner ?? selectSpawner(agentType, {
+    capabilityClient: agentType === "claude-code" ? mcpClient : undefined,
     ...deps.spawnerOptions,
     cliConfig: deps.cliConfig,
     env: deps.env,

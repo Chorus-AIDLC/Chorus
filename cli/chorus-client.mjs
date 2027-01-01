@@ -32,9 +32,16 @@ export class ChorusClient {
     this.status = "disconnected";
   }
 
+  #connecting = null;
+
   /** Lazily establish the MCP connection. */
   async connect() {
     if (this.status === "connected" && this.client) return;
+    this.#connecting ??= this.#open().finally(() => { this.#connecting = null; });
+    return this.#connecting;
+  }
+
+  async #open() {
     this.status = "connecting";
     try {
       this.transport = new StreamableHTTPClientTransport(new URL("/api/mcp", this.url), {
@@ -61,15 +68,12 @@ export class ChorusClient {
    */
   async callTool(name, args = {}) {
     if (!this.client || this.status !== "connected") await this.connect();
+    const attempted = this.client;
     try {
       return await this.#doCallTool(name, args);
     } catch (err) {
       if (this.#isSessionExpired(err)) {
-        this.logger.warn("MCP session expired, reconnecting...");
-        this.status = "reconnecting";
-        this.client = null;
-        this.transport = null;
-        await this.connect();
+        await this.#reconnect(attempted);
         return await this.#doCallTool(name, args);
       }
       throw err;
@@ -89,15 +93,12 @@ export class ChorusClient {
    */
   async callToolRaw(name, args = {}) {
     if (!this.client || this.status !== "connected") await this.connect();
+    const attempted = this.client;
     try {
       return await this.#doCallToolRaw(name, args);
     } catch (err) {
       if (this.#isSessionExpired(err)) {
-        this.logger.warn("MCP session expired, reconnecting...");
-        this.status = "reconnecting";
-        this.client = null;
-        this.transport = null;
-        await this.connect();
+        await this.#reconnect(attempted);
         return await this.#doCallToolRaw(name, args);
       }
       throw err;
@@ -111,22 +112,31 @@ export class ChorusClient {
    */
   async listTools() {
     if (!this.client || this.status !== "connected") await this.connect();
+    const attempted = this.client;
     try {
       return await this.#doListTools();
     } catch (err) {
       if (this.#isSessionExpired(err)) {
-        this.logger.warn("MCP session expired, reconnecting...");
-        this.status = "reconnecting";
-        this.client = null;
-        this.transport = null;
-        await this.connect();
+        await this.#reconnect(attempted);
         return await this.#doListTools();
       }
       throw err;
     }
   }
 
+  async #reconnect(attempted) {
+    // A late expiry from the old session must not discard its replacement.
+    if (this.client === attempted) {
+      this.logger.warn("MCP session expired, reconnecting...");
+      this.status = "reconnecting";
+      this.client = null;
+      this.transport = null;
+    }
+    await this.connect();
+  }
+
   async disconnect() {
+    await this.#connecting?.catch(() => {});
     if (this.client) {
       try {
         await this.client.close();

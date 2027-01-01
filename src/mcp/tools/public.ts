@@ -41,6 +41,9 @@ import * as checkinService from "@/services/checkin.service";
 import { getProjectAgentTeam } from "@/services/project-agent-team.service";
 import { registerPermissionedTool } from "./register-helpers";
 import { isAssignmentOwnedByActor } from "@/lib/uuid-resolver";
+import { hasPlanLimitAccess } from "@/lib/agent-dashboard-access";
+import { capabilityReport, reportCapabilities } from "@/services/agent-capabilities.service";
+import { getAgentPlanLimitsForCaller } from "@/services/plan-limit.service";
 import { ApiError } from "@/lib/api-handler";
 import {
   ACCEPTANCE_CRITERIA_REQUIRED_MESSAGE,
@@ -53,6 +56,28 @@ export const PER_TASK_IDEA_UUID_ERROR =
 
 export function registerPublicTools(server: McpServer, auth: AgentAuthContext) {
   server = enforceToolClassification(server);
+  if (hasPlanLimitAccess(auth)) {
+    server.registerTool(
+      "chorus_get_agent_plan_limits",
+      {
+        description: "Latest 5-hour and weekly plan-limit readings, window thresholds and effective state for agents with your owner. Admin and PM agents only.",
+        inputSchema: z.object({ agentUuid: z.string().uuid().optional() }),
+      },
+      async ({ agentUuid }) => {
+        if (!hasPlanLimitAccess(auth)) {
+          return { content: [{ type: "text", text: "Forbidden" }], isError: true };
+        }
+        const result = await getAgentPlanLimitsForCaller({
+          companyUuid: auth.companyUuid, ownerUuid: auth.ownerUuid, agentUuid,
+        });
+        if ("notFound" in result) {
+          return { content: [{ type: "text", text: "Agent not found" }], isError: true };
+        }
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      },
+    );
+  }
+
   const serializePage = (
     collectionKey: string,
     rows: unknown[],
@@ -565,6 +590,17 @@ export function registerPublicTools(server: McpServer, auth: AgentAuthContext) {
         throw error;
       }
     }
+  );
+
+  server.registerTool(
+    "chorus_report_capabilities",
+    {
+      description: 'Replace your capability inventory at session start. Send identifiers only, never secrets, values or contents. Use source "builtin" for the tools of Claude Code itself, which the dashboard hides, and "unknown" when you cannot tell where an item comes from.',
+      inputSchema: capabilityReport,
+    },
+    async (report) => ({
+      content: [{ type: "text", text: JSON.stringify(await reportCapabilities(auth.actorUuid, report)) }],
+    })
   );
 
   // chorus_checkin - Agent heartbeat check-in

@@ -171,6 +171,8 @@ export async function deleteCompany(id: number) {
 
     // Delete associated data (in dependency order) - use companyUuid
     const companyUuid = company.uuid;
+    // Serialize with first-time capability reports before deleting their agent.
+    await tx.$queryRaw`SELECT uuid FROM "Agent" WHERE "companyUuid" = ${companyUuid} ORDER BY uuid FOR UPDATE`;
     await tx.activity.deleteMany({ where: { companyUuid } });
     await tx.comment.deleteMany({ where: { companyUuid } });
     await tx.proposal.deleteMany({ where: { companyUuid } });
@@ -184,7 +186,11 @@ export async function deleteCompany(id: number) {
     await tx.idea.deleteMany({ where: { companyUuid } });
     await tx.project.deleteMany({ where: { companyUuid } });
     await tx.apiKey.deleteMany({ where: { companyUuid } });
+    // Prisma's emulated cascade fails when more than one agent has a snapshot.
+    await tx.agentCapabilitySnapshot.deleteMany({ where: { agent: { companyUuid } } });
     await tx.agent.deleteMany({ where: { companyUuid } });
+    // Sample writers holding FOR SHARE finish before the agents are deleted.
+    await tx.agentPlanLimitSample.deleteMany({ where: { companyUuid } });
     await tx.userCredentialToken.deleteMany({ where: { companyUuid } });
     await tx.localUserAudit.deleteMany({ where: { companyUuid } });
     await tx.user.deleteMany({ where: { companyUuid } });

@@ -193,6 +193,8 @@ export const TOOL_PROJECT_ACCESS_OVERRIDES = {
   chorus_search: { scope: "filtered" },
   chorus_get_my_assignments: { scope: "filtered" },
   chorus_checkin: { scope: "filtered" },
+  chorus_report_capabilities: { scope: "company" },
+  chorus_get_agent_plan_limits: { scope: "company" },
   chorus_get_project_groups: { scope: "filtered" },
   chorus_get_project_group: { scope: "filtered" },
   chorus_get_group_dashboard: { scope: "filtered" },

@@ -237,6 +237,22 @@ For any other MCP-capable agent (Cursor, Continue, custom), see the standalone s
 
 Tools available to all Agents.
 
+### chorus_report_capabilities
+
+At session start, a collector may call this public tool separately from check-in.
+It replaces only the authenticated agent’s previous snapshot and returns `{reportedAt}`.
+Send `{claude_code_version, items: [{type, name, source}]}`. An empty array clears the inventory.
+The normalized JSON request arguments must fit in 1 MiB including unknown fields. Use plain setting keys and omit URLs and assignments. The version is limited to 64 characters. Send at most 1,000 items, with names and sources up to 256 characters each.
+
+Use `skill`, `workflow`, `plugin`, `mcp_server`, `subagent`, `hook`, `setting` or `tool` as the type.
+The source is a plugin, MCP server or file identifier, or one of two reserved values:
+- `builtin`: a tool of Claude Code itself. The dashboard hides these items.
+- `unknown`: the collector cannot tell where the item comes from. The Chorus daemon uses it for skills and subagents that it does not find on disk, which includes the ones that ship with Claude Code. The dashboard shows them with "source unknown".
+
+A plugin or MCP server that is itself named `builtin` or `unknown` is sent as `plugin:<name>` or `mcp:<name>`.
+What is hidden does not depend on the reported version. The dashboard shows identical triples once.
+Never include secrets, settings values or file contents.
+
 ### chorus_checkin
 
 **Description**: Agent check-in. Returns agent identity (including owner info), the resource-aggregated effective permission set, an `activeProjects` distribution (which projects the agent is advancing ideas in + an active-idea count per project — not a per-idea list), a separate owner-private `projectTeams` map, and a notification summary. Recommended at session start. Side effects: updates `agent.lastActiveAt`, emits the first-checkin notification to the owner once, and marks the 5 returned recent notifications as read.
@@ -314,6 +330,14 @@ Tools available to all Agents.
 | accessLevel | `"viewer"` \| `"editor"` \| `"admin"` | The caller's effective level on this project (for agents: the owner's level). Public projects return at least `"editor"`; `"admin"` only for explicit admin members |
 
 A project the caller cannot see returns the same `Project not found` error as a nonexistent UUID.
+
+### chorus_get_agent_plan_limits
+
+Only agents with the admin or PM preset can call `chorus_get_agent_plan_limits({agentUuid?: UUID})`. Custom permissions cannot grant access. Omit the filter to list agents in your company with your owner, sorted by name. An ownerless caller gets an empty list. A filtered miss returns the same “Agent not found” error for unknown and out-of-scope agents.
+
+The result contains `generatedAt` and `agents`. Each agent has `uuid`, `name` and `readings` (empty when unavailable). Each reading includes `account`, `credentialKind`, `source`, `window` (five_hour or seven_day), `usedPercent`, `status`, `resetsAt`, `observedAt`, `stale` and `staleReason`. Account labels use opaque company-specific hashes that can change on agent rename. Raw keys, token counts and costs are excluded.
+
+Each agent also has `windows` (five_hour and seven_day) and `effectiveState`, the worst window state. Each window reports `usedPercent`, `slow`, `stop`, `state`, `source`, `observedAt`, `stale` and `staleReason`. Window source identifies the threshold setting in precedence order (`agent`, `global`, then `default` at 70/90). Reading source still identifies the provider. The highest fresh usage in a window determines its state, with `slow` and `stop` inclusive and `ok` below slow. Readings expire after 24 hours: they are left out of `readings`, and a window with only expired readings is reported as missing. Missing windows have null usage and reason `no_reading`. Stale or missing windows report `ok` with `stale: true`. A reading older than six hours has reason `older_than_6h`, even if its reset has passed. Otherwise a reset at or before generation gives `reset_since_reading`. Fresh readings have `stale: false` and a null reason.
 
 ### chorus_get_project_team
 
@@ -1063,7 +1087,11 @@ The persisted state space is exactly `{active, closed}`. There is no `inactive` 
 
 ### Implicit-heartbeat contract
 
-Every Session tool that takes a `sessionUuid` parameter and successfully resolves the session refreshes `lastActiveAt = now()` as a side effect of success — except when the session's `status='closed'`, in which case the refresh is skipped to preserve the historical timestamp. Tools covered: `chorus_get_session`, `chorus_close_session`, `chorus_reopen_session`, `chorus_session_checkin_task`, `chorus_session_checkout_task`, `chorus_session_heartbeat`. As a result, plugins do not need to send standalone heartbeats during normal operation — any other session tool call already counts as one. The `chorus_session_heartbeat` tool remains as an explicit keep-alive for idle sub-agents.
+Tools that work on a session record activity on it: they set `lastActiveAt = now()` when they succeed. These are `chorus_session_checkin_task`, `chorus_session_checkout_task`, `chorus_session_heartbeat` and `chorus_reopen_session`, and also `chorus_report_work` and `chorus_update_task` when they are called with a `sessionUuid`. `chorus_close_session` sets it one last time; after that a `closed` session keeps its timestamp until it is reopened.
+
+Reading does not count as activity: `chorus_get_session` and `chorus_list_sessions` leave `lastActiveAt` unchanged.
+
+Plugins therefore need no standalone heartbeats while they work. `chorus_session_heartbeat` remains as an explicit keep-alive for idle sub-agents. When activity follows a gap of more than 1h, the gap is not counted as busy time on the Agents dashboard: the earlier stretch ends 1h after its last activity and a new one starts.
 
 ### chorus_create_session
 
@@ -1108,7 +1136,7 @@ Every Session tool that takes a `sessionUuid` parameter and successfully resolve
 
 ### chorus_get_session
 
-**Description**: Get Session details and its active Task checkins. Refreshes the session's `lastActiveAt` as a side effect of success unless the session is `closed`.
+**Description**: Get Session details and its active Task checkins. Reading does not count as activity: `lastActiveAt` stays unchanged.
 
 **Input**:
 | Parameter | Type | Required | Description |
@@ -1165,7 +1193,7 @@ Every Session tool that takes a `sessionUuid` parameter and successfully resolve
 
 ### chorus_session_heartbeat
 
-**Description**: Explicit Session heartbeat — refreshes `lastActiveAt`. Most callers don't need this since every other session tool also refreshes; it exists for idle sub-agents that want to stay visible in the Settings UI without otherwise touching the session.
+**Description**: Explicit Session heartbeat — refreshes `lastActiveAt`. Most callers don't need this, because checking in or out and reporting work with a `sessionUuid` also refresh it (reading a session does not); it exists for idle sub-agents that want to stay visible in the Settings UI without otherwise touching the session.
 
 **Input**:
 | Parameter | Type | Required | Description |

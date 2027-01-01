@@ -20,6 +20,7 @@ import {
   Menu,
   Network,
   Inbox,
+  Bot,
 } from "lucide-react";
 import { authFetch, logout as authLogout, clearUserManager } from "@/lib/auth-client";
 import { PixelCanvasWidget } from "@/components/pixel-canvas-widget";
@@ -157,10 +158,10 @@ export default function DashboardLayout({
       .catch(() => setCurrentGroupName(null));
   }, [currentGroupUuid]);
 
-  // Global pages: /projects, /settings
   const isGlobalPage =
     pathname === "/projects" ||
     pathname === "/pending" ||
+    pathname === "/agents" ||
     pathname === "/settings" || pathname.startsWith("/settings/") ||
     pathname.startsWith("/project-groups");
   const isProjectContext = currentProjectUuid && !isGlobalPage;
@@ -309,11 +310,6 @@ export default function DashboardLayout({
   // mounted in the shell below.
   // Settings is NOT here — it moved to the resident footer (below), so it shows
   // on every dashboard page (project + global), not just the global-nav branch.
-  const globalNavItems = [
-    { href: "/projects", label: t("nav.projects"), icon: FolderKanban, badge: false },
-    { href: "/pending", label: t("nav.pending"), icon: Inbox, badge: true },
-  ];
-
   const isNavActive = (href: string) => {
     // Exact match for dashboard
     if (href.endsWith("/dashboard")) {
@@ -328,6 +324,12 @@ export default function DashboardLayout({
 
   // Shared sidebar content used by both desktop aside and mobile Sheet
   const SidebarContent = ({ mobile = false }: { mobile?: boolean }) => {
+    const globalNavItems = [
+      { href: "/projects", label: t("nav.projects"), icon: FolderKanban, badge: false },
+      { href: "/pending", label: t("nav.pending"), icon: Inbox, badge: true },
+      { href: "/agents", label: t("nav.agents"), icon: Bot, badge: false },
+    ];
+
     // Mobile drawer uses larger text/icons since it has more room (280px vs 220px)
     const navTextSize = mobile ? "text-[15px]" : "text-[13px]";
     const navIconSize = mobile ? "h-5 w-5" : "h-4 w-4";

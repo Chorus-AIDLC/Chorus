@@ -375,7 +375,7 @@ The `chorus` MCP server is registered globally in agy (`~/.gemini/config/mcp_con
 |---------|----------|
 | Subagent can't access Chorus MCP tools | Verify `agy mcp list` shows the `chorus` server, the subagent was not spawned with `inheritMcp: false`, and the API key has developer role |
 | UI doesn't show active workers | Subagent forgot `chorus_session_checkin_task`. Check: `chorus_get_session` |
-| Session disappears from Settings | No activity for 1h (default lists hide stale sessions). The session row still exists — reachable via MCP `chorus_list_sessions` / `chorus_get_session`. Send a heartbeat (or any session-touching tool) to make it visible again |
+| Session disappears from Settings | No activity for 1h (default lists hide stale sessions). The session row still exists — reachable via MCP `chorus_list_sessions` / `chorus_get_session`. Send a heartbeat (or check in to a task; reading a session does not count) to make it visible again |
 | Task stuck in wrong status | Use `chorus_update_task` to reset, or reopen via admin |
 
 ---

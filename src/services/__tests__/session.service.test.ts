@@ -27,6 +27,12 @@ const mockPrisma = vi.hoisted(() => ({
   agentInstance: {
     findMany: vi.fn(),
   },
+  agentSessionInterval: {
+    create: vi.fn(),
+    updateMany: vi.fn(),
+  },
+  $transaction: vi.fn(),
+  $queryRaw: vi.fn(),
 }));
 vi.mock("@/lib/prisma", () => ({ prisma: mockPrisma }));
 
@@ -41,6 +47,7 @@ vi.mock("@/services/task.service", () => ({
 import {
   createSession,
   getSession,
+  getSessionOwnership,
   closeSession,
   reopenSession,
   sessionCheckinToTask,
@@ -78,11 +85,17 @@ function makeSession(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function mockLockedRow(row: { status: string; lastActiveAt: Date }) {
+  mockPrisma.$queryRaw.mockResolvedValue([{ companyUuid, agentUuid, ...row }]);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  // Default for touchLastActiveAt's status precheck — most tests operate on
-  // active sessions and expect the lastActiveAt write to fire.
-  mockPrisma.agentSession.findUnique.mockResolvedValue({ status: "active" });
+  // Default for the row that touchLastActiveAt locks: active and recently used.
+  mockLockedRow({ status: "active", lastActiveAt: new Date() });
+  mockPrisma.$transaction.mockImplementation(
+    async (fn: (tx: typeof mockPrisma) => unknown) => fn(mockPrisma)
+  );
 });
 
 // ===== createSession =====
@@ -104,6 +117,9 @@ describe("createSession", () => {
     expect(result.checkins).toEqual([]);
     expect(result.lastActiveAt).toBe(now.toISOString());
     expect(mockPrisma.agentSession.create).toHaveBeenCalledOnce();
+    expect(mockPrisma.agentSessionInterval.create).toHaveBeenCalledWith({
+      data: { companyUuid, agentUuid, sessionUuid, startedAt: now },
+    });
   });
 
   it("should pass description when provided", async () => {
@@ -151,6 +167,19 @@ describe("getSession", () => {
   });
 });
 
+describe("getSessionOwnership", () => {
+  it("reads owner and status without touching lastActiveAt", async () => {
+    mockPrisma.agentSession.findFirst.mockResolvedValue({ agentUuid, status: "active" });
+
+    expect(await getSessionOwnership(companyUuid, sessionUuid)).toEqual({ agentUuid, status: "active" });
+    expect(mockPrisma.agentSession.findFirst).toHaveBeenCalledWith({
+      where: { uuid: sessionUuid, companyUuid },
+      select: { agentUuid: true, status: true },
+    });
+    expect(mockPrisma.agentSession.update).not.toHaveBeenCalled();
+  });
+});
+
 // ===== closeSession =====
 describe("closeSession", () => {
   it("should close session and batch checkout active checkins", async () => {
@@ -164,6 +193,7 @@ describe("closeSession", () => {
       taskCheckins: [{ taskUuid, checkinAt: now, checkoutAt: now }],
     });
     mockPrisma.agentSession.update.mockResolvedValue(closedSession);
+    mockPrisma.$queryRaw.mockResolvedValue([{ status: "active", lastActiveAt: closedSession.lastActiveAt }]);
 
     const result = await closeSession(companyUuid, sessionUuid);
 
@@ -176,6 +206,60 @@ describe("closeSession", () => {
     expect(eventBus.emitChange).toHaveBeenCalledWith(
       expect.objectContaining({ entityUuid: taskUuid, action: "updated" })
     );
+    expect(mockPrisma.agentSession.update.mock.calls[0][0].where).toEqual({ uuid: sessionUuid, status: "active" });
+    expect(mockPrisma.agentSessionInterval.updateMany).toHaveBeenCalledWith({
+      where: { sessionUuid, endedAt: null },
+      data: { endedAt: closedSession.lastActiveAt },
+    });
+  });
+
+  it("ends a stale session's interval at its stale cutoff, not at the close", async () => {
+    const lastActive = new Date(now.getTime() - 10 * 60 * 60 * 1000);
+    mockPrisma.agentSession.findFirst.mockResolvedValue(makeSession({ lastActiveAt: lastActive }));
+    mockPrisma.$queryRaw.mockResolvedValue([{ status: "active", lastActiveAt: lastActive }]);
+    mockPrisma.sessionTaskCheckin.findMany.mockResolvedValue([]);
+    mockPrisma.sessionTaskCheckin.updateMany.mockResolvedValue({ count: 0 });
+    mockPrisma.agentSession.update.mockResolvedValue(makeSession({ status: "closed", lastActiveAt: now }));
+
+    await closeSession(companyUuid, sessionUuid);
+
+    expect(mockPrisma.agentSessionInterval.updateMany).toHaveBeenCalledWith({
+      where: { sessionUuid, endedAt: null },
+      data: { endedAt: new Date(lastActive.getTime() + SESSION_STALE_THRESHOLD_MS) },
+    });
+  });
+
+  it("leaves an already-closed session untouched", async () => {
+    const closedAt = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+    const row = makeSession({ status: "closed", lastActiveAt: closedAt });
+    mockPrisma.agentSession.findFirst.mockResolvedValue(row);
+    mockPrisma.$queryRaw.mockResolvedValue([{ status: "closed", lastActiveAt: closedAt }]);
+    mockPrisma.agentSession.findUniqueOrThrow.mockResolvedValue(row);
+    mockPrisma.sessionTaskCheckin.findMany.mockResolvedValue([]);
+    mockPrisma.sessionTaskCheckin.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await closeSession(companyUuid, sessionUuid);
+
+    expect(result.status).toBe("closed");
+    expect(mockPrisma.agentSession.update).not.toHaveBeenCalled();
+    expect(mockPrisma.sessionTaskCheckin.updateMany).not.toHaveBeenCalled();
+    expect(mockPrisma.agentSessionInterval.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("reads the session FOR UPDATE and checks out inside the close transaction", async () => {
+    mockPrisma.agentSession.findFirst.mockResolvedValue(makeSession());
+    mockPrisma.$queryRaw.mockResolvedValue([{ status: "active", lastActiveAt: now }]);
+    mockPrisma.sessionTaskCheckin.findMany.mockResolvedValue([]);
+    mockPrisma.sessionTaskCheckin.updateMany.mockResolvedValue({ count: 0 });
+    mockPrisma.agentSession.update.mockResolvedValue(makeSession({ status: "closed", lastActiveAt: now }));
+    mockPrisma.$transaction.mockClear();
+
+    await closeSession(companyUuid, sessionUuid);
+
+    expect(mockPrisma.$queryRaw.mock.calls[0][0].join("")).toMatch(/FOR UPDATE/);
+    const txStart = mockPrisma.$queryRaw.mock.invocationCallOrder[0];
+    expect(mockPrisma.sessionTaskCheckin.updateMany.mock.invocationCallOrder[0]).toBeGreaterThan(txStart);
+    expect(mockPrisma.agentSession.update.mock.calls[0][0].where).toEqual({ uuid: sessionUuid, status: "active" });
   });
 
   it("should throw when session not found", async () => {
@@ -199,6 +283,9 @@ describe("reopenSession", () => {
         data: expect.objectContaining({ status: "active" }),
       })
     );
+    expect(mockPrisma.agentSessionInterval.create).toHaveBeenCalledWith({
+      data: { companyUuid, agentUuid, sessionUuid, startedAt: reopened.lastActiveAt },
+    });
   });
 
   it("should throw when session not found", async () => {
@@ -209,6 +296,15 @@ describe("reopenSession", () => {
   it("should throw when session is not closed", async () => {
     mockPrisma.agentSession.findFirst.mockResolvedValue(makeSession({ status: "active" }));
     await expect(reopenSession(companyUuid, sessionUuid)).rejects.toThrow("Only closed sessions can be reopened");
+  });
+
+  it("guards the reopen on status='closed' so a lost race opens no second interval", async () => {
+    mockPrisma.agentSession.findFirst.mockResolvedValue(makeSession({ status: "closed" }));
+    mockPrisma.agentSession.update.mockRejectedValue(Object.assign(new Error("Record not found"), { code: "P2025" }));
+
+    await expect(reopenSession(companyUuid, sessionUuid)).rejects.toThrow("Only closed sessions can be reopened");
+    expect(mockPrisma.agentSession.update.mock.calls[0][0].where).toEqual({ uuid: sessionUuid, status: "closed" });
+    expect(mockPrisma.agentSessionInterval.create).not.toHaveBeenCalled();
   });
 });
 
@@ -775,13 +871,9 @@ describe("staleness filter (1h cutoff)", () => {
 
 // ===== Heartbeat side-effect contract =====
 //
-// Each session-touching service function must refresh `lastActiveAt = now()`
-// on its successful path via `touchLastActiveAt`. The helper checks the row
-// status first and skips the write when status='closed'. We exercise that
-// contract via the indirect signature: `prisma.agentSession.update` is called
-// with `data.lastActiveAt` set to a Date strictly after the original
-// `lastActiveAt`. Tests intentionally use the wall-clock side-effect rather
-// than spying on the helper because the helper is module-private.
+// Functions that work on a session set `lastActiveAt = now()` through the
+// module-private touchLastActiveAt; reads never do. We assert on the
+// `prisma.agentSession.update` calls because the helper cannot be spied on.
 
 describe("heartbeat side-effect (lastActiveAt refresh on session-touching tools)", () => {
   // Capture every prisma.agentSession.update call so we can scan all of them
@@ -800,35 +892,16 @@ describe("heartbeat side-effect (lastActiveAt refresh on session-touching tools)
     expect(hasFreshTouch).toBe(true);
   };
 
-  it("getSession refreshes lastActiveAt on success and the returned snapshot reflects the touch", async () => {
-    const old = new Date(Date.now() - 30 * 60 * 1000); // 30 min ago
-    mockPrisma.agentSession.findFirst.mockResolvedValue(
-      makeSession({ lastActiveAt: old, taskCheckins: [] }),
-    );
-    mockPrisma.agentSession.findUnique.mockResolvedValue({ status: "active" });
-
-    const result = await getSession(companyUuid, sessionUuid);
-    expectHeartbeatCall(old);
-    // The returned snapshot must carry the post-touch timestamp so a UI
-    // rendering result.lastActiveAt is not off-by-one heartbeat.
-    expect(result).not.toBeNull();
-    expect(new Date(result!.lastActiveAt).getTime()).toBeGreaterThan(old.getTime());
-  });
-
-  it("getSession does NOT touch lastActiveAt when the session is closed", async () => {
+  it.each(["active", "closed"])("getSession leaves lastActiveAt of an %s session unchanged", async (status) => {
     const old = new Date(Date.now() - 30 * 60 * 1000);
     mockPrisma.agentSession.findFirst.mockResolvedValue(
-      makeSession({ status: "closed", lastActiveAt: old, taskCheckins: [] }),
+      makeSession({ status, lastActiveAt: old, taskCheckins: [] }),
     );
 
     const result = await getSession(companyUuid, sessionUuid);
 
-    // No update call should carry a lastActiveAt write
-    const writes = mockPrisma.agentSession.update.mock.calls
-      .map((c) => c[0] as { data?: { lastActiveAt?: Date } })
-      .filter((c) => c.data?.lastActiveAt instanceof Date);
-    expect(writes.length).toBe(0);
-    // Returned snapshot keeps the closed row's original timestamp.
+    expect(mockPrisma.agentSession.update).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     expect(result!.lastActiveAt).toBe(old.toISOString());
   });
 
@@ -842,7 +915,7 @@ describe("heartbeat side-effect (lastActiveAt refresh on session-touching tools)
     mockPrisma.agentSession.update.mockResolvedValue(
       makeSession({ status: "closed", lastActiveAt: old, taskCheckins: [] }),
     );
-    mockPrisma.agentSession.findUnique.mockResolvedValue({ status: "active" });
+    mockPrisma.$queryRaw.mockResolvedValue([{ status: "active", lastActiveAt: old }]);
 
     await closeSession(companyUuid, sessionUuid);
     expectHeartbeatCall(old);
@@ -866,8 +939,8 @@ describe("heartbeat side-effect (lastActiveAt refresh on session-touching tools)
     expect(updateData.status).toBe("active");
     expect(updateData.lastActiveAt).toBeInstanceOf(Date);
     expect((updateData.lastActiveAt as Date).getTime()).toBeGreaterThan(old.getTime());
-    // No separate touchLastActiveAt findUnique probe is performed in the atomic path.
-    expect(mockPrisma.agentSession.findUnique.mock.calls.length).toBe(0);
+    // touchLastActiveAt takes no part in the atomic path.
+    expect(mockPrisma.$queryRaw).not.toHaveBeenCalled();
   });
 
   it("sessionCheckinToTask refreshes lastActiveAt on success", async () => {
@@ -885,7 +958,7 @@ describe("heartbeat side-effect (lastActiveAt refresh on session-touching tools)
       checkoutAt: null,
     });
     mockPrisma.agentSession.update.mockResolvedValue(makeSession());
-    mockPrisma.agentSession.findUnique.mockResolvedValue({ status: "active" });
+    mockLockedRow({ status: "active", lastActiveAt: old });
 
     await sessionCheckinToTask(companyUuid, sessionUuid, taskUuid);
     expectHeartbeatCall(old);
@@ -897,7 +970,7 @@ describe("heartbeat side-effect (lastActiveAt refresh on session-touching tools)
     mockPrisma.task.findFirst.mockResolvedValue({ projectUuid });
     mockPrisma.sessionTaskCheckin.updateMany.mockResolvedValue({ count: 1 });
     mockPrisma.agentSession.update.mockResolvedValue(makeSession());
-    mockPrisma.agentSession.findUnique.mockResolvedValue({ status: "active" });
+    mockLockedRow({ status: "active", lastActiveAt: old });
 
     await sessionCheckoutFromTask(companyUuid, sessionUuid, taskUuid);
     expectHeartbeatCall(old);
@@ -907,27 +980,45 @@ describe("heartbeat side-effect (lastActiveAt refresh on session-touching tools)
     const old = new Date(Date.now() - 30 * 60 * 1000);
     mockPrisma.agentSession.findFirst.mockResolvedValue(makeSession({ lastActiveAt: old }));
     mockPrisma.agentSession.update.mockResolvedValue(makeSession());
-    mockPrisma.agentSession.findUnique.mockResolvedValue({ status: "active" });
+    mockLockedRow({ status: "active", lastActiveAt: old });
 
     await heartbeatSession(companyUuid, sessionUuid);
     expectHeartbeatCall(old);
   });
 
-  it("touchLastActiveAt skips refresh when status='closed' (closed-session guard)", async () => {
-    // Calling getSession on a closed row should NOT trigger an update.
-    const old = new Date(Date.now() - 30 * 60 * 1000);
-    mockPrisma.agentSession.findFirst.mockResolvedValue(
-      makeSession({ status: "closed", lastActiveAt: old, taskCheckins: [] }),
-    );
-    mockPrisma.agentSession.findUnique.mockResolvedValue({ status: "closed" });
+  it("touchLastActiveAt skips a closed session", async () => {
+    mockPrisma.agentSession.findFirst.mockResolvedValue(makeSession({ status: "closed" }));
+    mockLockedRow({ status: "closed", lastActiveAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) });
 
-    await getSession(companyUuid, sessionUuid);
+    await heartbeatSession(companyUuid, sessionUuid);
 
-    // No update call should carry a lastActiveAt write
-    const writes = mockPrisma.agentSession.update.mock.calls
-      .map((c) => c[0] as { data?: { lastActiveAt?: Date } })
-      .filter((c) => c.data?.lastActiveAt instanceof Date);
-    expect(writes.length).toBe(0);
+    expect(mockPrisma.agentSession.update).not.toHaveBeenCalled();
+    expect(mockPrisma.agentSessionInterval.updateMany).not.toHaveBeenCalled();
+    expect(mockPrisma.agentSessionInterval.create).not.toHaveBeenCalled();
+  });
+
+  it("touchLastActiveAt splits the interval only after a gap longer than the threshold", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now });
+    try {
+      mockPrisma.agentSession.findFirst.mockResolvedValue(makeSession());
+
+      mockLockedRow({ status: "active", lastActiveAt: new Date(now.getTime() - SESSION_STALE_THRESHOLD_MS) });
+      await heartbeatSession(companyUuid, sessionUuid);
+      expect(mockPrisma.agentSessionInterval.updateMany).not.toHaveBeenCalled();
+      expect(mockPrisma.agentSessionInterval.create).not.toHaveBeenCalled();
+
+      mockLockedRow({ status: "active", lastActiveAt: new Date(now.getTime() - SESSION_STALE_THRESHOLD_MS - 1) });
+      await heartbeatSession(companyUuid, sessionUuid);
+      expect(mockPrisma.agentSessionInterval.updateMany).toHaveBeenCalledExactlyOnceWith({
+        where: { sessionUuid, endedAt: null },
+        data: { endedAt: new Date(now.getTime() - 1) },
+      });
+      expect(mockPrisma.agentSessionInterval.create).toHaveBeenCalledExactlyOnceWith({
+        data: { companyUuid, agentUuid, sessionUuid, startedAt: now },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -945,7 +1036,7 @@ describe("closeSession task-status preservation", () => {
         taskCheckins: [{ taskUuid, checkinAt: now, checkoutAt: now }],
       }),
     );
-    mockPrisma.agentSession.findUnique.mockResolvedValue({ status: "active" });
+    mockPrisma.$queryRaw.mockResolvedValue([{ status: "active", lastActiveAt: now }]);
 
     const result = await closeSession(companyUuid, sessionUuid);
 

@@ -854,3 +854,9 @@ describe("bounded stop and cleanup failures", () => {
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain("PRIVATE");
   });
 });
+
+it("leaves capabilities unreported for a Codex wake without an inventory source", async () => {
+  const callTool = vi.fn();
+  expect((await wake(makeSpawner(undefined, { capabilityClient: { callTool } }))).exitCode).toBe(0);
+  expect(callTool).not.toHaveBeenCalled();
+});

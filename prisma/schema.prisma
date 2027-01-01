@@ -13,6 +13,7 @@ datasource db {
 
 // Tenant
 model Company {
+  sessionLimits AgentSessionLimit[]
   id               Int      @id @default(autoincrement())
   uuid             String   @unique @default(uuid())
   name             String
@@ -118,6 +119,8 @@ model LocalUserAudit {
 
 // Agent (e.g., Claude Code)
 model Agent {
+  capabilitySnapshot AgentCapabilitySnapshot?
+  sessionLimits AgentSessionLimit[]
   id           Int       @id @default(autoincrement())
   uuid         String    @unique @default(uuid())
   companyUuid  String
@@ -139,6 +142,7 @@ model Agent {
   daemonConnections          DaemonConnection[]
   daemonExecutions           DaemonExecution[]
   daemonSessions             DaemonSession[]
+  sessionIntervals           AgentSessionInterval[]
   agentInstances             AgentInstance[]
   projectAgentCwdPreferences ProjectAgentCwdPreference[]
   daemonDirectoryRequests    DaemonDirectoryRequest[]
@@ -572,8 +576,8 @@ model Activity {
   uuid        String   @unique @default(uuid())
   companyUuid String
   company     Company  @relation(fields: [companyUuid], references: [uuid])
-  projectUuid String
-  project     Project  @relation(fields: [projectUuid], references: [uuid], onDelete: Cascade)
+  projectUuid String?
+  project     Project? @relation(fields: [projectUuid], references: [uuid], onDelete: Cascade)
   // Target entity (generic design)
   targetType  String // idea | task | proposal | document
   targetUuid  String // Target entity UUID
@@ -608,6 +612,7 @@ model AgentSession {
   createdAt    DateTime             @default(now())
   updatedAt    DateTime             @updatedAt
   taskCheckins SessionTaskCheckin[]
+  intervals    AgentSessionInterval[]
 
   @@index([companyUuid])
   @@index([agentUuid])
@@ -628,6 +633,25 @@ model SessionTaskCheckin {
   @@unique([sessionUuid, taskUuid])
   @@index([sessionUuid])
   @@index([taskUuid])
+}
+
+// One active stretch of an AgentSession: opened on create/reopen, closed on close.
+model AgentSessionInterval {
+  id          Int          @id @default(autoincrement())
+  uuid        String       @unique @default(uuid())
+  companyUuid String
+  agentUuid   String
+  agent       Agent        @relation(fields: [agentUuid], references: [uuid], onDelete: Cascade)
+  sessionUuid String
+  session     AgentSession @relation(fields: [sessionUuid], references: [uuid], onDelete: Cascade)
+  startedAt   DateTime
+  endedAt     DateTime?
+  createdAt   DateTime     @default(now())
+
+  @@index([agentUuid, endedAt])
+  @@index([sessionUuid, endedAt])
+  @@index([companyUuid])
+  @@map("agent_session_interval")
 }
 
 // Daemon SSE connection registry — one row per long-lived daemon SSE connection.
@@ -951,6 +975,7 @@ model DaemonSessionTurn {
   @@unique([sessionUuid, seq])
   @@index([sessionUuid, status])
   @@index([wakeTargetConnectionUuid, status])
+  @@index([endedAt], map: "DaemonSessionTurn_endedAt_idx")
 }
 
 // A single user/assistant transcript message on a turn. Tool-call, tool-result,
@@ -1350,4 +1375,54 @@ model SwarmWorkerCredential {
 
   @@index([runUuid])
   @@index([workerUuid, attempt])
+}
+
+model AgentPlanLimitSample {
+  id             Int       @id @default(autoincrement())
+  uuid           String    @unique @default(uuid())
+  companyUuid    String
+  agentUuid      String
+  credentialKey  String // "<agentName>:daemon" | "<agentName>:seat" | "<agentName>:codex"; never a secret
+  credentialKind String // daemon | seat | codex
+  source         String // claude_code | codex
+  window         String // five_hour | seven_day
+  usedPercent    Float // 0–100, normalized
+  resetsAt       DateTime?
+  status         String? // allowed | allowed_warning | rejected | … (as reported)
+  observedAt     DateTime // when the reporter saw it
+  turnUuid       String? // set when it came from a daemon turn
+  createdAt      DateTime  @default(now())
+
+  @@unique([turnUuid, credentialKind, window])
+  @@index([agentUuid, credentialKey, window, observedAt])
+  @@index([companyUuid, observedAt])
+}
+
+model AgentSessionLimit {
+  company             Company  @relation(fields: [companyUuid], references: [uuid], onDelete: Cascade)
+  agent               Agent?   @relation(fields: [agentUuid], references: [uuid], onDelete: Cascade)
+  uuid                String   @id @default(uuid())
+  companyUuid         String
+  agentUuid           String?
+  fiveHourSlowPercent Int
+  fiveHourStopPercent Int
+  weeklySlowPercent   Int
+  weeklyStopPercent   Int
+  unit                String   @default("percent")
+  updatedByUuid       String
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // The migration also enforces one NULL-agent default per company.
+  @@unique([companyUuid, agentUuid])
+  @@index([agentUuid])
+  @@map("agent_session_limit")
+}
+
+model AgentCapabilitySnapshot {
+  agentUuid         String   @id
+  agent             Agent    @relation(fields: [agentUuid], references: [uuid], onDelete: Cascade)
+  claudeCodeVersion String
+  items             Json
+  reportedAt        DateTime @default(now())
 }

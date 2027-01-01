@@ -1629,3 +1629,25 @@ describe("workspace posture", () => {
     expect(JSON.stringify(res.wakeError)).toMatch(/WSL2/);
   });
 });
+
+it.each(["yolo", "chorus"])("reports an accepted %s init once without an extra model turn", async permissionMode => {
+  const child = makeFakeChild();
+  const spawnImpl = vi.fn(() => child);
+  const callTool = vi.fn().mockRejectedValue(new Error("unavailable"));
+  const logger = { ...silent, warn: vi.fn() };
+  const spawner = new ClaudeSpawner({
+    claudePath: "/c", spawnImpl, logger, permissionMode, capabilityClient: { callTool },
+    env: { HOME: "/missing-home" },
+  });
+  const wake = spawner.wake({ cwd: "/missing-project", prompt: "go", sessionId: SID, isNew: true, mcpConfigPath: "/tmp/m.json" });
+  const init = { type: "system", subtype: "init", tools: [], claude_code_version: "2.1.332" };
+  child.stdout.emit("data", (JSON.stringify(init) + "\n").repeat(2));
+  child.emit("close", 0);
+  expect((await wake).exitCode).toBe(0);
+  await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledWith("[Chorus] Capability report failed"));
+  expect(callTool).toHaveBeenCalledExactlyOnceWith("chorus_report_capabilities", {
+    claude_code_version: "2.1.332", items: [],
+  });
+  expect(spawnImpl).toHaveBeenCalledTimes(1);
+  expect(child.stdin.writes).toHaveLength(1);
+});

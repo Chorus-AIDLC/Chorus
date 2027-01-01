@@ -163,11 +163,16 @@ async function directIdeaOfProposal(
   proposalUuid: string
 ): Promise<string | null> {
   const proposal = await getProposalByUuid(companyUuid, proposalUuid);
-  if (!proposal || proposal.inputType !== "idea") return null;
-  const inputUuids = normalizeUuidArray(proposal.inputUuids);
-  if (inputUuids.length === 0) return null;
-  const idea = await getIdeaByUuid(companyUuid, inputUuids[0]);
+  const ideaUuid = proposal ? directIdeaUuidOfProposal(proposal) : null;
+  if (!ideaUuid) return null;
+  const idea = await getIdeaByUuid(companyUuid, ideaUuid);
   return idea ? idea.uuid : null;
+}
+
+/** A proposal's direct idea is its first input UUID when inputType is "idea". */
+export function directIdeaUuidOfProposal(proposal: { inputType: string; inputUuids: unknown }): string | null {
+  if (proposal.inputType !== "idea") return null;
+  return normalizeUuidArray(proposal.inputUuids)[0] ?? null;
 }
 
 /**

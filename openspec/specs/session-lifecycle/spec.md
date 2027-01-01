@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the persisted state machine and read-path semantics for `AgentSession` rows. The capability covers: (a) the two-state model `{active, closed}` with no `inactive` state, (b) the query-time staleness filter (`status='active' AND lastActiveAt > now - 1h`) applied on default UI listings only, (c) the unfiltered MCP / audit-trail reads that preserve plugin-reuse and history navigation, (d) the implicit-heartbeat contract whereby every session-touching MCP tool refreshes `lastActiveAt` on success (with a closed-session guard), and (e) the deliberate decoupling of session lifecycle from task status — closing a session checks out task checkins but does not mutate `Task.status`.
+Defines the persisted state machine and read-path semantics for `AgentSession` rows. The capability covers: (a) the two-state model `{active, closed}` with no `inactive` state, (b) the query-time staleness filter (`status='active' AND lastActiveAt > now - 1h`) applied on default UI listings only, (c) the unfiltered MCP / audit-trail reads that preserve plugin-reuse and history navigation, (d) the implicit-heartbeat contract whereby every MCP tool that works on a session refreshes `lastActiveAt` on success (with a closed-session guard), while reads do not, and (e) the deliberate decoupling of session lifecycle from task status — closing a session checks out task checkins but does not mutate `Task.status`.
 
 ## Requirements
 ### Requirement: AgentSession persisted state space SHALL be exactly `{active, closed}`
@@ -104,11 +104,15 @@ Read paths whose purpose is "navigate session history" or "look up a specific se
 - **WHEN** the Activity stream is rendered and the session name is resolved through `getSessionName`
 - **THEN** `getSessionName` MUST return the session's name string, not null
 
-### Requirement: Every session-touching MCP tool SHALL refresh `lastActiveAt` on its successful path
+### Requirement: Every MCP tool that works on a session SHALL refresh `lastActiveAt` on its successful path, and reads SHALL NOT
 
-Each MCP tool that takes a `sessionUuid` parameter and successfully resolves the session MUST update that session's `lastActiveAt` to `new Date()` before returning. This bakes "any session activity counts as a heartbeat" into the protocol so plugins no longer need to remember to call `chorus_session_heartbeat` explicitly during normal operation.
+Each MCP tool in scope that successfully resolves the session MUST update that session's `lastActiveAt` to `new Date()` before returning. This bakes "any work on a session counts as a heartbeat" into the protocol so plugins no longer need to remember to call `chorus_session_heartbeat` explicitly during normal operation.
 
-The tools in scope are: `chorus_get_session`, `chorus_close_session`, `chorus_reopen_session`, `chorus_session_checkin_task`, `chorus_session_checkout_task`, `chorus_session_heartbeat`. The standalone `chorus_session_heartbeat` is preserved for explicit keep-alive (e.g. an idle plugin pinging itself).
+The tools in scope are: `chorus_close_session`, `chorus_reopen_session`, `chorus_session_checkin_task`, `chorus_session_checkout_task`, `chorus_session_heartbeat`, and `chorus_report_work` and `chorus_update_task` when they are called with a `sessionUuid` that the calling agent owns. The standalone `chorus_session_heartbeat` is preserved for explicit keep-alive (e.g. an idle plugin pinging itself).
+
+Reads (`chorus_get_session`, `chorus_list_sessions` and the REST session endpoints) MUST NOT change `lastActiveAt`, because it also bounds the session's busy time.
+
+When activity follows a gap longer than `SESSION_STALE_THRESHOLD_MS`, the session's open `AgentSessionInterval` MUST end at the previous `lastActiveAt` plus the threshold and a new interval MUST start at the time of the activity. Both writes and the `lastActiveAt` update MUST happen in one transaction that holds a lock on the session row.
 
 #### Scenario: chorus_session_checkin_task refreshes lastActiveAt
 
@@ -124,12 +128,19 @@ The tools in scope are: `chorus_get_session`, `chorus_close_session`, `chorus_re
 - **THEN** the call MUST succeed
 - **AND** a subsequent fetch MUST report `lastActiveAt >= T1`
 
-#### Scenario: chorus_get_session refreshes lastActiveAt
+#### Scenario: chorus_get_session leaves lastActiveAt unchanged
 
 - **GIVEN** an active session whose `lastActiveAt` is `T0`
 - **WHEN** the agent calls `chorus_get_session` for that session at time `T1 > T0`
 - **THEN** the response MUST include the session
-- **AND** a subsequent independent fetch of the same session MUST report `lastActiveAt >= T1`
+- **AND** a subsequent independent fetch of the same session MUST report `lastActiveAt = T0`
+
+#### Scenario: Activity after a gap starts a new interval
+
+- **GIVEN** an active session whose open interval started at `T0` and whose `lastActiveAt` is `T0`
+- **WHEN** two heartbeats arrive at the same time `T1 = T0 + 3 days`
+- **THEN** the first interval MUST end at `T0 + 1h`
+- **AND** exactly one new interval MUST start at `T1`
 
 #### Scenario: chorus_reopen_session refreshes lastActiveAt and transitions to active
 

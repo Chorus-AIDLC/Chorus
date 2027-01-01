@@ -139,3 +139,19 @@ describe("chorus_admin_verify_task — actor attribution", () => {
     );
   });
 });
+
+describe("chorus_report_work — session activity", () => {
+  it.each([
+    ["records activity on the agent's own session", AGENT, 1],
+    ["leaves another agent's session alone", "agent-other", 0],
+  ])("%s", async (_name, agentUuid, calls) => {
+    mockTaskService.getTaskByUuid.mockResolvedValue({ uuid: "task-1", status: "in_progress", projectUuid: "project-1", assigneeType: "agent", assigneeUuid: AGENT });
+    mockTaskService.updateTask.mockResolvedValue({ uuid: "task-1", status: "in_progress" });
+    mockSessionService.getSession.mockResolvedValue({ uuid: "session-1", name: "worker", agentUuid });
+
+    const result = await toolHandlers["chorus_report_work"]({ taskUuid: "task-1", report: "progress", sessionUuid: "session-1" });
+
+    expect((result as { isError?: boolean }).isError).toBeFalsy();
+    expect(mockSessionService.heartbeatSession.mock.calls).toEqual(calls ? [["company-1", "session-1"]] : []);
+  });
+});

@@ -511,7 +511,7 @@ export async function getGroupDashboard(
       activeProposals,
     },
     projects: projectStats,
-    recentActivity: recentActivity.map((a) => ({
+    recentActivity: recentActivity.filter((a): a is typeof a & { projectUuid: string } => a.projectUuid !== null).map((a) => ({
       uuid: a.uuid,
       projectUuid: a.projectUuid,
       projectName: projectNameMap.get(a.projectUuid) ?? "Unknown",

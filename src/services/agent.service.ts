@@ -225,6 +225,8 @@ export async function syncApiKeyNames(agentUuid: string, name: string) {
 // transaction before anything changes; otherwise AgentManagementForbiddenError (403).
 export async function deleteAgent(companyUuid: string, agentUuid: string, actorUuid: string, manager?: AgentManager) {
   const result = await prisma.$transaction(async (tx) => {
+    // Lock before Prisma reads the capability snapshot for its emulated cascade.
+    await tx.$queryRaw`SELECT uuid FROM "Agent" WHERE uuid = ${agentUuid} AND "companyUuid" = ${companyUuid} FOR UPDATE`;
     const agent = await tx.agent.findFirst({
       where: { uuid: agentUuid, companyUuid },
       select: { uuid: true, ownerUuid: true },
@@ -236,6 +238,8 @@ export async function deleteAgent(companyUuid: string, agentUuid: string, actorU
     // Stop the agent's running swarm workers (it may be the executor of another agent's run).
     const revocation = await revokeForExecutor(tx, { companyUuid, agentUuid: agent.uuid, source: "agent_deleted" });
     const deleted = await tx.agent.delete({ where: { uuid: agent.uuid } });
+    // Sample writers holding FOR SHARE finish before the agent is deleted.
+    await tx.agentPlanLimitSample.deleteMany({ where: { companyUuid, agentUuid: agent.uuid } });
     return { deleted, release, revocation };
   });
 

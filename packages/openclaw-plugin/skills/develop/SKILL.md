@@ -318,7 +318,7 @@ If the task you just self-verified was the LAST one of its Idea (every Task acro
 4. `chorus_session_checkout_task({ sessionUuid, taskUuid })` — when done with each task
 5. `chorus_close_session({ sessionUuid })` — when the sub-agent finishes (no hook closes it for you)
 
-To keep a long-running session visible/active, send `chorus_session_heartbeat({ sessionUuid })` periodically (any session-touching tool also refreshes it).
+To keep a long-running session visible/active, send `chorus_session_heartbeat({ sessionUuid })` periodically (checking in or out and reporting work with a `sessionUuid` also refresh it; reading a session does not).
 
 **Main agent / Team Lead**: no session needed — call tools without `sessionUuid`.
 
@@ -390,7 +390,7 @@ If you dispatch sub-agents, ensure they can reach the Chorus MCP server — the 
 |---------|----------|
 | Sub-agent can't access Chorus MCP tools | Verify the Chorus MCP server is registered/connected for the sub-agent and the API key has developer permissions |
 | UI doesn't show active workers | Sub-agent forgot `chorus_session_checkin_task`, or never created a session. Check `chorus_get_session` / `chorus_list_sessions` |
-| Session disappears from Settings | No activity for 1h (default lists hide stale sessions). The session row still exists — reachable via `chorus_list_sessions` / `chorus_get_session`. Send `chorus_session_heartbeat` (or any session-touching tool) to make it visible again |
+| Session disappears from Settings | No activity for 1h (default lists hide stale sessions). The session row still exists — reachable via `chorus_list_sessions` / `chorus_get_session`. Send `chorus_session_heartbeat` (or check in to a task; reading a session does not count) to make it visible again |
 | Task stuck in wrong status | Use `chorus_update_task` to reset, or have the worker re-checkin |
 | Duplicate sessions | On OpenClaw the sub-agent creates its own session — if it created several, close extras via `chorus_close_session` or the Settings page |
 
