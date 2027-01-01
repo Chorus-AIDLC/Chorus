@@ -312,6 +312,11 @@ describe("swarm-credential.service on a real database", () => {
   // ===== Stale-token audit =====
 
   it("a stale token on a worker REST endpoint is 401 with exactly one metadata-only event; unknown writes nothing", async () => {
+    // Stale events dedupe per credential + endpoint per wall-clock minute bucket, so the
+    // repeat below must land in the same bucket as the first rejection: never start this
+    // test within 15s of a minute boundary (it takes well under a second on CI).
+    const intoMinute = Date.now() % 60_000;
+    if (intoMinute > 45_000) await new Promise((r) => setTimeout(r, 60_000 - intoMinute + 100));
     const run = await startRun();
     const first = token(1);
     await retry(run.uuid, 1);
@@ -342,7 +347,7 @@ describe("swarm-credential.service on a real database", () => {
     // Worker state unchanged by the rejection.
     expect(await db.swarmWorker.findFirstOrThrow({ where: { uuid: run.workers[0].uuid } })).toEqual(workerBefore);
     expect(await db.swarmDelivery.count({ where: { runUuid: run.uuid } })).toBe(0);
-  });
+  }, 30_000);
 
   it("recordStaleRejection dedupes per credential + endpoint per minute, serialises concurrent writers and never throws", async () => {
     const run = await startRun();
