@@ -655,10 +655,11 @@ describe("swarm executor revocation on a real database", () => {
   });
 
   // Real Postgres only: PGlite's clock_timestamp() follows the (stubbed) JS clock, so there is no skew to observe.
-  it.skipIf(!process.env.SWARM_TEST_DATABASE_URL)("the cutoff comparison does not fail open when the app clock runs ahead of the DB clock", async () => {
-    // A running app clock ten minutes ahead of the DB clock (fake timers would freeze it).
+  it.skipIf(!process.env.SWARM_TEST_DATABASE_URL)("run creation and the cutoff share the DB clock: the result does not depend on which app clock creates or checks the run", async () => {
+    // Two app instances with different, running clocks: one ten minutes ahead of the DB clock,
+    // one ten minutes behind (fake timers would freeze them).
     const RealDate = Date;
-    const skewMs = 10 * 60_000;
+    let skewMs = 0;
     class SkewedDate extends RealDate {
       constructor(...args: unknown[]) {
         if (args.length === 0) super(RealDate.now() + skewMs);
@@ -666,26 +667,53 @@ describe("swarm executor revocation on a real database", () => {
       }
       static now() { return RealDate.now() + skewMs; }
     }
+    const AHEAD = 10 * 60_000;
+    const BEHIND = -10 * 60_000;
+    const dbNow = async () => (await db.$queryRaw<Array<{ now: Date }>>`SELECT timezone('UTC'::text, clock_timestamp()) AS "now"`)[0].now.getTime();
     vi.stubGlobal("Date", SkewedDate);
     try {
+      // Created on the instance ahead: the DB stamps createdAt, not that instance's clock.
+      skewMs = AHEAD;
       const run = await startRun();
       const stored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } });
-      // App-clock stamp, ten minutes ahead of the DB clock that stamps the cutoff.
-      expect(stored.createdAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
+      expect(Math.abs(stored.createdAt.getTime() - await dbNow())).toBeLessThan(60_000);
       const out = await db.$transaction((tx) => revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }));
       const [row] = await db.swarmExecutorRevocation.findMany({ where: { companyUuid } });
-      expect(row.cutoffAt.getTime()).toBeLessThan(stored.createdAt.getTime());
-      // Before termination, the predicate alone matches the pre-cutoff run.
-      expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: stored.createdAt, runUuid: run.uuid })).toBe(true);
+      expect(row.cutoffAt.getTime()).toBeGreaterThanOrEqual(stored.createdAt.getTime());
+      // Checked on either instance, the pre-cutoff run matches.
+      for (const offset of [AHEAD, BEHIND]) {
+        skewMs = offset;
+        expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: stored.createdAt, runUuid: run.uuid })).toBe(true);
+      }
+      // Processed on the instance behind: the run created ahead is still terminated.
+      skewMs = BEHIND;
       await out.afterCommit();
       expect((await workers(run.uuid))[1]).toMatchObject({ status: "failed", failureReason: "executor_revoked" });
+      skewMs = AHEAD;
       expect(await validate(2)).toMatchObject({ reason: "executor_revoked" });
-      // A run created after the revocation (same skewed app clock) is not matched.
+      // A run created after the revocation on the instance behind is not matched, checked on either instance.
+      skewMs = BEHIND;
       const later = await startRun();
       const laterStored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: later.uuid } });
-      expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: laterStored.createdAt, runUuid: later.uuid })).toBe(false);
+      expect(laterStored.createdAt.getTime()).toBeGreaterThan(row.cutoffAt.getTime());
+      for (const offset of [AHEAD, BEHIND]) {
+        skewMs = offset;
+        expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: laterStored.createdAt, runUuid: later.uuid })).toBe(false);
+        expect((await workers(later.uuid)).map((worker) => worker.status)).toEqual(["dispatched", "dispatched"]);
+      }
       await okAuth(2);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("a run created after a revocation is not matched (DB-stamped createdAt)", async () => {
+    const run = await startRun();
+    const out = await db.$transaction((tx) => revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }));
+    await out.afterCommit();
+    expect((await workers(run.uuid))[1]).toMatchObject({ status: "failed", failureReason: "executor_revoked" });
+    const later = await startRun();
+    const laterStored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: later.uuid } });
+    expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: laterStored.createdAt, runUuid: later.uuid })).toBe(false);
+    await okAuth(2);
   });
 
   it("the sweep continues past a row whose processing throws", async () => {

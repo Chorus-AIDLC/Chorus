@@ -163,32 +163,16 @@ function combine(results: ExecutorRevocationResult[]): ExecutorRevocationResult 
 }
 
 /**
- * Clock skew: `cutoffAt` is stamped by the DB clock while a run's `createdAt` is stamped by
- * the app clock (Prisma fills `@default(now())` client-side), so comparing the two directly
- * fails open when the app clock runs ahead. Every cutoff comparison therefore maps the app
- * timestamp onto the DB clock (or the cutoff onto the app clock) with the offset measured in
- * the same statement (`db now − app now`). No extra margin is added: it would fail closed on
- * a run legitimately created right after a revocation (e.g. a fresh run after an API key
- * rotation). The residual error is the statement latency (milliseconds), plus the skew
- * between app instances when the run was created on another instance.
+ * One clock: `cutoffAt` and a run's `createdAt` are both stamped by the DB (UTC
+ * `clock_timestamp()` column defaults), so every cutoff comparison is a direct comparison on
+ * the DB clock and never depends on the clock of the app instance that created the run or the
+ * one that checks it. No margin is added: it would fail closed on a run legitimately created
+ * right after a revocation (e.g. a fresh run after an API key rotation). Runs created before
+ * the `20270101070000_swarm_run_created_at_db_clock` migration keep their app-clock stamp.
  */
 /**
- * `appNow − dbNow` in ms, measured in one statement. Add it to a DB-clock timestamp to place
- * it on this instance's app clock.
- */
-export async function appClockOffsetMs(tx: Tx, appNow: Date = new Date()): Promise<number> {
-  const [row] = await tx.$queryRaw<Array<{ ms: number | string }>>`
-    SELECT (EXTRACT(EPOCH FROM (${appNow.toISOString()}::timestamp - timezone('UTC'::text, clock_timestamp()))) * 1000)::float8 AS "ms"`;
-  return Number(row?.ms ?? 0);
-}
-
-/** `cutoffAt` (DB clock) mapped onto the app clock. */
-export async function appCutoff(tx: Tx, cutoffAt: Date): Promise<Date> {
-  return new Date(cutoffAt.getTime() + await appClockOffsetMs(tx));
-}
-
-/**
- * The latest revocation matching `agentUuid` in a run created at `runCreatedAt` (app clock):
+ * The latest revocation matching `agentUuid` in a run created at `runCreatedAt` (the run's
+ * DB-stamped `createdAt`):
  * an agent-scoped row for the agent, or an owner-scoped row for the agent's owner — its
  * current owner and, with `runUuid`, the owner recorded at issue on that run's credentials
  * (the executor's for its own credentials, the main agent's for every credential of the
@@ -204,12 +188,10 @@ export async function appCutoff(tx: Tx, cutoffAt: Date): Promise<Date> {
 export async function revocationForRun(input: { companyUuid: string; agentUuid: string; runCreatedAt: Date; runUuid?: string | null }, tx: Tx = prisma) {
   const { companyUuid, agentUuid, runCreatedAt } = input;
   const runUuid = input.runUuid ?? null;
-  const appNow = new Date();
   const [record] = await tx.$queryRaw<Array<{ source: ExecutorRevocationSource }>>`
     SELECT "source" FROM "SwarmExecutorRevocation"
     WHERE "companyUuid" = ${companyUuid}
       AND "cutoffAt" >= ${runCreatedAt.toISOString()}::timestamp
-        + (timezone('UTC'::text, clock_timestamp()) - ${appNow.toISOString()}::timestamp)
       AND (("scopeKind" = 'agent' AND "agentUuid" = ${agentUuid})
         OR ("scopeKind" = 'owner' AND "ownerUuid" IN (
           SELECT "ownerUuid" FROM "Agent" WHERE "companyUuid" = ${companyUuid} AND "uuid" = ${agentUuid}
@@ -272,7 +254,7 @@ export async function processExecutorRevocation(uuid: string, now = new Date()):
     // Phase one, its own small write: revoke the matched credentials before the heavier
     // termination, so a failing termination never leaves a usable token (and a later
     // re-grant of project access cannot revive it).
-    const cutoffAt = await appCutoff(prisma, row.cutoffAt);
+    const { cutoffAt } = row;
     await revokeScopeCredentials(prisma, scope, cutoffAt, now);
     return await prisma.$transaction(async (tx) => {
       if (!(await tx.swarmExecutorRevocation.updateMany({ where, data: { processAttempts: { increment: 1 }, lastAttemptAt: now } })).count) return NOOP;
@@ -322,7 +304,7 @@ export async function sweepRevocations(now: Date) {
 /**
  * The agents and live runs a non-recompute scope matches: the executor itself or every agent
  * of the owner, restricted (project scope) to the projects the owner — re-read now — has lost
- * ≥ viewer access to. `cutoffAt` is on the app clock (`appCutoff`). Null when nothing matches.
+ * ≥ viewer access to. `cutoffAt` and run `createdAt` share the DB clock. Null when nothing matches.
  */
 async function resolveScopeTargets(tx: Tx, scope: ExecutorRevocationScope, cutoffAt: Date) {
   const { companyUuid } = scope;
