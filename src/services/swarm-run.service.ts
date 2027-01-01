@@ -631,13 +631,15 @@ async function agentEligible(tx: Tx, target: ExecutorTarget, agent: { uuid: stri
 
 async function ineligibleForRun(tx: Tx, run: RunRow, agentUuid = run.mainAgentUuid) {
   const { companyUuid, createdAt: runCreatedAt } = run;
-  if (await isRevokedForRun({ companyUuid, agentUuid, runCreatedAt }, tx)) return true;
+  if (await isRevokedForRun({ companyUuid, agentUuid, runCreatedAt, runUuid: run.uuid }, tx)) return true;
   const agent = await tx.agent.findFirst({ where: { companyUuid, uuid: agentUuid }, select: { uuid: true, ownerUuid: true } });
   return !agent || !await agentEligible(tx, run, agent);
 }
 
 interface ExecutorTarget {
   createdAt?: Date;
+  /** Set when the target is an existing run: owner-at-issue revocation matching. */
+  uuid?: string;
   companyUuid: string;
   projectUuid: string;
   mainAgentUuid: string;
@@ -670,7 +672,7 @@ export async function assertExecutorsValid(
   for (const uuid of others) {
     if (uuid === mainAgentUuid) continue;
     const agent = byUuid.get(uuid);
-    const revoked = target.createdAt && await isRevokedForRun({ companyUuid, agentUuid: uuid, runCreatedAt: target.createdAt }, tx);
+    const revoked = target.createdAt && await isRevokedForRun({ companyUuid, agentUuid: uuid, runCreatedAt: target.createdAt, runUuid: target.uuid ?? null }, tx);
     if (revoked || (agent && sameOwner(uuid) && !await agentEligible(tx, target, agent))) {
       const workerIndex = resolved.indexOf(uuid) + 1;
       throw new SwarmError("executor_ineligible", workerIndex ? `Worker ${workerIndex}'s executor is not eligible` : `Candidate ${uuid} is not eligible`, { agentUuid: uuid, ...(workerIndex ? { workerIndex } : {}) });
@@ -2058,8 +2060,8 @@ export async function failWorker(
       if (!waiting || current.currentAttempt !== options.undispatchedAttempt) return { run, changed: false, completed: false, attempts: [] };
     }
     if (options.undispatchedAttempt !== undefined || options.dispatchWaitExpiredAt) {
-      if (await isRevokedForRun({ companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt }, tx)) return { run, changed: false, completed: false, attempts: [] };
-      const record = await revocationForRun({ companyUuid, agentUuid: current.executorAgentUuid, runCreatedAt: run.createdAt }, tx);
+      if (await isRevokedForRun({ companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt, runUuid: run.uuid }, tx)) return { run, changed: false, completed: false, attempts: [] };
+      const record = await revocationForRun({ companyUuid, agentUuid: current.executorAgentUuid, runCreatedAt: run.createdAt, runUuid: run.uuid }, tx);
       if (record) {
         const ended = await terminateWorkerForRevocation(tx, { run, worker: current, attempt: current.currentAttempt, source: record.source });
         return { run, changed: true, completed: await maybeComplete(tx, run), attempts: ended ? [ended] : [] };
@@ -2639,7 +2641,7 @@ export async function finalizeRun(auth: AuthContext, runUuid: string, rawInput: 
     const workerUuids = new Set(workers.map((worker) => worker.uuid));
     if (run.mode === "writable") {
       for (const worker of workers) {
-        if (!worker.revokedBranch && await isRevokedForRun({ companyUuid: run.companyUuid, agentUuid: worker.executorAgentUuid, runCreatedAt: run.createdAt }, tx) && await startedWritableBranch(tx, run, worker)) {
+        if (!worker.revokedBranch && await isRevokedForRun({ companyUuid: run.companyUuid, agentUuid: worker.executorAgentUuid, runCreatedAt: run.createdAt, runUuid: run.uuid }, tx) && await startedWritableBranch(tx, run, worker)) {
           await tx.swarmWorker.update({ where: { uuid: worker.uuid }, data: { revokedBranch: true, worktreeState: "retained" } });
           worker.revokedBranch = true;
         }

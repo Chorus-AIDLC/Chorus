@@ -187,7 +187,7 @@ const REVOKED_FOR_RUN: RevokedExecutorsForRun = async ({ companyUuid, runUuid })
   const executors = await prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, select: { executorAgentUuid: true }, distinct: ["executorAgentUuid"] });
   const revoked = new Set<string>();
   for (const { executorAgentUuid } of executors) {
-    if (await isRevokedForRun({ companyUuid, agentUuid: executorAgentUuid, runCreatedAt: run.createdAt })) revoked.add(executorAgentUuid);
+    if (await isRevokedForRun({ companyUuid, agentUuid: executorAgentUuid, runCreatedAt: run.createdAt, runUuid })) revoked.add(executorAgentUuid);
   }
   return revoked;
 };
@@ -679,7 +679,7 @@ async function dispatchLiveRun(companyUuid: string, runUuid: string, options: { 
   const result: DispatchResult = { dispatched: [] };
   const run = await prisma.swarmRun.findFirst({ where: { uuid: runUuid, companyUuid } });
   if (!run || run.status !== "running") return result;
-  if (await isRevokedForRun({ companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt })) return result;
+  if (await isRevokedForRun({ companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt, runUuid: run.uuid })) return result;
   const budget = await budgetExceeded(run);
   if (budget.exceeded) {
     await stopForBudget(run, budget.known);
@@ -750,7 +750,7 @@ async function dispatchOneInTx(
 ): Promise<StartedAttempt | null> {
   const run = await lockRun(tx, pre.companyUuid, pre.uuid);
   if (run.status !== "running") return null;
-  if (await isRevokedForRun({ companyUuid: run.companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt }, tx)) return null;
+  if (await isRevokedForRun({ companyUuid: run.companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt, runUuid: run.uuid }, tx)) return null;
   const active = await tx.swarmAttempt.count({
     where: { runUuid: run.uuid, companyUuid: run.companyUuid, status: { in: [...ACTIVE_ATTEMPT_STATUSES] } },
   });
@@ -760,7 +760,7 @@ async function dispatchOneInTx(
     orderBy: { index: "asc" },
   });
   for (const worker of workers) {
-    const revoked = await revocationForRun({ companyUuid: run.companyUuid, agentUuid: worker.executorAgentUuid, runCreatedAt: run.createdAt }, tx);
+    const revoked = await revocationForRun({ companyUuid: run.companyUuid, agentUuid: worker.executorAgentUuid, runCreatedAt: run.createdAt, runUuid: run.uuid }, tx);
     if (revoked) {
       await terminateWorkerForRevocation(tx, { run, worker, attempt: worker.currentAttempt, source: revoked.source });
       await maybeComplete(tx, run);

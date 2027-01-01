@@ -663,6 +663,8 @@ export interface SwarmRunDTO {
    * use it when workers are not loaded; absent from an older server (neutral fallback).
    */
   attentionCount?: number;
+  /** List rows (I-3): the reason of the first worker in attention, index order; null/absent from older servers. */
+  attentionReason?: string | null;
 }
 
 export type SwarmWaitingCounts = Record<SwarmWaitReason, number>;
