@@ -138,7 +138,7 @@ export async function startedWritableBranch(
  */
 async function liveRunOwners(tx: Tx, companyUuid: string, projects: string[], cutoffAt: Date): Promise<string[]> {
   const runs = await tx.swarmRun.findMany({
-    where: { companyUuid, status: { in: LIVE_RUN_STATUSES }, projectUuid: { in: projects }, createdAt: { lte: cutoffAt } },
+    where: { companyUuid, status: { in: LIVE_RUN_STATUSES }, projectUuid: { in: projects }, ...createdBy(cutoffAt) },
     select: { uuid: true, mainAgentUuid: true, candidateAgentUuids: true },
   });
   if (runs.length === 0) return [];
@@ -163,16 +163,25 @@ function combine(results: ExecutorRevocationResult[]): ExecutorRevocationResult 
 }
 
 /**
- * One clock: `cutoffAt` and a run's `createdAt` are both stamped by the DB (UTC
- * `clock_timestamp()` column defaults), so every cutoff comparison is a direct comparison on
- * the DB clock and never depends on the clock of the app instance that created the run or the
- * one that checks it. No margin is added: it would fail closed on a run legitimately created
- * right after a revocation (e.g. a fresh run after an API key rotation). Runs created before
- * the `20270101070000_swarm_run_created_at_db_clock` migration keep their app-clock stamp.
+ * One clock: `cutoffAt` and a run's `createdAt` / `clockCreatedAt` are stamped by the DB (UTC
+ * `clock_timestamp()` column defaults), so a cutoff comparison never depends on the clock of
+ * the app instance that created the run or the one that checks it. No margin is added: it
+ * would fail closed on a run legitimately created right after a revocation (e.g. a fresh run
+ * after an API key rotation).
+ *
+ * A run matches a cutoff when `cutoffAt >= LEAST(createdAt, clockCreatedAt)`. For runs created
+ * after `20270101080000_swarm_run_clock_created_at` both columns are equal. A run that predates
+ * it may keep an app-clock `createdAt` (skewed either way), while its `clockCreatedAt` is the
+ * migration-time DB clock, an upper bound of its creation: the union only ever errs
+ * fail-closed, so every revocation recorded after the upgrade matches every legacy run.
  */
+function createdBy(cutoffAt: Date) {
+  return { OR: [{ createdAt: { lte: cutoffAt } }, { clockCreatedAt: { lte: cutoffAt } }] };
+}
+
 /**
  * The latest revocation matching `agentUuid` in a run created at `runCreatedAt` (the run's
- * DB-stamped `createdAt`):
+ * `createdAt`; with `runUuid`, the earlier of it and the run's `clockCreatedAt`, see `createdBy`):
  * an agent-scoped row for the agent, or an owner-scoped row for the agent's owner — its
  * current owner and, with `runUuid`, the owner recorded at issue on that run's credentials
  * (the executor's for its own credentials, the main agent's for every credential of the
@@ -191,7 +200,8 @@ export async function revocationForRun(input: { companyUuid: string; agentUuid: 
   const [record] = await tx.$queryRaw<Array<{ source: ExecutorRevocationSource }>>`
     SELECT "source" FROM "SwarmExecutorRevocation"
     WHERE "companyUuid" = ${companyUuid}
-      AND "cutoffAt" >= ${runCreatedAt.toISOString()}::timestamp
+      AND "cutoffAt" >= LEAST(${runCreatedAt.toISOString()}::timestamp, (
+        SELECT run."clockCreatedAt" FROM "SwarmRun" run WHERE run."companyUuid" = ${companyUuid} AND run."uuid" = ${runUuid}::text))
       AND (("scopeKind" = 'agent' AND "agentUuid" = ${agentUuid})
         OR ("scopeKind" = 'owner' AND "ownerUuid" IN (
           SELECT "ownerUuid" FROM "Agent" WHERE "companyUuid" = ${companyUuid} AND "uuid" = ${agentUuid}
@@ -298,13 +308,13 @@ export async function sweepRevocations(now: Date) {
     DELETE FROM "SwarmExecutorRevocation" ledger
     WHERE ledger."processedAt" < ${now.toISOString()}::timestamp - interval '30 days'
       AND NOT EXISTS (SELECT 1 FROM "SwarmRun" run WHERE run."companyUuid" = ledger."companyUuid"
-        AND run."createdAt" <= ledger."cutoffAt" + interval '1 hour' AND run."status" IN ('requested', 'pending_confirmation', 'running', 'aggregating'))`;
+        AND LEAST(run."createdAt", run."clockCreatedAt") <= ledger."cutoffAt" + interval '1 hour' AND run."status" IN ('requested', 'pending_confirmation', 'running', 'aggregating'))`;
 }
 
 /**
  * The agents and live runs a non-recompute scope matches: the executor itself or every agent
  * of the owner, restricted (project scope) to the projects the owner — re-read now — has lost
- * ≥ viewer access to. `cutoffAt` and run `createdAt` share the DB clock. Null when nothing matches.
+ * ≥ viewer access to. Runs match the cutoff through `createdBy`. Null when nothing matches.
  */
 async function resolveScopeTargets(tx: Tx, scope: ExecutorRevocationScope, cutoffAt: Date) {
   const { companyUuid } = scope;
@@ -329,7 +339,7 @@ async function resolveScopeTargets(tx: Tx, scope: ExecutorRevocationScope, cutof
   }
 
   const candidates = await tx.swarmRun.findMany({ where: {
-    companyUuid, status: { in: LIVE_RUN_STATUSES }, createdAt: { lte: cutoffAt },
+    companyUuid, status: { in: LIVE_RUN_STATUSES }, AND: [createdBy(cutoffAt)],
     ...(lostProjects ? { projectUuid: { in: lostProjects } } : {}),
     OR: [{ mainAgentUuid: { in: agents } }, { candidateAgentUuids: { hasSome: agents } }, { workers: { some: { executorAgentUuid: { in: agents } } } }],
   }, select: { uuid: true, mainAgentUuid: true }, orderBy: { uuid: "asc" } });
