@@ -4,6 +4,8 @@
 // the retained `revokedBranch` merge guard, and a running run surviving an assignee change.
 import { openSwarmTestDatabase } from "./swarm-test-database";
 import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { once } from "node:events";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { NextRequest } from "next/server";
@@ -714,6 +716,77 @@ describe("swarm executor revocation on a real database", () => {
     const laterStored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: later.uuid } });
     expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: laterStored.createdAt, runUuid: later.uuid })).toBe(false);
     await okAuth(2);
+  });
+
+  // Cross-migration acceptance for 20270101080000: a run that was live across the upgrade and
+  // whose app-clock createdAt ran ahead of the DB clock must not escape a later revocation.
+  it("a legacy run (fast app-clock createdAt, before the clockCreatedAt migration) is revoked by a post-upgrade revocation; later runs are not", async () => {
+    const MIGRATION = "20270101080000_swarm_run_clock_created_at";
+    const upgrade = await readFile(join("prisma/migrations", MIGRATION, "migration.sql"), "utf8");
+    const dbNow = async () => (await db.$queryRaw<Array<{ now: Date }>>`SELECT timezone('UTC'::text, clock_timestamp()) AS "now"`)[0].now.getTime();
+    const run = await startRun();
+    // Back to the pre-upgrade SwarmRun shape (20270101070000 applied, no clockCreatedAt), with
+    // the run's createdAt written by an old instance whose clock ran 10 minutes fast.
+    await fixture.exec(`ALTER TABLE "SwarmRun" DROP COLUMN "clockCreatedAt"`);
+    let upgradedFrom = 0;
+    let upgradedTo = 0;
+    try {
+      await fixture.exec(`UPDATE "SwarmRun" SET "createdAt" = timezone('UTC'::text, clock_timestamp()) + interval '10 minutes' WHERE "uuid" = '${run.uuid}'`);
+      upgradedFrom = await dbNow();
+      await fixture.exec(upgrade);
+      upgradedTo = await dbNow();
+    } finally {
+      await fixture.exec(`ALTER TABLE "SwarmRun" ADD COLUMN IF NOT EXISTS "clockCreatedAt" TIMESTAMP(3) NOT NULL DEFAULT timezone('UTC'::text, clock_timestamp())`);
+    }
+    const stored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } });
+    // The legacy row got the migration-time DB clock; its createdAt stays in the future.
+    expect(stored.clockCreatedAt.getTime()).toBeGreaterThanOrEqual(upgradedFrom);
+    expect(stored.clockCreatedAt.getTime()).toBeLessThanOrEqual(upgradedTo);
+    expect(stored.createdAt.getTime()).toBeGreaterThan(await dbNow() + 9 * 60_000);
+
+    const out = await db.$transaction((tx) => revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }));
+    const [row] = await db.swarmExecutorRevocation.findMany({ where: { companyUuid } });
+    // The direct createdAt comparison alone would let the run escape (fail open).
+    expect(row.cutoffAt.getTime()).toBeLessThan(stored.createdAt.getTime());
+    expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: stored.createdAt, runUuid: run.uuid })).toBe(true);
+    expect(await validate(2)).toMatchObject({ reason: "executor_revoked" });
+    await out.afterCommit();
+    expect((await workers(run.uuid))[1]).toMatchObject({ status: "failed", failureReason: "executor_revoked" });
+    const [credential] = await db.swarmWorkerCredential.findMany({ where: { runUuid: run.uuid, agentUuid: agentB } });
+    expect(credential.revokedAt).not.toBeNull();
+    expect(await validate(2)).toMatchObject({ reason: "executor_revoked" });
+    await okAuth(1);
+
+    // A run created after the revocation is not matched. On real Postgres, create and check it
+    // from app clocks 10 minutes ahead and behind (PGlite's clock follows the stubbed JS clock).
+    const offsets = process.env.SWARM_TEST_DATABASE_URL ? [10 * 60_000, -10 * 60_000] : [0];
+    const RealDate = Date;
+    let skewMs = 0;
+    class SkewedDate extends RealDate {
+      constructor(...args: unknown[]) {
+        if (args.length === 0) super(RealDate.now() + skewMs);
+        else super(...(args as [string]));
+      }
+      static now() { return RealDate.now() + skewMs; }
+    }
+    vi.stubGlobal("Date", SkewedDate);
+    try {
+      for (const createdOn of offsets) {
+        skewMs = createdOn;
+        const later = await startRun();
+        const laterStored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: later.uuid } });
+        expect(laterStored.clockCreatedAt.getTime()).toBe(laterStored.createdAt.getTime());
+        expect(laterStored.createdAt.getTime()).toBeGreaterThan(row.cutoffAt.getTime());
+        for (const checkedOn of offsets) {
+          skewMs = checkedOn;
+          expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: laterStored.createdAt, runUuid: later.uuid })).toBe(false);
+          // Re-running phase one with the recorded cutoff (the Prisma candidate filter) spares it.
+          expect(await revocation.revokeScopeCredentials(db, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }, row.cutoffAt)).toBe(0);
+          expect((await workers(later.uuid)).map((worker) => worker.status)).toEqual(["dispatched", "dispatched"]);
+          await okAuth(2);
+        }
+      }
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("the sweep continues past a row whose processing throws", async () => {

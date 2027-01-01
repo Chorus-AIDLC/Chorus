@@ -1186,6 +1186,10 @@ model SwarmRun {
   // DB-stamped (UTC clock_timestamp), the same clock as SwarmExecutorRevocation.cutoffAt, so the
   // revocation cutoff comparison never depends on an app instance's clock.
   createdAt            DateTime  @default(dbgenerated("timezone('UTC'::text, clock_timestamp())"))
+  // Always DB-stamped. Runs that predate migration 20270101080000 got the migration-time DB
+  // clock (an upper bound of their creation), while their createdAt may be a skewed app clock.
+  // A revocation matches a run when cutoffAt >= LEAST(createdAt, clockCreatedAt) (fail-closed).
+  clockCreatedAt       DateTime  @default(dbgenerated("timezone('UTC'::text, clock_timestamp())"))
   updatedAt            DateTime  @updatedAt
 
   workers     SwarmWorker[]
