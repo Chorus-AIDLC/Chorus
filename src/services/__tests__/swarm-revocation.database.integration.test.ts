@@ -601,6 +601,168 @@ describe("swarm executor revocation on a real database", () => {
     expect((await callTool(token(2), "chorus_swarm_deliver", { outcome: "succeeded", summary: "x", dedupeKey: "m" })).status).toBe(401);
   });
 
+  // ===== Review fixes: permanence under a failing termination, owner at issue, clock skew, sweep isolation =====
+
+  it("a project-access removal whose termination fails, then a re-grant, keeps the old worker tokens rejected (ledger path)", async () => {
+    const run = await startRun();
+    await okAuth(1);
+    await okAuth(2);
+    const fault = vi.spyOn(svc, "transitionWorker").mockRejectedValue(new Error("injected termination failure"));
+    try {
+      await members.removeMember(projectAdmin(), projectUuid, ownerUuid);
+      const row = await db.swarmExecutorRevocation.findFirstOrThrow({ where: { companyUuid } });
+      expect(row).toMatchObject({ scopeKind: "project_recompute", processedAt: null, lastError: "injected termination failure" });
+      // The termination failed: nobody was failed, yet the credentials are already revoked.
+      expect((await workers(run.uuid)).map((worker) => worker.status)).toEqual(["dispatched", "dispatched"]);
+      expect(await db.swarmWorkerCredential.count({ where: { runUuid: run.uuid, revokedAt: null } })).toBe(0);
+    } finally { fault.mockRestore(); }
+    await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: ownerUuid, role: "editor" } });
+    await revocation.sweepRevocations(new Date(Date.now() + 3_600_000));
+    for (const index of [1, 2]) expect(await validate(index)).toMatchObject({ reason: "revoked" });
+    expect(await getAuthContext(rest("/api/swarm-worker/context", token(2)))).toBeNull();
+    expect((await callTool(token(2), "chorus_swarm_deliver", { outcome: "succeeded", summary: "x", dedupeKey: "m" })).status).toBe(401);
+  });
+
+  it("a confirmed loss at token validation whose termination fails, then a re-grant, keeps the token rejected (token path)", async () => {
+    const run = await startRun();
+    // Only the delegate's owner loses access (the main agent moves to an owner who keeps it).
+    await db.agent.update({ where: { uuid: agentA }, data: { ownerUuid: adminUuid } });
+    await db.projectMember.deleteMany({ where: { companyUuid, projectUuid, userUuid: ownerUuid } });
+    const fault = vi.spyOn(svc, "transitionWorker").mockRejectedValue(new Error("injected termination failure"));
+    try {
+      expect(await validate(2)).toMatchObject({ reason: "project_access_lost" });
+    } finally { fault.mockRestore(); }
+    expect((await workers(run.uuid))[1].status).toBe("dispatched");
+    await db.projectMember.create({ data: { companyUuid, projectUuid, userUuid: ownerUuid, role: "editor" } });
+    expect(await validate(2)).toMatchObject({ reason: "revoked" });
+    expect(await getAuthContext(rest("/api/swarm-worker/context", token(2)))).toBeNull();
+    await okAuth(1);
+  });
+
+  it("an owner-scope revocation still matches after the agents are reassigned to a new owner (owner at issue)", async () => {
+    const run = await startRun();
+    const credentials = await db.swarmWorkerCredential.findMany({ where: { runUuid: run.uuid } });
+    expect(credentials.map((row) => [row.agentOwnerUuid, row.mainAgentOwnerUuid])).toEqual([[ownerUuid, ownerUuid], [ownerUuid, ownerUuid]]);
+    for (const uuid of [agentA, agentB]) await db.agent.update({ where: { uuid }, data: { ownerUuid: adminUuid } });
+    // A processed owner-scope row (its termination is not what rejects here: the predicate is).
+    await db.swarmExecutorRevocation.create({ data: { companyUuid, scopeKind: "owner", ownerUuid, source: "owner_ineligible", processedAt: new Date() } });
+    const stored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } });
+    // The current owner alone no longer matches; the owner recorded at issue does.
+    expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: stored.createdAt })).toBe(false);
+    expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: stored.createdAt, runUuid: run.uuid })).toBe(true);
+    expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentA, runCreatedAt: stored.createdAt, runUuid: run.uuid })).toBe(true);
+    for (const index of [1, 2]) expect(await validate(index)).toMatchObject({ reason: "executor_revoked" });
+  });
+
+  // Real Postgres only: PGlite's clock_timestamp() follows the (stubbed) JS clock, so there is no skew to observe.
+  it.skipIf(!process.env.SWARM_TEST_DATABASE_URL)("the cutoff comparison does not fail open when the app clock runs ahead of the DB clock", async () => {
+    // A running app clock ten minutes ahead of the DB clock (fake timers would freeze it).
+    const RealDate = Date;
+    const skewMs = 10 * 60_000;
+    class SkewedDate extends RealDate {
+      constructor(...args: unknown[]) {
+        if (args.length === 0) super(RealDate.now() + skewMs);
+        else super(...(args as [string]));
+      }
+      static now() { return RealDate.now() + skewMs; }
+    }
+    vi.stubGlobal("Date", SkewedDate);
+    try {
+      const run = await startRun();
+      const stored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: run.uuid } });
+      // App-clock stamp, ten minutes ahead of the DB clock that stamps the cutoff.
+      expect(stored.createdAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
+      const out = await db.$transaction((tx) => revocation.revokeForExecutor(tx, { companyUuid, agentUuid: agentB, source: "api_key_revoked" }));
+      const [row] = await db.swarmExecutorRevocation.findMany({ where: { companyUuid } });
+      expect(row.cutoffAt.getTime()).toBeLessThan(stored.createdAt.getTime());
+      // Before termination, the predicate alone matches the pre-cutoff run.
+      expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: stored.createdAt, runUuid: run.uuid })).toBe(true);
+      await out.afterCommit();
+      expect((await workers(run.uuid))[1]).toMatchObject({ status: "failed", failureReason: "executor_revoked" });
+      expect(await validate(2)).toMatchObject({ reason: "executor_revoked" });
+      // A run created after the revocation (same skewed app clock) is not matched.
+      const later = await startRun();
+      const laterStored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: later.uuid } });
+      expect(await revocation.isRevokedForRun({ companyUuid, agentUuid: agentB, runCreatedAt: laterStored.createdAt, runUuid: later.uuid })).toBe(false);
+      await okAuth(2);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("the sweep continues past a row whose processing throws", async () => {
+    const run = await startRun();
+    const first = await db.swarmExecutorRevocation.create({ data: { companyUuid, scopeKind: "agent", agentUuid: agentB, source: "api_key_revoked" } });
+    const second = await db.swarmExecutorRevocation.create({ data: { companyUuid, scopeKind: "agent", agentUuid: agentA, source: "api_key_revoked" } });
+    const fault = vi.spyOn(svc, "afterCommit").mockRejectedValueOnce(new Error("injected effect failure"));
+    try {
+      await revocation.sweepRevocations(new Date(Date.now() + 60_000));
+      expect(fault).toHaveBeenCalled();
+      await expect(fault.mock.results[0].value).rejects.toThrow("injected effect failure");
+    } finally { fault.mockRestore(); }
+    for (const uuid of [first.uuid, second.uuid]) {
+      expect((await db.swarmExecutorRevocation.findUniqueOrThrow({ where: { uuid } })).processedAt).not.toBeNull();
+    }
+    expect((await workers(run.uuid)).map((worker) => worker.failureReason)).toEqual(["executor_revoked", "executor_revoked"]);
+  });
+
+  it("JS and SQL agree on the retry backoff: the sweep picks a row exactly when processExecutorRevocation would run it", async () => {
+    const now = new Date(Date.now() + 60_000);
+    const rows: Array<{ uuid: string; due: boolean; attempts: number }> = [];
+    for (let attempts = 0; attempts <= 10; attempts++) {
+      const backoff = revocation.revocationBackoffMs(attempts);
+      for (const due of [true, false]) {
+        const row = await db.swarmExecutorRevocation.create({ data: {
+          companyUuid, scopeKind: "agent", agentUuid: `nobody-${attempts}-${due}`, source: "api_key_revoked",
+          processAttempts: attempts, lastAttemptAt: new Date(now.getTime() - backoff + (due ? 0 : 1)),
+        } });
+        rows.push({ uuid: row.uuid, due, attempts });
+      }
+    }
+    expect(revocation.revocationBackoffMs(0)).toBe(30_000);
+    expect(revocation.revocationBackoffMs(7)).toBe(1_800_000);
+    expect(revocation.revocationBackoffMs(12)).toBe(1_800_000);
+    await revocation.sweepRevocations(now);
+    for (const row of rows) {
+      const stored = await db.swarmExecutorRevocation.findUniqueOrThrow({ where: { uuid: row.uuid } });
+      expect({ attempts: row.attempts, due: row.due, processed: stored.processedAt !== null }).toEqual({ attempts: row.attempts, due: row.due, processed: row.due });
+    }
+  });
+
+  // ===== Conditional cancel ("Cancel plan" never interrupts a run another editor confirmed) =====
+
+  it("cancel with expected pending_confirmation + planVersion conflicts and cancels nothing once the run is running (service + route)", async () => {
+    const { POST: cancelPost } = await import("@/app/api/swarm-runs/[uuid]/cancel/route");
+    const issued = await agents.createApiKey({ companyUuid, agentUuid: agentA, name: "main" });
+    const post = (runUuid: string, body: unknown) => cancelPost(rest(`/api/swarm-runs/${runUuid}/cancel`, issued.key, body), { params: Promise.resolve({ uuid: runUuid }) });
+    const expected = { expectedStatus: "pending_confirmation", expectedPlanVersion: 1 };
+
+    const confirmedMeanwhile = await propose();
+    await svc.confirmPlan(owner(), confirmedMeanwhile.uuid, { planVersion: 1, idempotencyKey: key() });
+    await expect(svc.cancelRun(owner(), confirmedMeanwhile.uuid, expected)).rejects.toMatchObject({ swarmCode: "stale_plan_version", status: 409 });
+    const response = await post(confirmedMeanwhile.uuid, expected);
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toMatchObject({ code: "stale_plan_version" });
+    const stored = await db.swarmRun.findUniqueOrThrow({ where: { uuid: confirmedMeanwhile.uuid } });
+    expect(stored).toMatchObject({ status: "running", cancelReason: null });
+    expect((await workers(confirmedMeanwhile.uuid)).map((worker) => worker.status)).toEqual(["dispatched", "dispatched"]);
+    expect(await events(confirmedMeanwhile.uuid, "cancelled")).toHaveLength(0);
+    expect(await db.swarmWorkerCredential.count({ where: { runUuid: confirmedMeanwhile.uuid, revokedAt: null } })).toBe(2);
+
+    // A newer plan version than the one shown also conflicts; the matching one cancels.
+    const edited = await propose();
+    await db.swarmRun.update({ where: { uuid: edited.uuid }, data: { planVersion: 2 } });
+    expect((await post(edited.uuid, expected)).status).toBe(409);
+    expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: edited.uuid } })).status).toBe("pending_confirmation");
+    expect((await post(edited.uuid, { ...expected, expectedPlanVersion: "2" })).status).toBe(400);
+    const cancelled = await post(edited.uuid, { ...expected, expectedPlanVersion: 2 });
+    expect(cancelled.status).toBe(200);
+    expect((await cancelled.json()).data).toMatchObject({ status: "cancelled" });
+    // Already cancelled: an idempotent success.
+    expect((await post(edited.uuid, { ...expected, expectedPlanVersion: 2 })).status).toBe(200);
+    // No precondition: the unconditional run cancel is unchanged.
+    expect((await post(confirmedMeanwhile.uuid, {})).status).toBe(200);
+    expect((await db.swarmRun.findUniqueOrThrow({ where: { uuid: confirmedMeanwhile.uuid } })).status).toBe("cancelled");
+  });
+
   it("concurrent requests after a delegate loses access terminate and interrupt its attempt only once", async () => {
     const run = await startRun();
     const [, worker] = await workers(run.uuid);

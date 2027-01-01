@@ -49,9 +49,9 @@ const swarmItem: PendingItem = {
 beforeEach(() => {
   vi.clearAllMocks();
   mockAuthFetch.mockImplementation(async (url: string) => ({ ok: true, json: async () => ({ success: true, data: url === "/api/swarm-runs/r1" ? {
-    ...swarmItem.swarmRun, targetType: "idea", targetUuid: "i1", workerTimeoutSec: 1800, maxAttemptsPerWorker: 2, dispatchWaitSec: 1800,
-    budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null, workers: [],
-  } : { items: [] } }) }));
+    ...swarmItem.swarmRun, status: "pending_confirmation", targetType: "idea", targetUuid: "i1", workerTimeoutSec: 1800, maxAttemptsPerWorker: 2, dispatchWaitSec: 1800,
+    budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null, workers: [], lastEventSeq: 0,
+  } : url.startsWith("/api/swarm-runs/r1/events") ? { events: [], lastSeq: 0 } : { items: [] } }) }));
 });
 afterEach(cleanup);
 
@@ -122,9 +122,10 @@ describe("Pending swarm plan card", () => {
         return { ok: true, status: 200, json: async () => ({ success: true, data: {
           uuid: "r1", targetType: "idea", targetUuid: "i1", goal: "Split the audit", mode: "readonly", baseSha: null, planVersion: 2,
           workerTimeoutSec: 1800, maxAttemptsPerWorker: 2, dispatchWaitSec: 1800, budgetTokens: 1_000_000, workerBudgetTokens: 250_000, workerBudgetUsd: 1.25,
-          workers: [worker("w1", 1, "Audit the API"), worker("w2", 2, "Audit the UI")],
+          workers: [worker("w1", 1, "Audit the API"), worker("w2", 2, "Audit the UI")], status: "pending_confirmation", lastEventSeq: 0,
         } }) };
       }
+      if (url.startsWith("/api/swarm-runs/r1/events")) return { ok: true, status: 200, json: async () => ({ success: true, data: { events: [], lastSeq: 0 } }) };
       return { ok: true, status: 200, json: async () => ({ success: true, data: { items: [] } }) };
     });
     renderList();
@@ -147,6 +148,102 @@ describe("Pending swarm plan card", () => {
     fireEvent.click(retry);
     await dialog.findByTestId("swarm-plan-summary");
     expect((dialog.getByTestId("pending-dialog-confirm") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  // ===== Shared confirm snapshot with the plan dialog: re-confirm changes, shown version, events gate =====
+
+  const A = "a0000000-0000-4000-8000-000000000000";
+  const B = "b0000000-0000-4000-8000-000000000000";
+  const NAMES = { [A]: "Ada", [B]: "Bea" };
+  const planWorker = (uuid: string, index: number, planKey: string, executorAgentUuid: string, executorName: string) => ({
+    uuid, runUuid: "r1", index, goal: `Shard ${index}`, input: null, expectedOutput: "Findings", writeScope: [], status: "pending", currentAttempt: 0,
+    dispatchWaitStartedAt: null, failureReason: null, branch: null, worktreePath: null, worktreeState: null, acceptedDeliveryUuid: null, attempts: [],
+    planKey, executorAgentUuid, executorName, kind: null, executorSource: "plan",
+  });
+  const evt = (seq: number, type: string, payload: Record<string, unknown> = {}) => ({
+    uuid: `e${seq}`, runUuid: "r1", seq, type, workerUuid: null, attempt: null, actorType: "agent", actorUuid: A, actorLabel: "Ada",
+    payload, wakeDeliveredAt: null, createdAt: new Date().toISOString(),
+  });
+  // v3 (the list row still says v2): the two workers' executors were swapped.
+  const swapped = [evt(1, "plan_created", { workers: [] }), evt(2, "plan_updated", {
+    escalated: true, agentNames: NAMES, escalationKeys: ["executor_changed"], poolAdded: [],
+    executorChanges: [
+      { workerKey: "k1", workerIndex: 1, goal: "Shard 1", from: A, to: B },
+      { workerKey: "k2", workerIndex: 2, goal: "Shard 2", from: B, to: A },
+    ],
+  })];
+  function mockPlan(events: () => { ok: boolean; events: ReturnType<typeof evt>[] }) {
+    mockAuthFetch.mockImplementation(async (url: string) => {
+      if (url === "/api/swarm-runs/r1") {
+        return { ok: true, status: 200, json: async () => ({ success: true, data: {
+          uuid: "r1", status: "pending_confirmation", targetType: "idea", targetUuid: "i1", goal: "Split the audit", mode: "readonly", baseSha: null,
+          planVersion: 3, lastEventSeq: 2, workerTimeoutSec: 1800, maxAttemptsPerWorker: 2, dispatchWaitSec: 1800,
+          budgetTokens: null, workerBudgetTokens: null, workerBudgetUsd: null, candidateAgentUuids: [A, B],
+          workers: [planWorker("w1", 1, "k1", B, "Bea"), planWorker("w2", 2, "k2", A, "Ada")],
+        } }) };
+      }
+      if (url.startsWith("/api/swarm-runs/r1/events")) {
+        const current = events();
+        return current.ok
+          ? { ok: true, status: 200, json: async () => ({ success: true, data: { events: current.events, lastSeq: current.events.length } }) }
+          : { ok: false, status: 500, json: async () => ({ success: false, error: { code: "internal", message: "down" } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: { items: [] } }) };
+    });
+  }
+
+  it("renders the full re-confirm change list (two swapped workers) and confirms the displayed planVersion", async () => {
+    actions.confirmSwarmPlanFromPending.mockResolvedValue({ success: true });
+    mockPlan(() => ({ ok: true, events: swapped }));
+    renderList();
+    fireEvent.click(screen.getByTestId("pending-action-confirm_swarm_plan"));
+    const dialog = within(screen.getByTestId("pending-swarm-dialog"));
+    expect(await dialog.findByText(/v3/)).toBeTruthy();
+    await waitFor(() => expect(dialog.getAllByTestId("swarm-reconfirm-change").map((row) => row.textContent)).toEqual([
+      "Worker 1: Ada → Bea", "Worker 2: Bea → Ada",
+    ]));
+    const confirm = dialog.getByTestId("pending-dialog-confirm") as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(actions.confirmSwarmPlanFromPending).toHaveBeenCalledTimes(1));
+    // The version rendered (3), not the list row's older item.version (2).
+    expect(actions.confirmSwarmPlanFromPending.mock.calls[0].slice(0, 2)).toEqual(["r1", "3"]);
+  });
+
+  it("confirm stays disabled with Retry while events fail to load or lag behind lastEventSeq", async () => {
+    let state: { ok: boolean; events: ReturnType<typeof evt>[] } = { ok: false, events: [] };
+    mockPlan(() => state);
+    renderList();
+    fireEvent.click(screen.getByTestId("pending-action-confirm_swarm_plan"));
+    const dialog = within(screen.getByTestId("pending-swarm-dialog"));
+    const confirm = () => dialog.getByTestId("pending-dialog-confirm") as HTMLButtonElement;
+    const retryBox = await dialog.findByTestId("pending-swarm-events-retry");
+    expect(retryBox.textContent).toContain(en.swarm.plan.eventsBehind);
+    expect(confirm().disabled).toBe(true);
+    // Behind: one event of two.
+    state = { ok: true, events: swapped.slice(0, 1) };
+    fireEvent.click(within(retryBox).getByRole("button", { name: en.swarm.ux.retry }));
+    await waitFor(() => expect(mockAuthFetch.mock.calls.filter(([u]) => String(u).startsWith("/api/swarm-runs/r1/events")).length).toBeGreaterThanOrEqual(2));
+    expect(dialog.getByTestId("pending-swarm-events-retry")).toBeTruthy();
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(confirm());
+    expect(actions.confirmSwarmPlanFromPending).not.toHaveBeenCalled();
+    // Caught up.
+    state = { ok: true, events: swapped };
+    fireEvent.click(within(dialog.getByTestId("pending-swarm-events-retry")).getByRole("button", { name: en.swarm.ux.retry }));
+    await waitFor(() => expect(dialog.queryByTestId("pending-swarm-events-retry")).toBeNull());
+    expect(confirm().disabled).toBe(false);
+  });
+
+  it("cancel sends the displayed plan version", async () => {
+    actions.cancelSwarmPlanFromPending.mockResolvedValue({ success: true });
+    mockPlan(() => ({ ok: true, events: swapped }));
+    renderList();
+    fireEvent.click(screen.getByTestId("pending-action-cancel_swarm_plan"));
+    const dialog = within(screen.getByTestId("pending-swarm-dialog"));
+    await dialog.findByText(/v3/);
+    fireEvent.click(dialog.getByTestId("pending-dialog-confirm"));
+    await waitFor(() => expect(actions.cancelSwarmPlanFromPending).toHaveBeenCalledWith("r1", "3"));
   });
 
   it("a synchronous double click sends one cancel", async () => {

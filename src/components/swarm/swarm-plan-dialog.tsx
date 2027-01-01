@@ -41,12 +41,13 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 import type { SwarmMode, SwarmPlanInput, SwarmRunDetailDTO, SwarmRunEventDTO } from "@/services/swarm-run.types";
 import {
-  cancelSwarmRun,
+  cancelSwarmPlan,
   confirmSwarmRun,
   fetchSwarmEligibility,
   fetchSwarmRun,
   newIdempotencyKey,
   replaySwarmEvents,
+  swarmEventsCaughtUp,
   requestSwarmRun,
   poolLimit,
   startSwarmRun,
@@ -502,7 +503,7 @@ function ConfirmPlanDialog({
   // harden-swarm-dispatch-resilience D7: ONE snapshot (run + its events at one plan version).
   // The summary, the re-confirm prompt and the confirm action all render from it, and confirm
   // sends its planVersion. A response for an older version never replaces a newer snapshot.
-  const [snapshot, setSnapshot] = useState<{ run: SwarmRunDetailDTO; events: SwarmRunEventDTO[] } | null>(null);
+  const [snapshot, setSnapshot] = useState<{ run: SwarmRunDetailDTO; events: SwarmRunEventDTO[]; eventsOk: boolean } | null>(null);
   const run = snapshot?.run ?? null;
   const events = snapshot?.events ?? [];
   // unify-swarm-ux: a failed first load offers Retry, which bumps this tick.
@@ -530,6 +531,7 @@ function ConfirmPlanDialog({
       run: r.data,
       // The plan history says which edits since the latest confirmation escalated.
       events: e.ok ? e.data : current?.events ?? [],
+      eventsOk: e.ok,
     }));
     if (!eligibilityLoaded.current) {
       eligibilityLoaded.current = true;
@@ -563,15 +565,18 @@ function ConfirmPlanDialog({
 
   const pending = run?.status === "pending_confirmation";
   const reconfirm = run && pending ? needsReconfirmation(run, events) : null;
+  // Confirm only from a complete history: until the events reach the run's lastEventSeq the
+  // re-confirm prompt may be missing a change, so confirm stays disabled and Retry reloads.
+  const eventsReady = !!run && swarmEventsCaughtUp(run, events, snapshot?.eventsOk ?? false);
 
   const act = async (kind: "confirm" | "cancel") => {
-    if (!run || inFlight.current) return;
+    if (!run || inFlight.current || (kind === "confirm" && !eventsReady)) return;
     inFlight.current = true;
     setBusy(kind);
     setError(null);
     const result = kind === "confirm"
       ? await confirmSwarmRun(run.uuid, run.planVersion, idempotencyKey)
-      : await cancelSwarmRun(run.uuid);
+      : await cancelSwarmPlan(run.uuid, run.planVersion);
     if (result.ok) {
       toast.success(t(kind === "confirm" ? "plan.confirmed" : "plan.cancelled"));
       onClose();
@@ -583,7 +588,8 @@ function ConfirmPlanDialog({
     if (result.code === "stale_plan_version") {
       // The plan changed under the user: show the new version and ask for a fresh review.
       await load();
-      setError(t("plan.reconfirm.stale"));
+      // A cancel refused by its precondition: the plan was confirmed or edited meanwhile.
+      setError(t(kind === "cancel" ? "plan.cancelStale" : "plan.reconfirm.stale"));
       return;
     }
     setError(serverError(result));
@@ -621,6 +627,9 @@ function ConfirmPlanDialog({
                   planVersion={run.planVersion}
                   executorsChanged={reconfirm}
                 />
+                {pending && !eventsReady && (
+                  <div data-testid="swarm-plan-events-retry"><SwarmRetry message={t("plan.eventsBehind")} onRetry={() => void load()} /></div>
+                )}
                 {!pending && <p className="text-xs text-muted-foreground">{t("plan.notPending")}</p>}
               </>
             )}
@@ -649,7 +658,7 @@ function ConfirmPlanDialog({
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
-              <Button className={SWARM_CONFIRM_BUTTON} disabled={!!busy} onClick={() => void act("confirm")} data-testid="swarm-plan-confirm">
+              <Button className={SWARM_CONFIRM_BUTTON} disabled={!!busy || !eventsReady} onClick={() => void act("confirm")} data-testid="swarm-plan-confirm">
                 {busy === "confirm" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 {t("plan.confirm")}
               </Button>

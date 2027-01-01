@@ -119,7 +119,8 @@ export async function reopenTaskFromPending(
 
 // ===== Swarm plan cards (add-swarm-run-single-agent §4) =====
 //
-// `expectedVersion` is the plan version the viewer saw (PendingItem.version). Confirm
+// `expectedVersion` is the plan version the viewer saw — the dialog's loaded plan
+// (detail.planVersion), the one it rendered, not the list row's older snapshot. Confirm
 // goes through the same `confirmPlan` path as the plan-card dialog — start-time
 // re-check (operator write access, actionable target, planVersion) and the
 // idempotency key — so a stale card or a double click never starts twice.
@@ -173,7 +174,13 @@ export async function cancelSwarmPlanFromPending(
   const guard = await guardSwarmRun(runUuid, expectedVersion);
   if (!guard.ok) return guard.result;
   try {
-    await cancelRun(guard.auth, runUuid, { reason: "cancelled_from_pending" });
+    // Conditional under the run lock: a plan confirmed (or edited) after the guard read is
+    // never interrupted — the mismatch (stale_plan_version) surfaces as stale.
+    await cancelRun(guard.auth, runUuid, {
+      reason: "cancelled_from_pending",
+      expectedStatus: "pending_confirmation",
+      expectedPlanVersion: guard.planVersion,
+    });
     return { success: true };
   } catch (error) {
     return swarmFailure(error);

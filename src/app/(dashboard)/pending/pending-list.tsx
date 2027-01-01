@@ -48,13 +48,15 @@ import {
   cancelSwarmPlanFromPending,
   type PendingActionResult,
 } from "./actions";
-import { fetchSwarmEligibility, fetchSwarmRun, newIdempotencyKey, swarmErrorText } from "@/components/swarm/swarm-client";
+import { fetchSwarmEligibility, fetchSwarmRun, newIdempotencyKey, replaySwarmEvents, swarmErrorText, swarmEventsCaughtUp } from "@/components/swarm/swarm-client";
+import { needsReconfirmation } from "@/components/swarm/executor-chip";
+import { STREAM_RESET_EVENT, useDashboardEventsOptional } from "@/contexts/dashboard-event-context";
 import { useSwarmModalOptional } from "@/components/swarm/swarm-modal-context";
 import { PlanSummary, planSummaryFromRun } from "@/components/swarm/plan-summary";
 import { SwarmRetry } from "@/components/swarm/swarm-retry";
 import { SwarmStatusBadge } from "@/components/swarm/swarm-status-badge";
 import { SWARM_CONFIRM_BUTTON, SWARM_TONE } from "@/components/swarm/swarm-status";
-import type { SwarmRunDetailDTO, SwarmTargetType } from "@/services/swarm-run.types";
+import type { SwarmRunDetailDTO, SwarmRunEventDTO, SwarmTargetType } from "@/services/swarm-run.types";
 
 export type PendingTab = "all" | "approvals" | "elaboration" | "execution";
 
@@ -589,38 +591,64 @@ export function SwarmPlanPendingDialog({
   const inFlight = useRef(false);
   const swarmModal = useSwarmModalOptional();
   // The full plan (workers, budget, limits) — the user confirms what will run, not only the goal.
+  // Same snapshot contract as the plan-card dialog (swarm-plan-dialog ConfirmPlanDialog): the
+  // run AND its events at one plan version; the summary, the re-confirm change list and the
+  // confirmed planVersion all come from it, and confirm waits for events up to lastEventSeq.
   const [loadCode, setLoadCode] = useState<string | null>(null);
   const [loadTick, setLoadTick] = useState(0);
-  const [detail, setDetail] = useState<SwarmRunDetailDTO | null>(null);
+  const [snapshot, setSnapshot] = useState<{ run: SwarmRunDetailDTO; events: SwarmRunEventDTO[]; eventsOk: boolean } | null>(null);
+  const detail = snapshot?.run ?? null;
+  const events = snapshot?.events ?? [];
   const [clientType, setClientType] = useState<string | null>(null);
+  const eligibilityLoaded = useRef(false);
+  const versionRef = useRef(-1);
+  const dashboard = useDashboardEventsOptional();
+  const [refreshTick, setRefreshTick] = useState(0);
   useEffect(() => {
     let cancelled = false;
     setLoadCode(null);
-    setDetail(null);
-    void fetchSwarmRun(runUuid).then((r) => {
+    void Promise.all([fetchSwarmRun(runUuid), replaySwarmEvents(runUuid, 0)]).then(([r, e]) => {
       if (cancelled) return;
       if (!r.ok || !Array.isArray(r.data?.workers)) {
-        setLoadCode(r.ok ? "invalid_response" : r.code);
+        if (versionRef.current < 0) setLoadCode(r.ok ? "invalid_response" : r.code);
         return;
       }
-      setDetail(r.data);
-      void fetchSwarmEligibility(r.data.targetType as SwarmTargetType, r.data.targetUuid).then((e) => {
-        if (!cancelled && e.ok) setClientType(e.data.connection?.clientType ?? null);
-      });
+      // Never replace a newer plan version with an older response.
+      if (r.data.planVersion < versionRef.current) return;
+      versionRef.current = r.data.planVersion;
+      setSnapshot((current) => ({ run: r.data, events: e.ok ? e.data : current?.events ?? [], eventsOk: e.ok }));
+      if (!eligibilityLoaded.current) {
+        eligibilityLoaded.current = true;
+        void fetchSwarmEligibility(r.data.targetType as SwarmTargetType, r.data.targetUuid).then((el) => {
+          if (!cancelled && el.ok) setClientType(el.data.connection?.clientType ?? null);
+        });
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [runUuid, loadTick]);
+  }, [runUuid, loadTick, refreshTick]);
+  // Another editor saved a newer version: reload the run and its events together.
+  useEffect(() => {
+    if (!dashboard) return;
+    return dashboard.subscribe((event) => {
+      if (event.type === STREAM_RESET_EVENT || (event.type === "swarm_run_changed" && event.runUuid === runUuid)) setRefreshTick((value) => value + 1);
+    });
+  }, [dashboard, runUuid]);
+
+  const reconfirm = detail ? needsReconfirmation(detail, events) : null;
+  const eventsReady = !!detail && swarmEventsCaughtUp(detail, events, snapshot?.eventsOk ?? false);
+  // The version sent is the one rendered (falls back to the row's only for a cancel before load).
+  const shownVersion = detail ? String(detail.planVersion) : item.version;
 
   const run = () => {
-    if (isPending || inFlight.current || (confirming && !detail)) return;
+    if (isPending || inFlight.current || (confirming && (!detail || !eventsReady))) return;
     inFlight.current = true;
     setError(null);
     startTransition(async () => {
       const result = await (confirming
-        ? confirmSwarmPlanFromPending(runUuid, item.version, idempotencyKey)
-        : cancelSwarmPlanFromPending(runUuid, item.version)
+        ? confirmSwarmPlanFromPending(runUuid, shownVersion, idempotencyKey)
+        : cancelSwarmPlanFromPending(runUuid, shownVersion)
       ).finally(() => { inFlight.current = false; });
       if (result.success) {
         toast.success(t(`pending.toast.${kind}`));
@@ -649,7 +677,14 @@ export function SwarmPlanPendingDialog({
           {loadCode ? (
             <SwarmRetry message={swarmErrorText(t, loadCode, "swarm.")} onRetry={() => setLoadTick((value) => value + 1)} />
           ) : detail ? (
-            <PlanSummary plan={planSummaryFromRun(detail)} clientType={clientType} planVersion={detail.planVersion} />
+            <div className="flex min-w-0 flex-col gap-3">
+              <PlanSummary plan={planSummaryFromRun(detail)} clientType={clientType} planVersion={detail.planVersion} executorsChanged={reconfirm} />
+              {confirming && !eventsReady && (
+                <div data-testid="pending-swarm-events-retry">
+                  <SwarmRetry message={t("swarm.plan.eventsBehind")} onRetry={() => setLoadTick((value) => value + 1)} />
+                </div>
+              )}
+            </div>
           ) : item.swarmRun ? (
             <div className="flex flex-col gap-2">
               <p className="whitespace-pre-wrap rounded-md bg-secondary px-3 py-2 text-sm text-foreground">{item.swarmRun.goal}</p>
@@ -684,7 +719,7 @@ export function SwarmPlanPendingDialog({
           )}
           <Button
             onClick={run}
-            disabled={isPending || (confirming && !detail)}
+            disabled={isPending || (confirming && (!detail || !eventsReady))}
             variant={confirming ? "default" : "destructive"}
             className={confirming ? ACTION_STYLE.confirm_swarm_plan.className : ""}
             data-testid="pending-dialog-confirm"

@@ -1938,17 +1938,37 @@ function defaultCancelReason(auth: AuthContext, status: string): string {
   return status === "requested" ? "declined_by_agent" : "agent_cancelled";
 }
 
+export interface CancelRunOptions {
+  reason?: string;
+  /**
+   * Precondition, checked under the run lock: cancel only while the run is still in this
+   * status (e.g. `pending_confirmation` from "Cancel plan"), so a plan another editor
+   * confirmed meanwhile is never interrupted. A mismatch throws `stale_plan_version` (409).
+   */
+  expectedStatus?: string;
+  /** Precondition, checked under the run lock: the plan version the caller saw. */
+  expectedPlanVersion?: number;
+}
+
 /**
  * Cancel a run. The main agent may also decline its own `requested` goal request (default
- * reason `declined_by_agent`); the requesting user is then notified.
+ * reason `declined_by_agent`); the requesting user is then notified. An already-cancelled
+ * run is an idempotent success; otherwise the optional expected status / plan version must
+ * still hold.
  */
-export async function cancelRun(auth: AuthContext, runUuid: string, options: { reason?: string } = {}): Promise<SwarmRunDetailDTO> {
+export async function cancelRun(auth: AuthContext, runUuid: string, options: CancelRunOptions = {}): Promise<SwarmRunDetailDTO> {
   const pre = await loadRun(auth.companyUuid, runUuid);
   await assertRunOperator(auth, pre);
   const actor = actorFromAuth(auth);
   const result = await runTx(async (tx) => {
     const run = await lockRun(tx, auth.companyUuid, runUuid);
     if (run.status === "cancelled") return { run, attempts: null, reason: null };
+    if (options.expectedStatus !== undefined && run.status !== options.expectedStatus) {
+      throw new SwarmError("stale_plan_version", `The run is ${run.status}, not ${options.expectedStatus}; re-read it`);
+    }
+    if (options.expectedPlanVersion !== undefined && run.planVersion !== options.expectedPlanVersion) {
+      throw new SwarmError("stale_plan_version", `Plan version ${options.expectedPlanVersion} is stale (current ${run.planVersion})`);
+    }
     const reason = options.reason?.trim().slice(0, 500) || defaultCancelReason(auth, run.status);
     return { run, attempts: await cancelInTx(tx, run, actor, reason), reason };
   });

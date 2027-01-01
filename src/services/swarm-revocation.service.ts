@@ -1,6 +1,6 @@
 import logger from "@/lib/logger";
 import { computeProjectAccess, levelAtLeast, type ProjectAccessClient } from "@/services/project-access.service";
-import { EXECUTOR_REVOKED_REASON, revokeForRun } from "@/services/swarm-credential.service";
+import { EXECUTOR_REVOKED_REASON, revokeForRun, scrubAttemptTokens } from "@/services/swarm-credential.service";
 import { prisma } from "@/lib/prisma";
 import { controlEventName, eventBus, type ControlEvent } from "@/lib/event-bus";
 import { ApiError } from "@/lib/api-handler";
@@ -162,13 +162,64 @@ function combine(results: ExecutorRevocationResult[]): ExecutorRevocationResult 
   };
 }
 
-export async function revocationForRun(input: { companyUuid: string; agentUuid: string; runCreatedAt: Date }, tx: Tx = prisma) {
+/**
+ * Clock skew: `cutoffAt` is stamped by the DB clock while a run's `createdAt` is stamped by
+ * the app clock (Prisma fills `@default(now())` client-side), so comparing the two directly
+ * fails open when the app clock runs ahead. Every cutoff comparison therefore maps the app
+ * timestamp onto the DB clock (or the cutoff onto the app clock) with the offset measured in
+ * the same statement (`db now − app now`). No extra margin is added: it would fail closed on
+ * a run legitimately created right after a revocation (e.g. a fresh run after an API key
+ * rotation). The residual error is the statement latency (milliseconds), plus the skew
+ * between app instances when the run was created on another instance.
+ */
+/**
+ * `appNow − dbNow` in ms, measured in one statement. Add it to a DB-clock timestamp to place
+ * it on this instance's app clock.
+ */
+export async function appClockOffsetMs(tx: Tx, appNow: Date = new Date()): Promise<number> {
+  const [row] = await tx.$queryRaw<Array<{ ms: number | string }>>`
+    SELECT (EXTRACT(EPOCH FROM (${appNow.toISOString()}::timestamp - timezone('UTC'::text, clock_timestamp()))) * 1000)::float8 AS "ms"`;
+  return Number(row?.ms ?? 0);
+}
+
+/** `cutoffAt` (DB clock) mapped onto the app clock. */
+export async function appCutoff(tx: Tx, cutoffAt: Date): Promise<Date> {
+  return new Date(cutoffAt.getTime() + await appClockOffsetMs(tx));
+}
+
+/**
+ * The latest revocation matching `agentUuid` in a run created at `runCreatedAt` (app clock):
+ * an agent-scoped row for the agent, or an owner-scoped row for the agent's owner — its
+ * current owner and, with `runUuid`, the owner recorded at issue on that run's credentials
+ * (the executor's for its own credentials, the main agent's for every credential of the
+ * run), so reassigning the agent to another owner never escapes an owner revocation.
+ *
+ * Project-scoped rows (`owner_projects` / `project_recompute`) are re-check markers, not
+ * confirmed losses (the owner may keep access through a public project, another membership
+ * or a group role), so they never match here. A confirmed project-access loss is made
+ * permanent by revoking the affected credentials in a separate small write before the
+ * heavier termination (`revokeScopeCredentials`, and `validateWorkerToken`'s lost-access path),
+ * so a failed termination followed by a re-grant never revives an old `chw_` token.
+ */
+export async function revocationForRun(input: { companyUuid: string; agentUuid: string; runCreatedAt: Date; runUuid?: string | null }, tx: Tx = prisma) {
   const { companyUuid, agentUuid, runCreatedAt } = input;
+  const runUuid = input.runUuid ?? null;
+  const appNow = new Date();
   const [record] = await tx.$queryRaw<Array<{ source: ExecutorRevocationSource }>>`
     SELECT "source" FROM "SwarmExecutorRevocation"
-    WHERE "companyUuid" = ${companyUuid} AND "cutoffAt" >= ${runCreatedAt.toISOString()}::timestamp
+    WHERE "companyUuid" = ${companyUuid}
+      AND "cutoffAt" >= ${runCreatedAt.toISOString()}::timestamp
+        + (timezone('UTC'::text, clock_timestamp()) - ${appNow.toISOString()}::timestamp)
       AND (("scopeKind" = 'agent' AND "agentUuid" = ${agentUuid})
-        OR ("scopeKind" = 'owner' AND "ownerUuid" = (SELECT "ownerUuid" FROM "Agent" WHERE "companyUuid" = ${companyUuid} AND "uuid" = ${agentUuid})))
+        OR ("scopeKind" = 'owner' AND "ownerUuid" IN (
+          SELECT "ownerUuid" FROM "Agent" WHERE "companyUuid" = ${companyUuid} AND "uuid" = ${agentUuid}
+          UNION ALL
+          SELECT c."agentOwnerUuid" FROM "SwarmWorkerCredential" c
+          WHERE c."companyUuid" = ${companyUuid} AND c."runUuid" = ${runUuid}::text AND c."agentUuid" = ${agentUuid}
+          UNION ALL
+          SELECT c."mainAgentOwnerUuid" FROM "SwarmWorkerCredential" c
+          JOIN "SwarmRun" r ON r."uuid" = c."runUuid" AND r."companyUuid" = c."companyUuid"
+          WHERE c."companyUuid" = ${companyUuid} AND c."runUuid" = ${runUuid}::text AND r."mainAgentUuid" = ${agentUuid})))
     ORDER BY "cutoffAt" DESC LIMIT 1`;
   return record ?? null;
 }
@@ -199,18 +250,33 @@ export async function revokeForExecutor(tx: Tx, scope: ExecutorRevocationScope):
   } };
 }
 
+/**
+ * Retry backoff of a failed ledger row: 30 s × 2^(attempts − 1), the exponent clamped to
+ * [0, 6], capped at 30 minutes. `sweepRevocations` selects due rows with the same formula
+ * in SQL through `REVOCATION_BACKOFF_TABLE_MS`, so both agree.
+ */
+export function revocationBackoffMs(processAttempts: number): number {
+  return Math.min(1_800_000, 30_000 * 2 ** Math.min(6, Math.max(0, processAttempts - 1)));
+}
+
 export async function processExecutorRevocation(uuid: string, now = new Date()): Promise<ExecutorRevocationResult> {
   const row = await prisma.swarmExecutorRevocation.findUnique({ where: { uuid } });
-  if (!row || row.processedAt || (row.lastAttemptAt && now.getTime() - row.lastAttemptAt.getTime() < Math.min(1_800_000, 30_000 * 2 ** (row.processAttempts - 1)))) return NOOP;
+  if (!row || row.processedAt || (row.lastAttemptAt && now.getTime() - row.lastAttemptAt.getTime() < revocationBackoffMs(row.processAttempts))) return NOOP;
   const where = { uuid, companyUuid: row.companyUuid, processedAt: null, processAttempts: row.processAttempts };
+  const scope: ExecutorRevocationScope = {
+    companyUuid: row.companyUuid, agentUuid: row.agentUuid ?? undefined, ownerUuid: row.ownerUuid ?? undefined,
+    projectUuid: ["owner_projects", "project_recompute"].includes(row.scopeKind) ? row.projectUuids : undefined,
+    source: row.source as ExecutorRevocationSource,
+  };
   try {
+    // Phase one, its own small write: revoke the matched credentials before the heavier
+    // termination, so a failing termination never leaves a usable token (and a later
+    // re-grant of project access cannot revive it).
+    const cutoffAt = await appCutoff(prisma, row.cutoffAt);
+    await revokeScopeCredentials(prisma, scope, cutoffAt, now);
     return await prisma.$transaction(async (tx) => {
       if (!(await tx.swarmExecutorRevocation.updateMany({ where, data: { processAttempts: { increment: 1 }, lastAttemptAt: now } })).count) return NOOP;
-      const result = await applyRevocation(tx, {
-        companyUuid: row.companyUuid, agentUuid: row.agentUuid ?? undefined, ownerUuid: row.ownerUuid ?? undefined,
-        projectUuid: ["owner_projects", "project_recompute"].includes(row.scopeKind) ? row.projectUuids : undefined,
-        source: row.source as ExecutorRevocationSource,
-      }, row.cutoffAt, uuid, row.agentName);
+      const result = await applyRevocation(tx, scope, cutoffAt, uuid, row.agentName);
       await tx.swarmExecutorRevocation.update({ where: { uuid }, data: { processedAt: now, lastError: null } });
       return result;
     }, { timeout: 30_000 });
@@ -223,20 +289,103 @@ export async function processExecutorRevocation(uuid: string, now = new Date()):
   }
 }
 
+/**
+ * `revocationBackoffMs` for 0…7 attempts (the formula is constant from 7 on). The sweep's SQL
+ * indexes this very table, so JS and SQL share one formula by construction.
+ */
+export const REVOCATION_BACKOFF_TABLE_MS: readonly number[] = Array.from({ length: 8 }, (_, attempts) => revocationBackoffMs(attempts));
+
 export async function sweepRevocations(now: Date) {
   const pending = await prisma.$queryRaw<Array<{ uuid: string }>>`
     SELECT "uuid" FROM "SwarmExecutorRevocation"
     WHERE "processedAt" IS NULL AND ("lastAttemptAt" IS NULL OR
-      "lastAttemptAt" + LEAST(interval '30 minutes', interval '30 seconds' * power(2, LEAST(6, GREATEST(0, "processAttempts" - 1)))) <= ${now.toISOString()}::timestamp)
+      "lastAttemptAt" + (${[...REVOCATION_BACKOFF_TABLE_MS]}::int[])[LEAST(7, GREATEST(0, "processAttempts")) + 1] * interval '1 millisecond'
+        <= ${now.toISOString()}::timestamp)
     ORDER BY "lastAttemptAt" NULLS FIRST, "cutoffAt", "uuid" LIMIT 200`;
-  for (const row of pending) await (await processExecutorRevocation(row.uuid, now)).afterCommit();
+  // One failing row never aborts the batch: each row is processed (and its effects run) in isolation.
+  for (const row of pending) {
+    try {
+      await (await processExecutorRevocation(row.uuid, now)).afterCommit();
+    } catch (error) {
+      revocationLogger.error({ err: error, recordUuid: row.uuid }, "swarm.revocation.sweep_row_failed");
+    }
+  }
   const count = await prisma.swarmExecutorRevocation.count({ where: { processedAt: null, processAttempts: { gte: 10 } } });
   if (count) revocationLogger.error({ count }, "swarm.revocation.stuck_count");
   await prisma.$executeRaw`
     DELETE FROM "SwarmExecutorRevocation" ledger
     WHERE ledger."processedAt" < ${now.toISOString()}::timestamp - interval '30 days'
       AND NOT EXISTS (SELECT 1 FROM "SwarmRun" run WHERE run."companyUuid" = ledger."companyUuid"
-        AND run."createdAt" <= ledger."cutoffAt" AND run."status" IN ('requested', 'pending_confirmation', 'running', 'aggregating'))`;
+        AND run."createdAt" <= ledger."cutoffAt" + interval '1 hour' AND run."status" IN ('requested', 'pending_confirmation', 'running', 'aggregating'))`;
+}
+
+/**
+ * The agents and live runs a non-recompute scope matches: the executor itself or every agent
+ * of the owner, restricted (project scope) to the projects the owner — re-read now — has lost
+ * ≥ viewer access to. `cutoffAt` is on the app clock (`appCutoff`). Null when nothing matches.
+ */
+async function resolveScopeTargets(tx: Tx, scope: ExecutorRevocationScope, cutoffAt: Date) {
+  const { companyUuid } = scope;
+  const projects = projectList(scope.projectUuid);
+  if (projects && (!scope.ownerUuid || projects.length === 0)) return null;
+  const agentUuids = new Set<string>(scope.agentUuid ? [scope.agentUuid] : []);
+  if (scope.ownerUuid) {
+    for (const agent of await tx.agent.findMany({ where: { companyUuid, ownerUuid: scope.ownerUuid }, select: { uuid: true } })) {
+      agentUuids.add(agent.uuid);
+    }
+  }
+  if (agentUuids.size === 0) return null;
+  const agents = [...agentUuids];
+
+  let lostProjects: string[] | null = null;
+  if (projects) {
+    lostProjects = [];
+    for (const projectUuid of projects) {
+      if (await ownerLostAccess(tx, companyUuid, scope.ownerUuid!, projectUuid)) lostProjects.push(projectUuid);
+    }
+    if (lostProjects.length === 0) return null;
+  }
+
+  const candidates = await tx.swarmRun.findMany({ where: {
+    companyUuid, status: { in: LIVE_RUN_STATUSES }, createdAt: { lte: cutoffAt },
+    ...(lostProjects ? { projectUuid: { in: lostProjects } } : {}),
+    OR: [{ mainAgentUuid: { in: agents } }, { candidateAgentUuids: { hasSome: agents } }, { workers: { some: { executorAgentUuid: { in: agents } } } }],
+  }, select: { uuid: true, mainAgentUuid: true }, orderBy: { uuid: "asc" } });
+  return { agentUuids, agents, candidates };
+}
+
+/**
+ * Phase one of a ledger row: revoke (and scrub) the live credentials the scope matches — every
+ * credential of a run whose main agent matched, otherwise the matched executors' — in small
+ * writes outside the termination transaction. Idempotent; returns the revoked count.
+ */
+export async function revokeScopeCredentials(db: Tx, scope: ExecutorRevocationScope, cutoffAt: Date, now: Date = new Date()): Promise<number> {
+  const { companyUuid, source } = scope;
+  const projects = projectList(scope.projectUuid);
+  if (!scope.agentUuid && !scope.ownerUuid) {
+    if (!projects || projects.length === 0 || source !== "project_access") return 0;
+    let total = 0;
+    for (const ownerUuid of await liveRunOwners(db, companyUuid, projects, cutoffAt)) {
+      total += await revokeScopeCredentials(db, { companyUuid, ownerUuid, projectUuid: projects, source }, cutoffAt, now);
+    }
+    return total;
+  }
+  const targets = await resolveScopeTargets(db, scope, cutoffAt);
+  if (!targets) return 0;
+  let total = 0;
+  for (const run of targets.candidates) {
+    const agentFilter = targets.agentUuids.has(run.mainAgentUuid) ? {} : { agentUuid: { in: targets.agents } };
+    const { count } = await db.swarmWorkerCredential.updateMany({
+      where: { companyUuid, runUuid: run.uuid, revokedAt: null, ...agentFilter },
+      data: { revokedAt: now },
+    });
+    if (count) {
+      await scrubAttemptTokens(db, { companyUuid, runUuid: run.uuid,
+        ...(targets.agentUuids.has(run.mainAgentUuid) ? {} : { executorAgentUuid: { in: targets.agents } }) });
+    }
+    total += count;
+  }
+  return total;
 }
 
 async function applyRevocation(tx: Tx, scope: ExecutorRevocationScope, cutoffAt: Date, recordUuid: string, deletedName: string | null = null): Promise<ExecutorRevocationResult> {
@@ -251,32 +400,9 @@ async function applyRevocation(tx: Tx, scope: ExecutorRevocationScope, cutoffAt:
     }
     return combine(results);
   }
-  if (projects && (!scope.ownerUuid || projects.length === 0)) return NOOP;
-
-  // The matched agents: the executor itself, or every agent of the owner.
-  const agentUuids = new Set<string>(scope.agentUuid ? [scope.agentUuid] : []);
-  if (scope.ownerUuid) {
-    for (const agent of await tx.agent.findMany({ where: { companyUuid, ownerUuid: scope.ownerUuid }, select: { uuid: true } })) {
-      agentUuids.add(agent.uuid);
-    }
-  }
-  if (agentUuids.size === 0) return NOOP;
-  const agents = [...agentUuids];
-
-  let lostProjects: string[] | null = null;
-  if (projects) {
-    lostProjects = [];
-    for (const projectUuid of projects) {
-      if (await ownerLostAccess(tx, companyUuid, scope.ownerUuid!, projectUuid)) lostProjects.push(projectUuid);
-    }
-    if (lostProjects.length === 0) return NOOP;
-  }
-
-  const candidates = await tx.swarmRun.findMany({ where: {
-    companyUuid, status: { in: LIVE_RUN_STATUSES }, createdAt: { lte: cutoffAt },
-    ...(lostProjects ? { projectUuid: { in: lostProjects } } : {}),
-    OR: [{ mainAgentUuid: { in: agents } }, { candidateAgentUuids: { hasSome: agents } }, { workers: { some: { executorAgentUuid: { in: agents } } } }],
-  }, select: { uuid: true }, orderBy: { uuid: "asc" } });
+  const targets = await resolveScopeTargets(tx, scope, cutoffAt);
+  if (!targets) return NOOP;
+  const { agentUuids, agents, candidates } = targets;
   const swarm = await import("@/services/swarm-run.service");
   const workerUuids: string[] = [];
   const effects: Array<() => Promise<void>> = [];
