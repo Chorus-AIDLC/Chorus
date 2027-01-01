@@ -2807,7 +2807,8 @@
       "activeProgress": "Swarm · {health} {done}/{total}",
       "startAnother": "Start another swarm",
       "more": "More swarm actions",
-      "disabledSuffix": " — {reason}"
+      "disabledSuffix": " — {reason}",
+      "runsUnavailable": "Could not check whether a swarm is already running on this item"
     },
     "section": {
       "title": "Swarms",
@@ -2815,7 +2816,8 @@
       "tokens": "{tokens} tokens",
       "more": "Swarm actions",
       "showAll": "Show all ({count})",
-      "showFewer": "Show fewer"
+      "showFewer": "Show fewer",
+      "attention": "{count} need attention"
     },
     "request": {
       "goal": "What should the swarm do?",
@@ -2962,7 +2964,8 @@
       "retained": "{count, plural, one {# worker branch was kept for you to review} other {# worker branches were kept for you to review}}",
       "outputs": "Worker outputs",
       "cancelled": "This swarm was cancelled.",
-      "cancelledBecause": "Cancelled: {reason}"
+      "cancelledBecause": "Cancelled: {reason}",
+      "eventsUnavailable": "Could not load this run’s activity, so the finalize details may be incomplete."
     },
     "progress": {
       "waiting": "Waiting for {agent} to plan",
@@ -3136,7 +3139,8 @@
         "executor_revoked": "the executor's access was revoked",
         "executor_repo_mismatch": "the executor is not on the main agent's repository",
         "no_capable_daemon": "no capable daemon",
-        "project_access_lost": "project access was lost"
+        "project_access_lost": "project access was lost",
+        "owner_changed": "the item's main agent changed"
       },
       "worktree": {
         "active": "active",
@@ -3184,7 +3188,6 @@
       },
       "enforcement": "Read-only: {readonly} · Budget: {budget}",
       "enforcementPending": "Enforcement known once it starts",
-      "reconfirm": "An executor changed in this plan version. Confirm the plan again before it runs.",
       "enforcementWritable": "Writable · Budget: {budget}",
       "teamRole": "Team role",
       "kindLabel": "Kind"
@@ -3222,7 +3225,7 @@
     },
     "revoked": {
       "title": "Your call: merge work from {executor}, whose access was revoked?",
-      "description": "{executor} completed {worker} on {branch} before losing access. The main agent handles other branches as usual before it finalizes. This branch is kept unless you, the main agent’s owner, authorize the merge.",
+      "description": "{executor} lost access while it was working on {worker} on {branch}, so the work on this branch may be incomplete. The main agent handles other branches as usual before it finalizes. This branch is kept unless you, the main agent’s owner, authorize the merge.",
       "merge": "Allow merge",
       "confirmTitle": "Your call: merge work from {executor}, whose access was revoked?",
       "confirmDescription": "The main agent may merge only the verified commit {sha} before it finalizes, not later commits on this branch. Authorization cannot be undone. Review the changes first.",
@@ -3263,7 +3266,6 @@
       "poolCap": "Too many agents selected — the limit is {max}.",
       "candidatePool": "Candidate pool: {pool}",
       "poolDefault": "Default",
-      "change": "Worker {index}: {from} → {to}",
       "summarising": "All workers are done. The main agent is summarising and reviewing changes for merge.",
       "autoFinalized": "Chorus finalized this run automatically after 24 hours and recorded no merges. Merging happens on the main agent’s machine; check the repository for work merged before it went offline.",
       "declined": "The agent declined: {reason}",
@@ -3273,12 +3275,6 @@
       "mainOffline": "The main agent is offline. It will plan once its daemon reconnects.",
       "session": "Open session",
       "cancelPlan": "Cancel this plan? No workers will start.",
-      "capability": "Command execution: {value}",
-      "none": "None",
-      "restricted": "Restricted",
-      "unrestricted": "Unrestricted",
-      "unconfirmed": "Unconfirmed",
-      "planCapability": "Running code or tests is not guaranteed. Plan a separate verification step.",
       "keepHint": "If you don’t merge, the branch and worktree stay on the executor’s machine after finalization for you to review."
     },
     "labelValue": "{label}: {value}"

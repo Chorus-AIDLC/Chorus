@@ -2807,7 +2807,8 @@
       "activeProgress": "Swarm · {health} {done}/{total}",
       "startAnother": "別の Swarm を開始",
       "more": "その他の Swarm 操作",
-      "disabledSuffix": " — {reason}"
+      "disabledSuffix": " — {reason}",
+      "runsUnavailable": "この項目で実行中の Swarm があるか確認できませんでした"
     },
     "section": {
       "title": "Swarm",
@@ -2815,7 +2816,8 @@
       "tokens": "{tokens} トークン",
       "more": "Swarm の操作",
       "showAll": "すべて表示（{count}）",
-      "showFewer": "折りたたむ"
+      "showFewer": "折りたたむ",
+      "attention": "{count} 件が要対応"
     },
     "request": {
       "goal": "Swarm に何をさせますか？",
@@ -2962,7 +2964,8 @@
       "retained": "ワーカーのブランチ {count} 件をレビュー用に残しました",
       "outputs": "ワーカーの出力",
       "cancelled": "この Swarm はキャンセルされました。",
-      "cancelledBecause": "キャンセル: {reason}"
+      "cancelledBecause": "キャンセル: {reason}",
+      "eventsUnavailable": "この実行のアクティビティを読み込めなかったため、完了の詳細が不完全な可能性があります。"
     },
     "progress": {
       "waiting": "{agent} の計画を待っています",
@@ -3136,7 +3139,8 @@
         "executor_revoked": "実行エージェントの権限が取り消されました",
         "executor_repo_mismatch": "実行エージェントがメインエージェントのリポジトリ上にありません",
         "no_capable_daemon": "利用可能なエージェントのコンピューターがありません",
-        "project_access_lost": "プロジェクト権限を失いました"
+        "project_access_lost": "プロジェクト権限を失いました",
+        "owner_changed": "項目のメインエージェントが変わりました"
       },
       "worktree": {
         "active": "使用中",
@@ -3184,7 +3188,6 @@
       },
       "enforcement": "読み取り専用: {readonly} · 予算: {budget}",
       "enforcementPending": "開始後に制約レベルを表示",
-      "reconfirm": "このバージョンで実行エージェントが変更されました。実行前にもう一度確認してください。",
       "enforcementWritable": "書き込み可 · 予算: {budget}",
       "teamRole": "Team ロール",
       "kindLabel": "種類"
@@ -3222,7 +3225,7 @@
     },
     "revoked": {
       "title": "アクセスを取り消された {executor} の作業をマージしますか？",
-      "description": "{executor} は権限を失う前に {branch} で {worker} を完了しました。ほかのブランチは通常どおり処理されます。メインエージェントの所有者が許可しない限り、このブランチは保持されます。",
+      "description": "{executor} は {branch} で {worker} の作業中に権限を失ったため、このブランチの作業は完了していない可能性があります。ほかのブランチは通常どおり処理されます。メインエージェントの所有者が許可しない限り、このブランチは保持されます。",
       "merge": "マージを許可",
       "confirmTitle": "アクセスを取り消された {executor} の作業をマージしますか？",
       "confirmDescription": "メインエージェントは完了前に検証済みの {sha} のみをマージできます。後続のコミットは対象外です。許可は取り消せません。先に変更を確認してください。",
@@ -3263,7 +3266,6 @@
       "poolCap": "選択できるエージェントの上限は {max} 件です。",
       "candidatePool": "候補プール：{pool}",
       "poolDefault": "既定",
-      "change": "ワーカー {index}：{from} → {to}",
       "summarising": "すべてのワーカーが終了しました。メインエージェントが結果をまとめ、マージする変更を確認しています。",
       "autoFinalized": "24 時間後に Chorus が自動で実行を終了しました。マージの記録はありません。マージはメインエージェントのマシンで行われます。オフラインになる前の作業はリポジトリで確認してください。",
       "declined": "エージェントが辞退しました：{reason}",
@@ -3273,12 +3275,6 @@
       "mainOffline": "メインエージェントはオフラインです。デーモンが再接続すると計画を作成します。",
       "session": "セッションを開く",
       "cancelPlan": "この計画をキャンセルしますか？ ワーカーは開始されません。",
-      "capability": "コマンド実行：{value}",
-      "none": "実行不可",
-      "restricted": "制限付き",
-      "unrestricted": "制限なし",
-      "unconfirmed": "未確認",
-      "planCapability": "コードやテストの実行は保証されません。別途検証手順を用意してください。",
       "keepHint": "マージしない場合、完了後もブランチと作業ツリーは実行者のマシンに残り、自分で確認できます。"
     },
     "labelValue": "{label}：{value}"

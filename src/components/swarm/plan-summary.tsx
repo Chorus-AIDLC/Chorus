@@ -5,7 +5,7 @@
 // Shared by the run view (Progress pane), the plan-confirm dialog and the pending-actions
 // confirm dialog, so a user always confirms the full plan, not only its goal.
 
-import { useTranslations } from "next-intl";
+import { useFormatter, useTranslations } from "next-intl";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { useSwarmFormat } from "./swarm-format";
@@ -70,25 +70,35 @@ export function BudgetLine({ plan, clientType, className }: { plan: PlanBudget; 
 type ExecutorChange = { workerKey: string; workerIndex: number; currentIndex?: number | null; goal: string; from: string; to: string };
 type Reconfirmation = { changes: readonly ExecutorChange[]; names: Record<string, string>; poolAdded: readonly string[]; escalationKeys: readonly string[] };
 
+/** A locale-aware enumeration ("a, b, c" / "a、b、c"): no hardcoded list punctuation. */
+export function useListFormat() {
+  const format = useFormatter();
+  return (items: readonly string[]) => format.list(items, { type: "conjunction", style: "narrow" });
+}
+
+/** Escalation reasons with a label under `plan.reconfirm.escalation.*`; other server values are skipped. */
+const ESCALATION_KEYS = new Set(["mode", "limits", "budget"]);
+
 function ReconfirmationNotice({ changes, prompt, displayAgent }: {
   changes: readonly ExecutorChange[]; prompt: Reconfirmation | null; displayAgent: (uuid: string) => string;
 }) {
   const t = useTranslations("swarm");
-  const agents = prompt?.poolAdded.map(displayAgent).join(", ");
+  const list = useListFormat();
+  const agents = prompt?.poolAdded.length ? list(prompt.poolAdded.map(displayAgent)) : null;
   return (
     <div className={cn(SWARM_CALLOUT.AMBER, "flex min-w-0 flex-col gap-1 px-3 py-2")} role="status" data-testid="swarm-executor-reconfirm">
-      <p>{t(t.has("plan.reconfirm.title") ? "plan.reconfirm.title" : "executor.reconfirm")}</p>
+      <p>{t("plan.reconfirm.title")}</p>
       {changes.length > 0 && <ol className="list-inside list-decimal" data-testid="swarm-reconfirm-changes">{changes.map((change) => {
         const index = change.currentIndex ?? change.workerIndex;
         const key = change.currentIndex === null ? "plan.reconfirm.removed" : "plan.reconfirm.change";
         const worker = t("workerLabel", { index });
-        return <li key={change.workerKey} data-testid="swarm-reconfirm-change" data-worker-key={change.workerKey}>{t(t.has(key) ? key : "ux.change", {
+        return <li key={change.workerKey} data-testid="swarm-reconfirm-change" data-worker-key={change.workerKey}>{t(key, {
           worker: change.currentIndex === null && change.goal ? `${worker} (${change.goal})` : worker,
           index, from: displayAgent(change.from), to: displayAgent(change.to),
         })}</li>;
       })}</ol>}
-      {agents && <p data-testid="swarm-reconfirm-pool">{t(t.has("plan.reconfirm.poolAdded") ? "plan.reconfirm.poolAdded" : "ux.candidatePool", { agents, pool: agents })}</p>}
-      {prompt?.escalationKeys.map((reason) => t.has(`plan.reconfirm.escalation.${reason}`) && <p key={reason}>{t(`plan.reconfirm.escalation.${reason}`)}</p>)}
+      {agents && <p data-testid="swarm-reconfirm-pool">{t("plan.reconfirm.poolAdded", { agents })}</p>}
+      {prompt?.escalationKeys.filter((reason) => ESCALATION_KEYS.has(reason)).map((reason) => <p key={reason}>{t(`plan.reconfirm.escalation.${reason}`)}</p>)}
     </div>
   );
 }
@@ -174,6 +184,7 @@ export function PlanSummary({
 }) {
   const t = useTranslations("swarm");
   const f = useSwarmFormat();
+  const list = useListFormat();
   const presence = useAgentPresenceOptional();
   // Re-resolve by plan key against this summary's workers when they carry keys; a prompt
   // already resolved by the caller (needsReconfirmation) is kept as supplied otherwise.
@@ -186,7 +197,7 @@ export function PlanSummary({
   const changes = prompt?.changes ?? executorChanges ?? [];
   const executorNames = new Map(plan.workers.flatMap(({ executor }) => executor?.executorName ? [[executor.executorAgentUuid, executor.executorName] as const] : []));
   const displayAgent = (uuid: string) => executorNames.get(uuid) ?? prompt?.names[uuid] ?? presence?.connections.find((connection) => connection.agentUuid === uuid)?.agentName ?? uuid;
-  const pool = plan.candidateAgentUuids?.map(displayAgent).join(", ") || t("ux.poolDefault");
+  const pool = plan.candidateAgentUuids?.length ? list(plan.candidateAgentUuids.map(displayAgent)) : t("ux.poolDefault");
   const writable = plan.mode === "writable";
   return (
     <div className="flex min-w-0 flex-col gap-3 text-xs [overflow-wrap:anywhere]" data-testid="swarm-plan-summary">
@@ -203,15 +214,15 @@ export function PlanSummary({
       {plan.headDivergence && plan.headDivergence.length > 1 && (
         <p className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2")} data-testid="swarm-head-divergence">
           {t("headDrift.divergence", {
-            heads: plan.headDivergence.map((group) => t("headDrift.divergenceItem", {
+            heads: list(plan.headDivergence.map((group) => t("headDrift.divergenceItem", {
               head: group.head.slice(0, 12),
-              workers: group.workerIndexes.map((index) => t("workerLabel", { index })).join(", "),
-            })).join("; "),
+              workers: list(group.workerIndexes.map((index) => t("workerLabel", { index }))),
+            }))),
           })}
         </p>
       )}
       <p>{t("ux.candidatePool", { pool })}</p>
-      {!writable && <p className="text-muted-foreground">{t(t.has("execution.plan") ? "execution.plan" : "ux.planCapability")}</p>}
+      {!writable && <p className="text-muted-foreground">{t("execution.plan")}</p>}
       {showGoal && <p className="min-w-0 whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]" data-testid="swarm-plan-summary-goal">{plan.goal}</p>}
       <ol className="flex min-w-0 flex-col gap-2">
         {plan.workers.map((worker) => (
@@ -223,7 +234,7 @@ export function PlanSummary({
             <p className="mt-1 min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{t("planSummary.expects", { output: worker.expectedOutput })}</p>
             {worker.executor ? <ExecutorCell executor={worker.executor} online={worker.status && ["failed", "cancelled", "succeeded"].includes(worker.status) ? null : executorPresence(worker.executor.executorAgentUuid, worker.executorOnline, presence)} mode={plan.mode} className="mt-2" /> : <p className="mt-2 min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{t("agents.group.main")}</p>}
             {writable && worker.writeScope.length > 0 && (
-              <p className="mt-1 min-w-0 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{t("planSummary.scope", { scope: worker.writeScope.join(", ") })}</p>
+              <p className="mt-1 min-w-0 font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{t("planSummary.scope", { scope: list(worker.writeScope) })}</p>
             )}
           </li>
         ))}

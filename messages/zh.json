@@ -2807,7 +2807,8 @@
       "activeProgress": "Swarm · {health} {done}/{total}",
       "startAnother": "再启动一个 Swarm",
       "more": "更多 Swarm 操作",
-      "disabledSuffix": " — {reason}"
+      "disabledSuffix": " — {reason}",
+      "runsUnavailable": "无法检查该条目是否已有正在运行的 Swarm"
     },
     "section": {
       "title": "Swarm",
@@ -2815,7 +2816,8 @@
       "tokens": "{tokens} 个 Token",
       "more": "Swarm 操作",
       "showAll": "显示全部（{count}）",
-      "showFewer": "收起"
+      "showFewer": "收起",
+      "attention": "{count} 个需要关注"
     },
     "request": {
       "goal": "希望 Swarm 做什么？",
@@ -2962,7 +2964,8 @@
       "retained": "已保留 {count} 个工作者分支供你审阅",
       "outputs": "工作者输出",
       "cancelled": "这个 Swarm 已被取消。",
-      "cancelledBecause": "已取消：{reason}"
+      "cancelledBecause": "已取消：{reason}",
+      "eventsUnavailable": "无法加载此运行的活动记录，结束运行的详情可能不完整。"
     },
     "progress": {
       "waiting": "等待 {agent} 制定计划",
@@ -3136,7 +3139,8 @@
         "executor_revoked": "执行 Agent 的权限已被撤销",
         "executor_repo_mismatch": "执行 Agent 不在主 Agent 的代码仓库上",
         "no_capable_daemon": "没有可用的守护进程",
-        "project_access_lost": "已失去项目权限"
+        "project_access_lost": "已失去项目权限",
+        "owner_changed": "条目的主 Agent 已变更"
       },
       "worktree": {
         "active": "使用中",
@@ -3184,7 +3188,6 @@
       },
       "enforcement": "只读：{readonly} · 预算：{budget}",
       "enforcementPending": "开始运行后显示约束级别",
-      "reconfirm": "此版本计划更换了执行 Agent，运行前需要重新确认。",
       "enforcementWritable": "可写 · 预算：{budget}",
       "teamRole": "Team 角色",
       "kindLabel": "工作类型"
@@ -3222,7 +3225,7 @@
     },
     "revoked": {
       "title": "是否合并已撤销权限的 {executor} 所做的工作？",
-      "description": "{executor} 在 {branch} 上完成了 {worker}，之后其权限被撤销。主 Agent 在结束运行前照常处理其他分支。除非你（主 Agent 的所有者）授权合并，否则此分支仅会保留。",
+      "description": "{executor} 在 {branch} 上处理 {worker} 期间失去了权限，此分支上的工作可能并不完整。主 Agent 在结束运行前照常处理其他分支。除非你（主 Agent 的所有者）授权合并，否则此分支仅会保留。",
       "merge": "允许合并",
       "confirmTitle": "是否合并已撤销权限的 {executor} 所做的工作？",
       "confirmDescription": "授权后，主 Agent 仅可在结束运行前合并已验证的提交 {sha}，不包括此分支后续提交。授权不可撤销，请先审查变更。",
@@ -3263,7 +3266,6 @@
       "poolCap": "选择的 Agent 过多，上限为 {max}。",
       "candidatePool": "候选池：{pool}",
       "poolDefault": "默认",
-      "change": "工作者 {index}：{from} → {to}",
       "summarising": "所有工作者均已结束。主 Agent 正在汇总并审查待合并的变更。",
       "autoFinalized": "主 Agent 未在 24 小时内结束运行，Chorus 已自动结束运行，未记录任何合并。合并发生在主 Agent 的机器上；请检查仓库，以确认其离线前是否已合并变更。",
       "declined": "主 Agent 拒绝了请求：{reason}",
@@ -3273,12 +3275,6 @@
       "mainOffline": "主 Agent 已离线，将在其守护进程重新连接后规划。",
       "session": "打开会话",
       "cancelPlan": "取消此计划？工作者将不会启动。",
-      "capability": "命令执行：{value}",
-      "none": "不可执行",
-      "restricted": "受限",
-      "unrestricted": "不受限",
-      "unconfirmed": "未确认",
-      "planCapability": "不保证能运行代码或测试。如需测试证据，请安排单独验证。",
       "keepHint": "如果不合并，运行结束后分支和工作树会留在执行 Agent 的机器上，供你自行审查。"
     },
     "labelValue": "{label}：{value}"

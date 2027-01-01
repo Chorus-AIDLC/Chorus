@@ -418,6 +418,9 @@ describe("Revoked branch + diagnostics", () => {
     fireEvent.click(screen.getByText("open-run"));
     const callout = await screen.findByTestId("swarm-revoked-branch");
     expect(callout.textContent).toContain("swarm/r1/w1");
+    // Revoked mid-work: the copy never claims the work completed.
+    expect(callout.textContent).toMatch(/lost access while it was working on Worker 1/);
+    expect(callout.textContent).not.toMatch(/completed/i);
     expect(within(callout).getByTestId("swarm-revoked-finalize-note").textContent).toMatch(/allows the main agent to merge this exact commit/);
     // Diagnostic: exit code, signal, reason, redacted summary.
     const diag = (await screen.findAllByTestId("swarm-diagnostic"))[0];

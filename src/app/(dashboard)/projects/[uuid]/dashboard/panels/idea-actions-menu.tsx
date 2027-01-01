@@ -200,36 +200,36 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
         const mutationReason = busyReason || (start.busy || yolo.busy || research.busy ? ta("busy") : undefined);
         const groups = [
           [
-            { label: research.label, icon: <Search />, reason: mutationReason || research.disabledReason, onSelect: research.onSelect, tone: "research" as const },
-            { label: t("elaboration.verifyButton"), icon: <CheckCircle2 />, reason: mutationReason || props.stageReason || props.verifyReason, onSelect: props.onVerify, tone: "verify" as const },
-            { label: start.label, icon: <Play />, reason: mutationReason || start.disabledReason, onSelect: start.onSelect, tone: "develop" as const },
-            { label: yolo.label, icon: <Rocket />, reason: mutationReason || yolo.disabledReason, onSelect: yolo.onSelect, tone: "yolo" as const },
+            { id: "research", label: research.label, icon: <Search />, reason: mutationReason || research.disabledReason, onSelect: research.onSelect, tone: "research" as const },
+            { id: "verify", label: t("elaboration.verifyButton"), icon: <CheckCircle2 />, reason: mutationReason || props.stageReason || props.verifyReason, onSelect: props.onVerify, tone: "verify" as const },
+            { id: "develop", label: start.label, icon: <Play />, reason: mutationReason || start.disabledReason, onSelect: start.onSelect, tone: "develop" as const },
+            { id: "yolo", label: yolo.label, icon: <Rocket />, reason: mutationReason || yolo.disabledReason, onSelect: yolo.onSelect, tone: "yolo" as const },
             ...(swarm.available
               ? [{
-                label: swarm.label, icon: null, itemRef: (node: HTMLElement | null) => { swarmEntry.current = node; }, content: <SwarmEntryContent label={swarm.label} activeRun={swarm.activeRun} />,
+                id: "swarm", label: swarm.label, icon: null, itemRef: (node: HTMLElement | null) => { swarmEntry.current = node; }, content: <SwarmEntryContent label={swarm.label} activeRun={swarm.activeRun} />,
                 // Opening an existing run is never blocked by a busy idea or a start-eligibility reason.
                 reason: swarm.activeRun ? undefined : mutationReason || swarm.disabledReason,
                 onSelect: swarm.onSelect, tone: "default" as const,
               }]
               : []),
             ...(swarm.available && swarm.startAnother
-              ? [{ label: swarm.startAnother.label, icon: null, content: <SwarmEntryContent label={swarm.startAnother.label} />, reason: mutationReason || swarm.startAnother.disabledReason, onSelect: swarm.startAnother.onSelect, tone: "default" as const }]
+              ? [{ id: "swarm-start-another", label: swarm.startAnother.label, icon: null, content: <SwarmEntryContent label={swarm.startAnother.label} />, reason: mutationReason || swarm.startAnother.disabledReason, onSelect: swarm.startAnother.onSelect, tone: "default" as const }]
               : []),
-            ...(swarm.available && swarm.eligibilityFailed ? [{ label: t("swarm.ux.retry"), icon: <RefreshCw />, onSelect: retrySwarm, keepOpen: true, tone: "default" as const }] : []),
-            ...(swarm.available && swarm.needsAssignment && props.onAssign ? [{ label: t("swarm.ux.assign"), icon: <UserPlus />, onSelect: props.onAssign, reason: mutationReason, tone: "default" as const }] : []),
+            ...(swarm.available && swarm.eligibilityFailed ? [{ id: "swarm-retry", label: t("swarm.ux.retry"), icon: <RefreshCw />, onSelect: retrySwarm, keepOpen: true, tone: "default" as const }] : []),
+            ...(swarm.available && swarm.needsAssignment && props.onAssign ? [{ id: "swarm-assign", label: t("swarm.ux.assign"), icon: <UserPlus />, onSelect: props.onAssign, reason: mutationReason, tone: "default" as const }] : []),
           ],
           [
-            { label: t("ideaTracker.lineage.deriveIdea"), icon: <GitFork />, reason: mutationReason, onSelect: props.onDerive, tone: "default" as const },
-            { label: t("ideaTracker.lineage.setParentTitle"), icon: <CornerLeftUp />, reason: mutationReason, onSelect: props.onSetParent, tone: "default" as const },
-            { label: t("ideas.actions.move"), icon: <ArrowRightLeft />, reason: mutationReason, onSelect: props.onMove, tone: "default" as const },
-            { label: t("ideas.editIdea"), icon: <Pencil />, reason: mutationReason || props.editReason, onSelect: props.onEdit, tone: "default" as const },
+            { id: "derive", label: t("ideaTracker.lineage.deriveIdea"), icon: <GitFork />, reason: mutationReason, onSelect: props.onDerive, tone: "default" as const },
+            { id: "set-parent", label: t("ideaTracker.lineage.setParentTitle"), icon: <CornerLeftUp />, reason: mutationReason, onSelect: props.onSetParent, tone: "default" as const },
+            { id: "move", label: t("ideas.actions.move"), icon: <ArrowRightLeft />, reason: mutationReason, onSelect: props.onMove, tone: "default" as const },
+            { id: "edit", label: t("ideas.editIdea"), icon: <Pencil />, reason: mutationReason || props.editReason, onSelect: props.onEdit, tone: "default" as const },
           ],
           [
-            { label: ta("copyLink"), icon: <Link />, onSelect: () => { void copy(true); }, tone: "default" as const },
-            { label: ta("copyUuid"), icon: <Copy />, onSelect: () => { void copy(false); }, tone: "default" as const },
+            { id: "copy-link", label: ta("copyLink"), icon: <Link />, onSelect: () => { void copy(true); }, tone: "default" as const },
+            { id: "copy-uuid", label: ta("copyUuid"), icon: <Copy />, onSelect: () => { void copy(false); }, tone: "default" as const },
           ],
           [
-            { label: t("ideas.deleteIdea"), icon: <Trash2 />, reason: mutationReason, onSelect: props.onDelete, tone: "destructive" as const },
+            { id: "delete", label: t("ideas.deleteIdea"), icon: <Trash2 />, reason: mutationReason, onSelect: props.onDelete, tone: "destructive" as const },
           ],
         ];
 
@@ -259,7 +259,7 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
                     >
                       {group.map((action) => (
                         <MobileActionItem
-                          key={action.label}
+                          key={action.id}
                           {...action}
                           onSelect={() => {
                             if (!("keepOpen" in action && action.keepOpen)) setActionsOpen(false);
@@ -289,7 +289,7 @@ export function IdeaActionsMenu(props: IdeaActionsMenuProps) {
                     {groupIndex > 0 && <DropdownMenuSeparator />}
                     {group.map((action) => (
                       <ActionItem
-                        key={action.label}
+                        key={action.id}
                         {...action}
                         onTooltipEscape={() => setActionsOpen(false)}
                       />

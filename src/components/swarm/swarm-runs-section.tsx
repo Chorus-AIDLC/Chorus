@@ -5,8 +5,10 @@
 // the Idea drawer"). Lists the runs rooted at the Idea — on the Idea itself, its Proposals
 // and their Tasks — newest first, at most three until "Show all". Each run is one compact
 // row: health · goal · segmented worker bar · "done/total · elapsed · tokens" (the
-// budget-counted figure). Running rows load their detail so a stalled / offline / waiting
-// worker raises "Needs attention" here too. Cancel sits in the row's overflow menu.
+// budget-counted figure). Health and attention come from the list row alone (the server's
+// `attentionCount`): no per-run detail fetch, and a row from a server without the aggregate
+// stays neutral. The bar shows the real status buckets; attention is a separate fact.
+// Cancel sits in the row's overflow menu.
 // Renders nothing while there are no runs; refreshes on `swarm_run` change events.
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -28,20 +30,11 @@ import {
 import { cn } from "@/lib/utils";
 import { useRealtimeEntityTypeEvent } from "@/contexts/realtime-context";
 import { useAgentPresenceOptional } from "@/contexts/agent-presence-context";
-import type { SwarmRunDetailDTO, SwarmRunListItemDTO } from "@/services/swarm-run.types";
-import { cancelSwarmRun, fetchIdeaSwarmRuns, fetchSwarmRun, swarmErrorText } from "./swarm-client";
+import type { SwarmRunListItemDTO } from "@/services/swarm-run.types";
+import { cancelSwarmRun, fetchIdeaSwarmRuns, swarmErrorText } from "./swarm-client";
 import { useSwarmModalOptional } from "./swarm-modal-context";
 import { useSwarmFormat } from "./swarm-format";
-import {
-  WORKER_STATES,
-  deriveSwarmHealth,
-  hasListHealth,
-  type RunLike,
-  deriveWorkerState,
-  isTerminalRunStatus,
-  workerStateCounts,
-  type WorkerState,
-} from "./swarm-health";
+import { WORKER_STATUS_BUCKETS, deriveSwarmHealth, isTerminalRunStatus, workerStateCounts } from "./swarm-health";
 import { budgetTierLabel, SWARM_TONE } from "./swarm-status";
 import { SwarmMark } from "./swarm-mark";
 import { SwarmRetry } from "./swarm-retry";
@@ -49,26 +42,15 @@ import { SwarmStatusBadge } from "./swarm-status-badge";
 import { useLiveRefresh } from "./use-swarm-refresh";
 
 export const DRAWER_ROW_LIMIT = 3;
-/** Bar order: finished work first, then live, then waiting, then what did not finish. */
-const BAR_ORDER: WorkerState[] = ["done", "running", "attention", "queued", "failed", "cancelled"];
-
-/** Per-state worker counts: from the loaded detail when there is one, else the list row's counts. */
-function stateCounts(run: SwarmRunListItemDTO & Pick<RunLike, "attentionCount" | "waitingCounts">, detail: SwarmRunDetailDTO | undefined, connections: Parameters<typeof deriveWorkerState>[1], now: number) {
-  if (!detail || hasListHealth(run)) return workerStateCounts(run.workerCounts, run.attentionCount, run.waitingCounts);
-  const out = Object.fromEntries(WORKER_STATES.map((s) => [s, 0])) as Record<WorkerState, number>;
-  for (const worker of detail.workers) out[deriveWorkerState(worker, connections, now).state] += 1;
-  return out;
-}
+/** Bar order (real status buckets): finished work first, then live, then waiting, then what did not finish. */
+const BAR_ORDER = WORKER_STATUS_BUCKETS;
 
 export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   const t = useTranslations("swarm");
   const modal = useSwarmModalOptional();
   const presence = useAgentPresenceOptional();
   const [runs, setRuns] = useState<SwarmRunListItemDTO[]>([]);
-  // Running rows' details, each with the time it was fetched (liveness is judged then).
-  const [details, setDetails] = useState<Record<string, { detail: SwarmRunDetailDTO; fetchedAt: number }>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [loads, setLoads] = useState(0);
   const [showAll, setShowAll] = useState(false);
   const [cancelRun, setCancelRun] = useState<SwarmRunListItemDTO | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -80,7 +62,6 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
     const result = await fetchIdeaSwarmRuns(ideaUuid);
     setLoadError(result.ok ? null : result.code);
     setNow(Date.now());
-    setLoads((n) => n + 1);
     if (result.ok && Array.isArray(result.data)) setRuns(result.data);
   }, [ideaUuid]);
 
@@ -99,27 +80,6 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
   useLiveRefresh(runs.some((r) => !isTerminalRunStatus(r.status)), () => void load());
 
   const visible = showAll ? runs : runs.slice(0, DRAWER_ROW_LIMIT);
-  // Only a running run can need attention from its workers: load those details.
-  const runningKey = visible.filter((r) => r.status === "running" && !hasListHealth(r)).map((r) => r.uuid).join(",");
-  useEffect(() => {
-    if (!runningKey) return;
-    let cancelled = false;
-    void Promise.all(runningKey.split(",").map((uuid) => fetchSwarmRun(uuid))).then((results) => {
-      if (cancelled) return;
-      const fetchedAt = Date.now();
-      setDetails((current) => {
-        const next = { ...current };
-        results.forEach((r) => {
-          if (r.ok) next[r.data.uuid] = { detail: r.data, fetchedAt };
-        });
-        return next;
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-    // `loads`: every list re-read (event, cadence, focus) re-reads the running details too.
-  }, [runningKey, loads]);
 
   const doCancel = async () => {
     if (!cancelRun || cancelInFlight.current) return;
@@ -154,10 +114,9 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
       {loadError && <SwarmRetry message={swarmErrorText(t, loadError)} onRetry={() => void load()} />}
       <div className="flex min-w-0 flex-col divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
         {visible.map((run) => {
-          const loaded = run.status === "running" ? details[run.uuid] : undefined;
-          const health = deriveSwarmHealth(loaded && !hasListHealth(run) ? loaded.detail : run, connections, loaded?.fetchedAt ?? now);
-          const counts = stateCounts(run, loaded?.detail, connections, loaded?.fetchedAt ?? now);
-          const total = WORKER_STATES.reduce((n, s) => n + counts[s], 0);
+          const health = deriveSwarmHealth(run, connections, now);
+          const counts = workerStateCounts(run.workerCounts, run.attentionCount);
+          const total = BAR_ORDER.reduce((n, s) => n + counts[s], 0);
           const requested = run.status === "requested";
           const cancellable = requested || run.status === "running" || run.status === "pending_confirmation";
           return (
@@ -183,7 +142,7 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
                     ))}
                   </span>
                 )}
-                <RunFacts run={run} done={counts.done} total={total} now={now} />
+                <RunFacts run={run} done={counts.done} total={total} attention={health.state === "attention" ? counts.attention : 0} now={now} />
               </Button>
               {cancellable && (
                 <DropdownMenu>
@@ -236,12 +195,13 @@ export function SwarmRunsSection({ ideaUuid }: { ideaUuid: string }) {
 }
 
 /** "done/total · elapsed · tokens" (the budget-counted figure); a request shows its tier first. */
-function RunFacts({ run, done, total, now }: { run: SwarmRunListItemDTO; done: number; total: number; now: number }) {
+function RunFacts({ run, done, total, attention, now }: { run: SwarmRunListItemDTO; done: number; total: number; attention: number; now: number }) {
   const t = useTranslations("swarm");
   const f = useSwarmFormat();
   const facts: string[] = [];
   if (run.status === "requested") facts.push(budgetTierLabel(t, run.budgetTier));
   if (total > 0) facts.push(t("section.done", { done, total }));
+  if (attention > 0) facts.push(t("section.attention", { count: attention }));
   facts.push(f.duration(run.startedAt ?? run.createdAt, run.endedAt, now));
   const tokens = run.usage.budgetCountedTokens ?? run.usage.knownTotalTokens;
   if (tokens > 0) facts.push(t("section.tokens", { tokens: f.compact(tokens) }));

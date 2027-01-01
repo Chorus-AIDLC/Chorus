@@ -246,14 +246,15 @@ export function deriveSwarmHealth(
 }
 
 /**
- * Worker-status counts (a list row's `workerCounts`) folded into the worker states. With the
- * server's `attentionCount` (I-3) that many undispatched (non-queued) or running workers are
- * attention; without it (older server) the counts stay neutral.
+ * Worker-status counts (a list row's `workerCounts`) folded into the worker states. The status
+ * buckets (queued / running / done / failed / cancelled) are the real counts and always sum to
+ * the worker total; `attention` is the server's `attentionCount` (I-3) reported ALONGSIDE them,
+ * never carved out of a bucket (the list row cannot tell which bucket an attention worker is
+ * in). Without the aggregate (older server) it stays 0: list surfaces stay neutral.
  */
 export function workerStateCounts(
   workerCounts: Record<string, number> | null | undefined,
   attentionCount?: number | null,
-  waitingCounts?: RunLike["waitingCounts"],
 ): Record<WorkerState, number> {
   const out: Record<WorkerState, number> = { queued: 0, running: 0, attention: 0, done: 0, failed: 0, cancelled: 0 };
   for (const [status, n] of Object.entries(workerCounts ?? {})) {
@@ -264,13 +265,9 @@ export function workerStateCounts(
     else if (status === "running") out.running += n;
     else out.queued += n;
   }
-  if (attentionCount && attentionCount > 0) {
-    const queued = waitingCounts?.queued ?? 0;
-    const waitingAttention = Math.min(attentionCount, Math.max(0, out.queued - queued));
-    const runningAttention = Math.min(attentionCount - waitingAttention, out.running);
-    out.queued -= waitingAttention;
-    out.running -= runningAttention;
-    out.attention = waitingAttention + runningAttention;
-  }
+  if (attentionCount && attentionCount > 0) out.attention = attentionCount;
   return out;
 }
+
+/** The real status buckets of {@link workerStateCounts} (everything but the separate `attention`). */
+export const WORKER_STATUS_BUCKETS = ["done", "running", "queued", "failed", "cancelled"] as const satisfies readonly WorkerState[];
