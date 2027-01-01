@@ -37,6 +37,7 @@ import { SwarmModalProvider, useSwarmModalOptional } from "../swarm-modal-contex
 import { SwarmPlanDialog } from "../swarm-plan-dialog";
 import { ExecutorCell, executorInfoOf, needsReconfirmation } from "../executor-chip";
 import { PlanSummary, planSummaryFromRun } from "../plan-summary";
+import { replaySwarmEvents, swarmEventsCaughtUp } from "../swarm-client";
 import type { SwarmRunEventDTO } from "@/services/swarm-run.types";
 
 type Handler = (url: string, init?: RequestInit) => { status?: number; body: unknown } | undefined;
@@ -99,6 +100,41 @@ const created = event(1, "plan_created", { workers: [] });
 const moved = event(2, "plan_updated", {
   escalated: true, agentNames: NAMES, escalationKeys: ["executor_changed"], poolAdded: [],
   executorChanges: [{ workerKey: "k2", workerIndex: 2, goal: "Review", from: A, to: B }],
+});
+
+// A 200-event plan history (one full page) whose seq 1..200 reach lastEventSeq=200: the
+// replay must still read the next page, and a failure there is NOT a complete history.
+const fullPage = [created, moved, ...Array.from({ length: 198 }, (_, i) => event(i + 3, "plan_updated", { escalated: false, executorChanges: [], poolAdded: [], escalationKeys: [] }))];
+function pagedEvents(url: string, secondPage: "fail" | "ok") {
+  const after = Number(new URL(url, "http://x").searchParams.get("afterSeq"));
+  if (after === 0) return ok({ events: fullPage, lastSeq: 200 });
+  if (secondPage === "fail") return { status: 503, body: { success: false, error: { code: "unavailable", message: "down" } } };
+  return ok({ events: [], lastSeq: 200 });
+}
+
+describe("replaySwarmEvents across pages", () => {
+  it("page 1 OK and page 2 HTTP 503 is incomplete (with the prefix), never caught up", async () => {
+    handler = (url) => (url.startsWith("/api/swarm-runs/r1/events") ? pagedEvents(url, "fail") : undefined);
+    const result = await replaySwarmEvents("r1", 0);
+    const eventCalls = fetchMock.mock.calls.filter(([u]) => String(u).startsWith("/api/swarm-runs/r1/events"));
+    expect(eventCalls.map(([u]) => new URL(String(u), "http://x").searchParams.get("afterSeq"))).toEqual(["0", "200"]);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("unreachable");
+    expect(result.status).toBe(503);
+    expect(result.partial).toHaveLength(200);
+    // The prefix alone reaches lastEventSeq, yet a failed replay is not a confirmable history.
+    expect(swarmEventsCaughtUp({ lastEventSeq: 200 }, result.partial, result.ok)).toBe(false);
+  });
+
+  it("a first-page failure has an empty prefix; a complete replay is caught up", async () => {
+    handler = (url) => (url.startsWith("/api/swarm-runs/r1/events") ? { status: 503, body: { success: false } } : undefined);
+    const failed = await replaySwarmEvents("r1", 0);
+    expect(failed).toMatchObject({ ok: false, partial: [] });
+    handler = (url) => (url.startsWith("/api/swarm-runs/r1/events") ? pagedEvents(url, "ok") : undefined);
+    const done = await replaySwarmEvents("r1", 0);
+    expect(done.ok && done.data).toHaveLength(200);
+    expect(swarmEventsCaughtUp({ lastEventSeq: 200 }, done.ok ? done.data : [], done.ok)).toBe(true);
+  });
 });
 
 describe("needsReconfirmation", () => {
@@ -295,6 +331,32 @@ describe("confirm dialog stays on one plan version", () => {
     expect((await screen.findByTestId("swarm-reconfirm-change")).textContent).toBe("Worker 2: Ada → Bea");
     expect(confirm().disabled).toBe(false);
     expect(confirmBodies()).toHaveLength(0);
+    fireEvent.click(confirm());
+    await waitFor(() => expect(confirmBodies()).toEqual([expect.objectContaining({ planVersion: 4 })]));
+  });
+
+  it("a later-page failure keeps confirm disabled with Retry; after recovery the change list shows and confirm works", async () => {
+    let secondPage: "fail" | "ok" = "fail";
+    handler = (url, init) => {
+      if (url === "/api/swarm-runs/r1") return ok(runDetail({ planVersion: 4, lastEventSeq: 200 }));
+      if (url.startsWith("/api/swarm-runs/r1/events")) return pagedEvents(url, secondPage);
+      if (url.startsWith("/api/swarm-runs/eligibility")) return ok({ eligible: true, connection: null });
+      if (url === "/api/swarm-runs/r1/confirm" && init?.method === "POST") return ok(runDetail({ status: "running" }));
+    };
+    renderDialog();
+    fireEvent.click(screen.getByText("open-confirm"));
+    expect(await screen.findByText("Plan v4")).toBeTruthy();
+    const confirm = () => screen.getByTestId("swarm-plan-confirm") as HTMLButtonElement;
+    const retry = await screen.findByTestId("swarm-plan-events-retry");
+    expect(retry.textContent).toContain(en.swarm.plan.eventsBehind);
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(confirm());
+    expect(confirmBodies()).toHaveLength(0);
+    secondPage = "ok";
+    fireEvent.click(within(retry).getByRole("button", { name: en.swarm.ux.retry }));
+    await waitFor(() => expect(screen.queryByTestId("swarm-plan-events-retry")).toBeNull());
+    expect((await screen.findByTestId("swarm-reconfirm-change")).textContent).toBe("Worker 2: Ada → Bea");
+    expect(confirm().disabled).toBe(false);
     fireEvent.click(confirm());
     await waitFor(() => expect(confirmBodies()).toEqual([expect.objectContaining({ planVersion: 4 })]));
   });

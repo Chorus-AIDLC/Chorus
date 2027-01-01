@@ -201,6 +201,16 @@ export function swarmEventsCaughtUp(
 }
 
 /**
+ * The outcome of a replay. A page failing AFTER earlier pages succeeded is still a failure
+ * (`ok: false`): the history is incomplete, so nothing that needs the whole log (confirm's
+ * re-confirm prompt, the result's finalize record) may treat it as caught up. `partial`
+ * carries the events read before the failure so a view can keep showing that prefix.
+ */
+export type SwarmReplayResult =
+  | { ok: true; data: SwarmRunEventDTO[] }
+  | (Extract<SwarmResult<never>, { ok: false }> & { partial: SwarmRunEventDTO[] });
+
+/**
  * Replay every event after `afterSeq`, paging until the server returns a short page.
  * The event log is the source of truth; SSE only says "something changed".
  */
@@ -208,12 +218,12 @@ export async function replaySwarmEvents(
   runUuid: string,
   afterSeq: number,
   pageSize = 200,
-): Promise<SwarmResult<SwarmRunEventDTO[]>> {
+): Promise<SwarmReplayResult> {
   const all: SwarmRunEventDTO[] = [];
   let cursor = afterSeq;
   for (let page = 0; page < 50; page++) {
     const result = await fetchSwarmEvents(runUuid, cursor, pageSize);
-    if (!result.ok) return all.length > 0 ? { ok: true, data: all } : result;
+    if (!result.ok) return { ...result, partial: all };
     all.push(...result.data.events);
     if (result.data.events.length < pageSize) break;
     cursor = result.data.lastSeq;

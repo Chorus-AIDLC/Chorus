@@ -1253,6 +1253,46 @@ describe("Swarm recovery and results", () => {
     expect(await screen.findByTestId("swarm-auto-finalized")).toHaveTextContent(en.swarm.ux.autoFinalized);
     expect(screen.queryByTestId("swarm-events-error")).toBeNull();
   });
+  it("a later-page events failure keeps the loaded prefix, says history is incomplete with Retry, and recovers the merged worker + SHA", async () => {
+    const sha = "c".repeat(40);
+    const finished = finishedRun();
+    const cleaned = { ...finished, workers: finished.workers.map((w) => ({ ...w, worktreeState: "removed", worktreePath: null })) };
+    // Page 1 is a full page (seq 1..200, a conflict among them); `finalized` is on page 2.
+    const page1 = Array.from({ length: 200 }, (_, i) => i === 4
+      ? event(5, "conflict", { workerUuid: "w2", attempt: 1, payload: { branch: "swarm/w2", files: ["src/a.ts"], detail: null } })
+      : event(i + 1, "heartbeat"));
+    const finalized = event(201, "finalized", { payload: { status: "completed", mergedWorkerUuids: ["w1"], merged: [{ workerUuid: "w1", sha }], retainedWorkerUuids: [] } });
+    let secondPageOk = false;
+    const afterSeqs: string[] = [];
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1") return ok(cleaned);
+      if (url.startsWith("/api/swarm-runs/r1/events")) {
+        const after = new URL(url, "http://x").searchParams.get("afterSeq")!;
+        afterSeqs.push(after);
+        if (after === "0") return ok({ events: page1, lastSeq: 200 });
+        return secondPageOk ? ok({ events: [finalized], lastSeq: 201 }) : { status: 503, body: { success: false, error: { code: "internal", message: "x" } } };
+      }
+      return undefined;
+    };
+    renderShell(<Opener run="r1" />);
+    fireEvent.click(screen.getByText("open-run"));
+    const error = await screen.findByTestId("swarm-events-error");
+    expect(error).toHaveTextContent(en.swarm.result.eventsIncomplete);
+    expect(error.getAttribute("data-incomplete")).toBe("true");
+    // The prefix is kept (its conflict renders), the finalize record is not there yet.
+    expect(screen.getByTestId("swarm-conflict")).toBeTruthy();
+    expect(screen.queryAllByTestId("swarm-merged")).toHaveLength(0);
+    expect(afterSeqs).toEqual(["0", "200"]);
+    secondPageOk = true;
+    fireEvent.click(within(error).getByRole("button", { name: en.swarm.ux.retry }));
+    await waitFor(() => expect(screen.queryByTestId("swarm-events-error")).toBeNull());
+    // Retry resumes after the prefix rather than re-reading it.
+    expect(afterSeqs.slice(2)).toEqual(["200"]);
+    const merged = within(screen.getByTestId("swarm-result")).getAllByTestId("swarm-merged");
+    expect(merged.map((m) => m.getAttribute("data-worker"))).toEqual(["w1"]);
+    expect(merged[0].textContent).toContain(sha.slice(0, 12));
+    expect(screen.getByTestId("swarm-conflict")).toBeTruthy();
+  });
   it("shows an empty manual result, but keeps aggregating on Progress", async () => {
     await openRun(finishedRun({ status: "partially_failed", summary: [] }), [event(1, "finalized")]);
     expect(screen.getByTestId("swarm-summary-empty")).toBeTruthy();

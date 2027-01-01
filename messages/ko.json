@@ -2965,7 +2965,8 @@
       "outputs": "워커 출력",
       "cancelled": "이 Swarm은 취소되었습니다.",
       "cancelledBecause": "취소됨: {reason}",
-      "eventsUnavailable": "이 실행의 활동을 불러오지 못해 마무리 세부 정보가 불완전할 수 있습니다."
+      "eventsUnavailable": "이 실행의 활동을 불러오지 못해 마무리 세부 정보가 불완전할 수 있습니다.",
+      "eventsIncomplete": "이 실행의 활동이 일부만 로드되어 마무리 세부 정보가 불완전할 수 있습니다."
     },
     "progress": {
       "waiting": "{agent}의 계획을 기다리는 중",

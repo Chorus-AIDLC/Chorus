@@ -240,6 +240,8 @@ export function useSwarmRunData(runUuid: string | null) {
   // The events read failed (code): the view says so with Retry instead of silently dropping
   // what only the events carry (auto-finalize notice, conflicts, merged workers after cleanup).
   const [eventsError, setEventsError] = useState<string | null>(null);
+  // Part of the log loaded before the read failed: the view says "incomplete", not "unavailable".
+  const [eventsIncomplete, setEventsIncomplete] = useState(false);
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const lastSeqRef = useRef(0);
   const inFlightRef = useRef(false);
@@ -270,13 +272,21 @@ export function useSwarmRunData(runUuid: string | null) {
         // The error CODE: the view translates it (never the server's English message).
         setError(runResult.code);
       }
-      if (!eventResult.ok) setEventsError(eventResult.code);
-      else {
+      // A later page failing still yields the pages before it: keep that prefix (and resume
+      // after it on Retry) but leave the error up until a replay reaches the end of the log,
+      // so a `finalized` event on the missing page is never silently dropped.
+      const received = eventResult.ok ? eventResult.data : eventResult.partial;
+      if (received.length > 0) {
+        lastSeqRef.current = Math.max(lastSeqRef.current, ...received.map((e) => e.seq));
+        setEvents((current) => mergeEvents(current, received));
+      }
+      if (eventResult.ok) {
         setEventsError(null);
-        if (eventResult.data.length > 0) {
-          lastSeqRef.current = Math.max(lastSeqRef.current, ...eventResult.data.map((e) => e.seq));
-          setEvents((current) => mergeEvents(current, eventResult.data));
-        }
+        setEventsIncomplete(false);
+      } else {
+        setEventsError(eventResult.code);
+        // Some history is shown (this page's prefix or an earlier read): say it is incomplete.
+        if (received.length > 0) setEventsIncomplete(true);
       }
     } finally {
       inFlightRef.current = false;
@@ -292,6 +302,7 @@ export function useSwarmRunData(runUuid: string | null) {
     setEvents([]);
     setError(null);
     setEventsError(null);
+    setEventsIncomplete(false);
     lastSeqRef.current = 0;
     if (runUuid) void refresh();
   }, [runUuid, refresh]);
@@ -310,7 +321,7 @@ export function useSwarmRunData(runUuid: string | null) {
   // Heartbeats emit no SSE: keep an unfinished run fresh on a cadence + focus / visibility.
   useLiveRefresh(!!runUuid && !!run && !isTerminalRunStatus(run.status), () => void refresh());
 
-  return { run, events, error, eventsError, refresh, fetchedAt };
+  return { run, events, error, eventsError, eventsIncomplete, refresh, fetchedAt };
 }
 
 /** The target's title: the run detail has none, the Idea's run list does (client-side join). */
@@ -401,7 +412,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
   const f = useSwarmFormat();
   const modal = useSwarmModalOptional();
   const presence = useAgentPresenceOptional();
-  const { run, events, error, eventsError, refresh, fetchedAt } = useSwarmRunData(runUuid);
+  const { run, events, error, eventsError, eventsIncomplete, refresh, fetchedAt } = useSwarmRunData(runUuid);
   const targetTitle = useTargetTitle(run);
   const [selection, setSelection] = useState<Selection>(initialWorkerUuid ?? "overview");
   // Below md the list drills down into the selected item (Agent Session modal parity).
@@ -545,7 +556,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
                   onCancelWorker={() => setCancelTarget({ workerUuid: selectedWorker.uuid })}
                 />
               ) : terminal ? (
-                <ResultPane run={run} events={events} eventsError={eventsError} onRetryEvents={() => void refresh()} now={now} f={f} onSelectWorker={select} />
+                <ResultPane run={run} events={events} eventsError={eventsError} eventsIncomplete={eventsIncomplete} onRetryEvents={() => void refresh()} now={now} f={f} onSelectWorker={select} />
               ) : (
                 <ProgressPane openAgentSession={openAgentSession} run={run} events={events} now={now} f={f} agent={agent} onSelectWorker={select} />
               )}
@@ -815,10 +826,11 @@ function finalizedMerges(events: readonly SwarmRunEventDTO[]): Map<string, strin
   return out;
 }
 
-function ResultPane({ run, events, eventsError = null, onRetryEvents, now, f, onSelectWorker }: {
+function ResultPane({ run, events, eventsError = null, eventsIncomplete = false, onRetryEvents, now, f, onSelectWorker }: {
   run: SwarmRunDetailDTO;
   events: SwarmRunEventDTO[];
   eventsError?: string | null;
+  eventsIncomplete?: boolean;
   onRetryEvents?: () => void;
   now: number;
   f: SwarmFormat;
@@ -858,8 +870,8 @@ function ResultPane({ run, events, eventsError = null, onRetryEvents, now, f, on
       )}
 
       {eventsError && onRetryEvents && (
-        <div className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2")} data-testid="swarm-events-error">
-          <SwarmRetry message={`${t("result.eventsUnavailable")} ${swarmErrorText(t, eventsError)}`} onRetry={onRetryEvents} />
+        <div className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2")} data-testid="swarm-events-error" data-incomplete={eventsIncomplete || undefined}>
+          <SwarmRetry message={`${t(eventsIncomplete ? "result.eventsIncomplete" : "result.eventsUnavailable")} ${swarmErrorText(t, eventsError)}`} onRetry={onRetryEvents} />
         </div>
       )}
       {automatic && <p role="status" className={cn(SWARM_CALLOUT.NEUTRAL, "p-3 text-xs")} data-testid="swarm-auto-finalized">{t("ux.autoFinalized")}</p>}
