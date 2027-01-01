@@ -2965,7 +2965,8 @@
       "outputs": "工作者输出",
       "cancelled": "这个 Swarm 已被取消。",
       "cancelledBecause": "已取消：{reason}",
-      "eventsUnavailable": "无法加载此运行的活动记录，结束运行的详情可能不完整。"
+      "eventsUnavailable": "无法加载此运行的活动记录，结束运行的详情可能不完整。",
+      "eventsIncomplete": "此运行的活动记录只加载了一部分，结束运行的详情可能不完整。"
     },
     "progress": {
       "waiting": "等待 {agent} 制定计划",

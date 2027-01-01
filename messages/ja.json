@@ -2965,7 +2965,8 @@
       "outputs": "ワーカーの出力",
       "cancelled": "この Swarm はキャンセルされました。",
       "cancelledBecause": "キャンセル: {reason}",
-      "eventsUnavailable": "この実行のアクティビティを読み込めなかったため、完了の詳細が不完全な可能性があります。"
+      "eventsUnavailable": "この実行のアクティビティを読み込めなかったため、完了の詳細が不完全な可能性があります。",
+      "eventsIncomplete": "この実行のアクティビティは一部しか読み込まれなかったため、完了の詳細が不完全な可能性があります。"
     },
     "progress": {
       "waiting": "{agent} の計画を待っています",

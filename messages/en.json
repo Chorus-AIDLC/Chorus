@@ -2965,7 +2965,8 @@
       "outputs": "Worker outputs",
       "cancelled": "This swarm was cancelled.",
       "cancelledBecause": "Cancelled: {reason}",
-      "eventsUnavailable": "Could not load this run’s activity, so the finalize details may be incomplete."
+      "eventsUnavailable": "Could not load this run’s activity, so the finalize details may be incomplete.",
+      "eventsIncomplete": "Only part of this run’s activity loaded, so the finalize details may be incomplete."
     },
     "progress": {
       "waiting": "Waiting for {agent} to plan",
