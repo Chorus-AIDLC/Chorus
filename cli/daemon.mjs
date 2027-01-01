@@ -207,6 +207,8 @@ export function buildDaemon(creds, deps = {}) {
     ? deps.swarmWorktreeManager ?? createSwarmWorktreeManager({
         store: swarmStore, agentUuid: creds.agentUuid ?? null, logger,
         killTimeoutMs: sigintTimeoutMs + 5_000,
+        // A cleanup that found a tree in use retries through the coalesced per-run pass.
+        scheduleCleanup: (runUuid) => cleanupSwarmWorktrees(runUuid),
       })
     : null;
   // Repository identity per served path (injectable for tests).

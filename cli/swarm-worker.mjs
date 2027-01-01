@@ -623,9 +623,11 @@ export function createSwarmAttemptStore({ path = defaultSwarmAttemptsPath(), log
       state.worktrees[entry.path] = { ...entry, recordedAt: new Date().toISOString() };
       write(state);
     },
-    removeWorktree(worktreePath) {
+    /** `onlyIf(entry)`: remove only when the current record still matches (a compare-and-delete). */
+    removeWorktree(worktreePath, { onlyIf } = {}) {
       const state = read();
       if (!(worktreePath in state.worktrees)) return;
+      if (typeof onlyIf === "function" && !onlyIf(state.worktrees[worktreePath])) return;
       delete state.worktrees[worktreePath];
       write(state);
     },

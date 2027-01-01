@@ -1185,7 +1185,10 @@ describe("swarm-run.service on a real database", () => {
       const spies = [vi.spyOn(db.swarmAttempt, "findMany"), vi.spyOn(db.daemonSession, "findMany"), vi.spyOn(db.daemonSessionTurn, "findMany")];
       const listed = await svc.listRunsForIdea(freshUser(), ideaUuid);
       expect(listed.slice(0, 3).map((r) => r.uuid)).toEqual(runs.map((r) => r.uuid).reverse());
-      for (const spy of spies) expect(spy.mock.calls.length).toBeLessThanOrEqual(1);
+      // swarmAttempt: one usage rollup + one batched active-attempt read for the I-3 attention
+      // aggregation (stalled heartbeats) — constant, never per run.
+      expect(spies[0].mock.calls.length).toBeLessThanOrEqual(2);
+      for (const spy of spies.slice(1)) expect(spy.mock.calls.length).toBeLessThanOrEqual(1);
       spies.forEach((spy) => spy.mockRestore());
       expect(listed.length).toBeLessThanOrEqual(svc.MAX_RUNS_PER_IDEA);
       expect(listed[0].usage).toMatchObject({ knownCacheReadTokens: 0, knownCacheCreationTokens: 0 });
