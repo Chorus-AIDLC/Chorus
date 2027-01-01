@@ -1183,7 +1183,9 @@ model SwarmRun {
   nextEventSeq         Int       @default(1)
   startedAt            DateTime?
   endedAt              DateTime?
-  createdAt            DateTime  @default(now())
+  // DB-stamped (UTC clock_timestamp), the same clock as SwarmExecutorRevocation.cutoffAt, so the
+  // revocation cutoff comparison never depends on an app instance's clock.
+  createdAt            DateTime  @default(dbgenerated("timezone('UTC'::text, clock_timestamp())"))
   updatedAt            DateTime  @updatedAt
 
   workers     SwarmWorker[]
