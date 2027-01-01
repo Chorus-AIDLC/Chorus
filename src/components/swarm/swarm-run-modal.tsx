@@ -83,7 +83,7 @@ import {
   type RunHealth,
   type WorkerHealth,
 } from "./swarm-health";
-import { PlanSummary, planSummaryFromRun } from "./plan-summary";
+import { PlanSummary, planSummaryFromRun, useListFormat } from "./plan-summary";
 import { LiveAtContext, useLiveAt, useLiveRefresh } from "./use-swarm-refresh";
 import { SWARM_CALLOUT, SWARM_PILL, swarmTone, attemptStatusClass, budgetTierLabel, eventDotClass, eventToneClass } from "./swarm-status";
 
@@ -237,6 +237,9 @@ export function useSwarmRunData(runUuid: string | null) {
   const [run, setRun] = useState<SwarmRunDetailDTO | null>(null);
   const [events, setEvents] = useState<SwarmRunEventDTO[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // The events read failed (code): the view says so with Retry instead of silently dropping
+  // what only the events carry (auto-finalize notice, conflicts, merged workers after cleanup).
+  const [eventsError, setEventsError] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const lastSeqRef = useRef(0);
   const inFlightRef = useRef(false);
@@ -267,9 +270,13 @@ export function useSwarmRunData(runUuid: string | null) {
         // The error CODE: the view translates it (never the server's English message).
         setError(runResult.code);
       }
-      if (eventResult.ok && eventResult.data.length > 0) {
-        lastSeqRef.current = Math.max(lastSeqRef.current, ...eventResult.data.map((e) => e.seq));
-        setEvents((current) => mergeEvents(current, eventResult.data));
+      if (!eventResult.ok) setEventsError(eventResult.code);
+      else {
+        setEventsError(null);
+        if (eventResult.data.length > 0) {
+          lastSeqRef.current = Math.max(lastSeqRef.current, ...eventResult.data.map((e) => e.seq));
+          setEvents((current) => mergeEvents(current, eventResult.data));
+        }
       }
     } finally {
       inFlightRef.current = false;
@@ -284,6 +291,7 @@ export function useSwarmRunData(runUuid: string | null) {
     setRun(null);
     setEvents([]);
     setError(null);
+    setEventsError(null);
     lastSeqRef.current = 0;
     if (runUuid) void refresh();
   }, [runUuid, refresh]);
@@ -302,7 +310,7 @@ export function useSwarmRunData(runUuid: string | null) {
   // Heartbeats emit no SSE: keep an unfinished run fresh on a cadence + focus / visibility.
   useLiveRefresh(!!runUuid && !!run && !isTerminalRunStatus(run.status), () => void refresh());
 
-  return { run, events, error, refresh, fetchedAt };
+  return { run, events, error, eventsError, refresh, fetchedAt };
 }
 
 /** The target's title: the run detail has none, the Idea's run list does (client-side join). */
@@ -393,7 +401,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
   const f = useSwarmFormat();
   const modal = useSwarmModalOptional();
   const presence = useAgentPresenceOptional();
-  const { run, events, error, refresh, fetchedAt } = useSwarmRunData(runUuid);
+  const { run, events, error, eventsError, refresh, fetchedAt } = useSwarmRunData(runUuid);
   const targetTitle = useTargetTitle(run);
   const [selection, setSelection] = useState<Selection>(initialWorkerUuid ?? "overview");
   // Below md the list drills down into the selected item (Agent Session modal parity).
@@ -537,7 +545,7 @@ export function SwarmRunView({ runUuid, initialWorkerUuid }: { runUuid: string; 
                   onCancelWorker={() => setCancelTarget({ workerUuid: selectedWorker.uuid })}
                 />
               ) : terminal ? (
-                <ResultPane run={run} events={events} now={now} f={f} onSelectWorker={select} />
+                <ResultPane run={run} events={events} eventsError={eventsError} onRetryEvents={() => void refresh()} now={now} f={f} onSelectWorker={select} />
               ) : (
                 <ProgressPane openAgentSession={openAgentSession} run={run} events={events} now={now} f={f} agent={agent} onSelectWorker={select} />
               )}
@@ -770,9 +778,48 @@ function acceptedDelivery(run: SwarmRunDetailDTO, worker: SwarmWorkerDTO): Swarm
     run.deliveries.find((d) => d.workerUuid === worker.uuid && d.accepted) ?? null;
 }
 
-function ResultPane({ run, events, now, f, onSelectWorker }: {
+/** Server-set cancel codes (cancelRun defaults + system cancels); any other reason is free text. */
+const SYSTEM_CANCEL_REASONS = new Set([
+  "user_cancelled", "agent_cancelled", "main_agent_revoked", "target_not_actionable", "owner_changed",
+  "request_expired", "plan_expired", "cancelled_from_pending", "project_access_lost",
+]);
+
+/**
+ * The cancelled run's explanation. Only the default decline code is localized as a decline; a
+ * server cancel code is localized as "Cancelled: …"; any other reason is someone's own text and
+ * is rendered verbatim (never looked up as a code): as the agent's decline unless a user
+ * cancelled (from the `cancelled` event's actor).
+ */
+function cancellationText(t: T, reason: string | null, events: readonly SwarmRunEventDTO[]): string {
+  if (!reason) return t("result.cancelled");
+  if (reason === "declined_by_agent") return t("codes.reason.declined_by_agent");
+  if (SYSTEM_CANCEL_REASONS.has(reason)) return t("result.cancelledBecause", { reason: codeLabel(t, "reason", reason) });
+  const byUser = events.find((event) => event.type === "cancelled")?.actorType === "user";
+  return byUser ? t("result.cancelledBecause", { reason }) : t("ux.declined", { reason });
+}
+
+/** The finalize event's merged workers (with the merged SHA when recorded): survives worktree cleanup. */
+function finalizedMerges(events: readonly SwarmRunEventDTO[]): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  const finalized = [...events].reverse().find((event) => event.type === "finalized");
+  const payload = (finalized?.payload ?? {}) as { mergedWorkerUuids?: unknown; merged?: unknown };
+  if (Array.isArray(payload.mergedWorkerUuids)) {
+    for (const uuid of payload.mergedWorkerUuids) if (typeof uuid === "string") out.set(uuid, null);
+  }
+  if (Array.isArray(payload.merged)) {
+    for (const item of payload.merged) {
+      const m = item as { workerUuid?: unknown; sha?: unknown } | null;
+      if (m && typeof m.workerUuid === "string") out.set(m.workerUuid, typeof m.sha === "string" ? m.sha : null);
+    }
+  }
+  return out;
+}
+
+function ResultPane({ run, events, eventsError = null, onRetryEvents, now, f, onSelectWorker }: {
   run: SwarmRunDetailDTO;
   events: SwarmRunEventDTO[];
+  eventsError?: string | null;
+  onRetryEvents?: () => void;
   now: number;
   f: SwarmFormat;
   onSelectWorker: (workerUuid: string) => void;
@@ -783,17 +830,14 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
   const automatic = events.some((event) => event.type === "finalized" && (event.payload as { auto?: boolean } | null)?.auto === true);
   const workerByDelivery = new Map(run.deliveries.map((d) => [d.uuid, run.workers.find((w) => w.uuid === d.workerUuid) ?? null]));
   const writable = run.mode === "writable";
-  const merged = run.workers.filter((w) => w.worktreeState === "merged");
-  const retained = run.workers.filter((w) => w.worktreeState === "retained");
+  const list = useListFormat();
+  // Merged = the worktree says so OR the finalize event recorded it (cleanup later sets the
+  // worktree to `removed`, which must not hide a merged branch).
+  const finalMerges = finalizedMerges(events);
+  const merged = run.workers.filter((w) => w.worktreeState === "merged" || finalMerges.has(w.uuid));
+  const retained = run.workers.filter((w) => w.worktreeState === "retained" && !finalMerges.has(w.uuid));
   const conflicts = events.filter((e) => e.type === "conflict");
-
-  let cancellation = t("result.cancelled");
-  if (run.cancelReason === "declined_by_agent") cancellation = t("codes.reason.declined_by_agent");
-  else if (run.cancelReason) {
-    cancellation = t.has(`codes.reason.${run.cancelReason}`)
-      ? t("result.cancelledBecause", { reason: codeLabel(t, "reason", run.cancelReason) })
-      : t("ux.declined", { reason: run.cancelReason });
-  }
+  const cancellation = cancellationText(t, run.cancelReason, events);
 
   const copy = async () => {
     const text = items.map((item) => item.text).join("\n\n");
@@ -813,6 +857,11 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
         </p>
       )}
 
+      {eventsError && onRetryEvents && (
+        <div className={cn(SWARM_CALLOUT.NEUTRAL, "px-3 py-2")} data-testid="swarm-events-error">
+          <SwarmRetry message={`${t("result.eventsUnavailable")} ${swarmErrorText(t, eventsError)}`} onRetry={onRetryEvents} />
+        </div>
+      )}
       {automatic && <p role="status" className={cn(SWARM_CALLOUT.NEUTRAL, "p-3 text-xs")} data-testid="swarm-auto-finalized">{t("ux.autoFinalized")}</p>}
       {(!automatic || items.length > 0) && <section className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
@@ -857,9 +906,9 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
           <h3 className="text-sm font-semibold text-foreground">{t("result.changes")}</h3>
           {merged.map((worker) => {
             const delivery = acceptedDelivery(run, worker);
-            const sha = delivery?.verifiedSha ?? delivery?.commitSha ?? null;
+            const sha = finalMerges.get(worker.uuid) ?? delivery?.verifiedSha ?? delivery?.commitSha ?? null;
             return (
-              <div key={worker.uuid} className="flex min-w-0 items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs" data-testid="swarm-merged">
+              <div key={worker.uuid} className="flex min-w-0 items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-xs" data-testid="swarm-merged" data-worker={worker.uuid}>
                 <Badge className={SWARM_PILL.GREEN}>{t("result.merged")}</Badge>
                 <Button variant="link" className="h-auto min-w-0 flex-1 shrink justify-start p-0 text-xs text-foreground" onClick={() => onSelectWorker(worker.uuid)} title={worker.goal}>
                   <span className="truncate">{worker.goal}</span>
@@ -879,7 +928,7 @@ function ResultPane({ run, events, now, f, onSelectWorker }: {
                   {typeof p.branch === "string" && <span className={cn("font-mono font-normal", WRAP)}>{p.branch}</span>}
                 </p>
                 <p>{t("ux.conflictNext")}</p>
-                {files.length > 0 && <p className="font-mono">{files.join(", ")}</p>}
+                {files.length > 0 && <p className="font-mono">{list(files)}</p>}
                 {typeof p.detail === "string" && p.detail && <p>{p.detail}</p>}
               </div>
             );
@@ -1190,6 +1239,7 @@ function WorkerDetails({ run, worker, events, now, f }: {
   run: SwarmRunDetailDTO; worker: SwarmWorkerDTO; events: SwarmRunEventDTO[]; now: number; f: SwarmFormat;
 }) {
   const t = useTranslations("swarm");
+  const list = useListFormat();
   const usage = run.workerUsage?.[worker.uuid];
   const attempts = [...worker.attempts].sort((a, b) => b.attempt - a.attempt);
   const delivery = acceptedDelivery(run, worker);
@@ -1238,7 +1288,7 @@ function WorkerDetails({ run, worker, events, now, f }: {
           {delivery?.shaVerification && <Kv k={t("details.shaCheck")} v={enumLabel(t, "codes.shaVerification", delivery.shaVerification)} />}
           <Kv k={t("details.worktree")} v={worker.worktreeState ? codeLabel(t, "worktree", worker.worktreeState) : t("none")} />
           {worker.worktreePath && <Kv k={t("details.path")} v={worker.worktreePath} />}
-          {worker.writeScope.length > 0 && <Kv k={t("plan.writeScope")} v={worker.writeScope.join(", ")} />}
+          {worker.writeScope.length > 0 && <Kv k={t("plan.writeScope")} v={list(worker.writeScope)} />}
         </section>
       )}
     </>
@@ -1529,7 +1579,7 @@ function Kv({ k, v }: { k: string; v: string }) {
 // ===== Activity =====
 
 /** One plain-language sentence for a notable event (no infrastructure terms). */
-export function activitySentence(t: T, event: SwarmRunEventDTO, workerIndex: number | undefined): string {
+export function activitySentence(t: T, event: SwarmRunEventDTO, workerIndex: number | undefined, list: (items: string[]) => string): string {
   const worker = workerIndex !== undefined ? t("workerLabel", { index: workerIndex }) : t("aWorker");
   const reasonCode = payloadString(event.payload, "reason");
   if (event.type === "executor_revoked" || event.type === "candidate_revoked") {
@@ -1537,7 +1587,7 @@ export function activitySentence(t: T, event: SwarmRunEventDTO, workerIndex: num
     if (name) {
       const indexes = (event.payload as { workerIndexes?: unknown }).workerIndexes;
       return event.type === "executor_revoked" && Array.isArray(indexes) && indexes.length
-        ? t("execution.executorRevoked", { name, workers: indexes.join(", ") }) : t("execution.candidateRevoked", { name });
+        ? t("execution.executorRevoked", { name, workers: list(indexes.map(String)) }) : t("execution.candidateRevoked", { name });
     }
   }
   const key = `activity.${event.type}`;
@@ -1552,6 +1602,7 @@ function ActivityPanel({ open, onOpenChange, events, workers, f }: {
   open: boolean; onOpenChange: (open: boolean) => void; events: SwarmRunEventDTO[]; workers: SwarmWorkerDTO[]; f: SwarmFormat;
 }) {
   const t = useTranslations("swarm");
+  const list = useListFormat();
   const [all, setAll] = useState(false);
   const indexOf = new Map(workers.map((w) => [w.uuid, w.index]));
   const notable = events.filter((e) => NOTABLE_EVENTS.has(e.type));
@@ -1607,7 +1658,7 @@ function ActivityPanel({ open, onOpenChange, events, workers, f }: {
               {shown.map((event) => (
                 <li key={event.seq} className="flex min-w-0 items-start gap-3 py-1.5 text-xs" data-seq={event.seq} data-testid="swarm-activity-item">
                   <span className={cn("mt-1 h-2 w-2 shrink-0 rounded-full", eventDotClass(event.type))} aria-hidden="true" />
-                  <span className={cn("flex-1 text-foreground", WRAP)}>{activitySentence(t, event, event.workerUuid ? indexOf.get(event.workerUuid) : undefined)}</span>
+                  <span className={cn("flex-1 text-foreground", WRAP)}>{activitySentence(t, event, event.workerUuid ? indexOf.get(event.workerUuid) : undefined, list)}</span>
                   <span className="shrink-0 text-muted-foreground tabular-nums" title={f.dateTime(event.createdAt)}>{f.time(event.createdAt)}</span>
                 </li>
               ))}

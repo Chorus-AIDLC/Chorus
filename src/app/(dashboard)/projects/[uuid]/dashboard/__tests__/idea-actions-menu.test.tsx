@@ -497,6 +497,26 @@ describe("Swarm in Actions", { timeout: 20_000 }, () => {
     expect(screen.getByText("fresh-agent")).toBeTruthy();
     expect(checks).toBe(2);
   });
+  it("keeps keyboard focus on the swarm entry while its progress text updates; the item shows an inset focus ring", async () => {
+    let done = 1;
+    const run = () => ({ uuid: "live", targetType: "idea", targetUuid: "idea-1", status: "running", attentionCount: 0, waitingCounts: { queued: 0, main_place_pending: 0, executor_offline: 0, exit_confirm: 0 }, workerCounts: { succeeded: done, running: 3 - done } });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, json: async () => ({ success: true, data: url.includes("?ideaUuid=") ? [run()] : { eligible: true, outcome: "direct", onlineInstances: [] } }) })));
+    const user = userEvent.setup();
+    render(<SwarmModalProvider><Harness /></SwarmModalProvider>);
+    await open(user);
+    const entry = await screen.findByRole("menuitem", { name: /Running 1\/3/ });
+    act(() => entry.focus());
+    expect(document.activeElement).toBe(entry);
+    expect(entry.className).toMatch(/focus-visible:ring-2/);
+    expect(entry.className).toMatch(/focus-visible:ring-inset/);
+    expect(entry.className).toMatch(/focus-visible:ring-muted-foreground/);
+    done = 2;
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await screen.findByRole("menuitem", { name: /Running 2\/3/ });
+    // Keyed by a stable action id, not its label: the same element stays mounted and focused.
+    expect(screen.getByRole("menuitem", { name: /Running 2\/3/ })).toBe(entry);
+    expect(document.activeElement).toBe(entry);
+  });
   it("uses the aggregate for progress and keeps a running dot static on reopen", async () => {
     const run = { uuid: "running-menu", targetType: "idea", targetUuid: "idea-1", status: "running", attentionCount: 0, waitingCounts: { queued: 1, main_place_pending: 0, executor_offline: 0, exit_confirm: 0 }, workerCounts: { succeeded: 2, retrying: 1, running: 1 } };
     vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, json: async () => ({ success: true, data: url.includes("?ideaUuid=") ? [run] : { eligible: true, outcome: "direct", onlineInstances: [] } }) })));

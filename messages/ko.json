@@ -2807,7 +2807,8 @@
       "activeProgress": "Swarm · {health} {done}/{total}",
       "startAnother": "다른 Swarm 시작",
       "more": "Swarm 작업 더 보기",
-      "disabledSuffix": " — {reason}"
+      "disabledSuffix": " — {reason}",
+      "runsUnavailable": "이 항목에서 이미 실행 중인 Swarm이 있는지 확인할 수 없습니다"
     },
     "section": {
       "title": "Swarm",
@@ -2815,7 +2816,8 @@
       "tokens": "{tokens} 토큰",
       "more": "Swarm 작업",
       "showAll": "모두 보기 ({count})",
-      "showFewer": "접기"
+      "showFewer": "접기",
+      "attention": "{count}개 조치 필요"
     },
     "request": {
       "goal": "Swarm이 무엇을 해야 하나요?",
@@ -2960,7 +2962,8 @@
       "retained": "검토용으로 워커 브랜치 {count}개를 남겨 두었습니다",
       "outputs": "워커 출력",
       "cancelled": "이 Swarm은 취소되었습니다.",
-      "cancelledBecause": "취소됨: {reason}"
+      "cancelledBecause": "취소됨: {reason}",
+      "eventsUnavailable": "이 실행의 활동을 불러오지 못해 마무리 세부 정보가 불완전할 수 있습니다."
     },
     "progress": {
       "waiting": "{agent}의 계획을 기다리는 중",
@@ -3134,7 +3137,8 @@
         "executor_revoked": "실행 에이전트의 권한이 취소되었습니다",
         "executor_repo_mismatch": "실행 에이전트가 메인 에이전트의 저장소에 없습니다",
         "no_capable_daemon": "사용 가능한 에이전트 컴퓨터가 없습니다",
-        "project_access_lost": "프로젝트 권한을 잃었습니다"
+        "project_access_lost": "프로젝트 권한을 잃었습니다",
+        "owner_changed": "항목의 메인 에이전트가 변경됨"
       },
       "worktree": {
         "active": "사용 중",
@@ -3182,7 +3186,6 @@
       },
       "enforcement": "읽기 전용: {readonly} · 예산: {budget}",
       "enforcementPending": "시작 후 제약 수준 표시",
-      "reconfirm": "이 계획 버전에서 실행 에이전트가 변경되었습니다. 실행 전에 다시 확인하세요.",
       "enforcementWritable": "쓰기 가능 · 예산: {budget}",
       "teamRole": "Team 역할",
       "kindLabel": "종류"
@@ -3220,7 +3223,7 @@
     },
     "revoked": {
       "title": "권한이 취소된 {executor}의 작업을 병합할까요?",
-      "description": "{executor}가 {branch}에서 {worker} 작업을 완료한 뒤 권한을 잃었습니다. 다른 브랜치는 정상 처리됩니다. 메인 에이전트 소유자가 허용하지 않으면 이 브랜치는 보존됩니다.",
+      "description": "{executor}가 {branch}에서 {worker} 작업 중에 권한을 잃어 이 브랜치의 작업이 완료되지 않았을 수 있습니다. 다른 브랜치는 정상 처리됩니다. 메인 에이전트 소유자가 허용하지 않으면 이 브랜치는 보존됩니다.",
       "merge": "병합 허용",
       "confirmTitle": "권한이 취소된 {executor}의 작업을 병합할까요?",
       "confirmDescription": "메인 에이전트는 종료 전에 검증된 커밋 {sha}만 병합할 수 있습니다. 이후 커밋은 포함되지 않습니다. 허가는 취소할 수 없으므로 먼저 변경 사항을 검토하세요.",
@@ -3261,7 +3264,6 @@
       "poolCap": "선택할 수 있는 에이전트는 최대 {max}개입니다.",
       "candidatePool": "후보 풀: {pool}",
       "poolDefault": "기본값",
-      "change": "작업자 {index}: {from} → {to}",
       "summarising": "모든 작업자가 끝났습니다. 메인 에이전트가 결과를 요약하고 병합할 변경 사항을 검토합니다.",
       "autoFinalized": "24시간이 지나 Chorus가 실행을 자동 종료했습니다. 병합 기록은 없습니다. 병합은 메인 에이전트의 컴퓨터에서 이루어지므로 오프라인이 되기 전 병합 여부는 저장소에서 확인하세요.",
       "declined": "에이전트가 거절했습니다: {reason}",
@@ -3271,12 +3273,6 @@
       "mainOffline": "메인 에이전트가 오프라인입니다. 데몬이 다시 연결되면 계획을 세웁니다.",
       "session": "세션 열기",
       "cancelPlan": "계획을 취소할까요? 작업자는 시작하지 않습니다.",
-      "capability": "명령 실행: {value}",
-      "none": "실행 불가",
-      "restricted": "제한됨",
-      "unrestricted": "제한 없음",
-      "unconfirmed": "미확인",
-      "planCapability": "코드나 테스트 실행은 보장되지 않습니다. 별도의 검증 단계를 마련하세요.",
       "keepHint": "병합하지 않으면 종료 후에도 브랜치와 작업 트리가 실행자의 컴퓨터에 남아 직접 검토할 수 있습니다."
     },
     "labelValue": "{label}: {value}"

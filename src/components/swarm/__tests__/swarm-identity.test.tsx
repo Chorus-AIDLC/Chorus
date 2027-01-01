@@ -60,6 +60,7 @@ describe("Swarm identity", () => {
     const aggregate = { attentionCount: 1, waitingCounts: { queued: 1, executor_offline: 1, main_place_pending: 0, exit_confirm: 0 } };
     expect(deriveSwarmHealth(run).state).toBe("running");
     expect(deriveSwarmHealth({ ...run, ...aggregate }).state).toBe("attention");
-    expect(workerStateCounts(run.workerCounts, aggregate.attentionCount, aggregate.waitingCounts)).toMatchObject({ running: 1, queued: 1, attention: 1 });
+    // The real status buckets stay whole; attention is reported alongside them.
+    expect(workerStateCounts(run.workerCounts, aggregate.attentionCount)).toEqual({ running: 1, queued: 2, attention: 1, done: 0, failed: 0, cancelled: 0 });
   });
 });
