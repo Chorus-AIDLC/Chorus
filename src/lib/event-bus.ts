@@ -74,7 +74,24 @@ export interface PresenceEvent {
  * present ONLY for `deliver_turn`; the connection-wide reconnect-backfill sweep (the
  * lost-ping safety net) needs no turnUuid and is unaffected.
  */
-export interface ControlEvent {
+export type ControlEvent = SwarmCleanupControlEvent | EntityControlEvent;
+
+/**
+ * harden-swarm-dispatch-resilience I-1: ask a daemon connection to run its worktree cleanup
+ * pass for ONE swarm run (`entityUuid` = runUuid) after the run was finalised. One-way: no ACK,
+ * no `stopRequestUuid`, no `sessionId`. Never an interrupt; an older daemon ignores it.
+ */
+export interface SwarmCleanupControlEvent {
+  type: "control";
+  command: "swarm_cleanup";
+  targetConnectionUuid: string;
+  entityType: "swarm_run";
+  entityUuid: string;
+  stopRequestUuid?: never;
+}
+
+/** `interrupt` / `resume` / `deliver_turn` (unchanged wire shape). */
+interface EntityControlEventBase {
   type: "control";
   command: "interrupt" | "resume" | "deliver_turn";
   targetConnectionUuid: string;
@@ -100,6 +117,15 @@ export interface ControlEvent {
  * Keyed per connection (NOT per agent) so an interrupt reaches only the one daemon
  * stream holding the subprocess, never every connection of the agent.
  */
+/**
+ * harden-swarm-revocation-identity: `stopRequestUuid` exists ONLY on an `interrupt` of a
+ * `swarm_worker`, and only that form requires the daemon's stop ACK.
+ */
+export type EntityControlEvent = EntityControlEventBase & (
+  | { stopRequestUuid?: never }
+  | { command: "interrupt"; entityType: "swarm_worker"; sessionId: string; stopRequestUuid: string }
+);
+
 export function controlEventName(connectionUuid: string): string {
   return `control:${connectionUuid}`;
 }
@@ -160,7 +186,7 @@ class ChorusEventBus extends EventEmitter {
 
   // Override emit to publish to Redis when available
   emit(event: string | symbol, ...args: unknown[]): boolean {
-    if (typeof event === "string" && isRedisEnabled()) {
+    if (typeof event === "string" && event !== "newListener" && event !== "removeListener" && isRedisEnabled()) {
       const pub = getRedisPublisher();
       if (pub && pub.status === "ready") {
         const envelope: RedisEnvelope = {

@@ -86,7 +86,7 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
         .describe("Preview within this run's pool, mode and fixed place (e.g. the requested run from a swarm_requested wake)"),
       mode: z.enum(["readonly", "writable"]).optional()
         .describe("Run mode for the capability checks (default: the run's mode, else readonly)"),
-      candidateAgentUuids: z.array(z.string().uuid()).max(50).optional()
+      candidateAgentUuids: z.array(z.string().uuid()).max(swarm.MAX_CANDIDATE_INPUT).optional()
         .describe("Preview within this pool (you are always added; a requested run's pool can only be narrowed)"),
       kinds: z.array(z.enum(["research", "development", "review"]).nullable()).min(1).max(8).optional()
         .describe("The planned workers' kinds in order (null = mode default); returns workers[] with in-plan load accounting"),
@@ -198,7 +198,7 @@ export function registerSwarmTools(server: McpServer, auth: AgentAuthContext): v
   const worker = auth;
 
   server.registerTool("chorus_swarm_worker_context", {
-    description: "Your swarm assignment: run goal, shard goal and input, expected output, mode, write scope, limits.",
+    description: "Your server-asserted identity (main agent, executor, delegation and assignment source) and swarm assignment: run goal, shard goal and input, expected output, mode, write scope, limits.",
     inputSchema: z.object({}),
   }, async () => call(() => swarm.getWorkerContext(worker)));
 

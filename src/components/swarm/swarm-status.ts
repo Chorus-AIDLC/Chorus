@@ -1,3 +1,6 @@
+import { Activity, Ban, CircleCheck, CircleX, ClipboardCheck, Clock, Layers, RotateCw, TriangleAlert, type LucideIcon } from "lucide-react";
+import type { SwarmHealthState, WorkerState } from "./swarm-health";
+
 // src/components/swarm/swarm-status.ts
 // State pill classes for swarm runs / workers / attempts. Light hue + explicit dark:
 // pair for every pill (CLAUDE.md dark-theme rules) — these are status colors with no
@@ -5,33 +8,33 @@
 
 const GREY = "bg-[#ECEFF1] text-[#546E7A] dark:bg-[#22282b] dark:text-[#A7B6BE]";
 const BLUE = "bg-[#E3F2FD] text-[#1565C0] dark:bg-[#132536] dark:text-[#7DB8F0]";
-const AMBER = "bg-[#FFF3E0] text-[#B26A00] dark:bg-[#33240f] dark:text-[#F0B860]";
+const AMBER = "bg-[#FFF3E0] text-[#8A5300] dark:bg-[#33240f] dark:text-[#F0B860]";
 const GREEN = "bg-[#E8F5E9] text-[#2E7D32] dark:bg-[#14281a] dark:text-[#6FD19A]";
 const RED = "bg-[#FFEBEE] text-[#C62828] dark:bg-[#331619] dark:text-[#F08078]";
 const PURPLE = "bg-[#F3E5F5] text-[#7B1FA2] dark:bg-[#2A1830] dark:text-[#CE93D8]";
 
 export const SWARM_PILL = { GREY, BLUE, AMBER, GREEN, RED, PURPLE } as const;
 
-const RUN: Record<string, string> = {
-  requested: AMBER,
-  pending_confirmation: AMBER,
-  running: BLUE,
-  aggregating: PURPLE,
-  completed: GREEN,
-  partially_failed: AMBER,
-  failed: RED,
-  cancelled: GREY,
-};
+function tone(pill: string, segment: string, icon: LucideIcon) {
+  return { pill, dot: segment, segment, icon };
+}
+const queued = tone(GREY, "bg-[#CFD8DC] dark:bg-[#3a4448]", Clock);
+const running = tone(BLUE, "bg-[#64B5F6] dark:bg-[#3D7FC0]", Activity);
+const attention = tone(AMBER, "bg-[#FFB74D] dark:bg-[#C68A2E]", TriangleAlert);
+export const SWARM_TONE = {
+  queued, waiting_agent: queued, running, attention,
+  retrying: { ...attention, icon: RotateCw },
+  needs_confirmation: { ...attention, icon: ClipboardCheck },
+  finishing: { ...running, icon: Layers },
+  done_with_failures: attention,
+  done: tone(GREEN, "bg-[#66BB6A] dark:bg-[#3F9A5C]", CircleCheck),
+  failed: tone(RED, "bg-[#E57373] dark:bg-[#C0504A]", CircleX),
+  cancelled: tone(GREY, "bg-[#B0BEC5] dark:bg-[#4A555A]", Ban),
+} satisfies Record<SwarmHealthState | WorkerState | "retrying", ReturnType<typeof tone>>;
 
-const WORKER: Record<string, string> = {
-  pending: GREY,
-  dispatched: BLUE,
-  running: BLUE,
-  retrying: AMBER,
-  succeeded: GREEN,
-  failed: RED,
-  cancelled: GREY,
-};
+export function swarmTone(state: string) {
+  return Object.hasOwn(SWARM_TONE, state) ? SWARM_TONE[state as keyof typeof SWARM_TONE] : queued;
+}
 
 const ATTEMPT: Record<string, string> = {
   dispatched: GREY,
@@ -45,8 +48,6 @@ const ATTEMPT: Record<string, string> = {
   superseded: GREY,
 };
 
-export const runStatusClass = (status: string) => RUN[status] ?? GREY;
-export const workerStatusClass = (status: string) => WORKER[status] ?? GREY;
 export const attemptStatusClass = (status: string) => ATTEMPT[status] ?? GREY;
 
 /** Event types the message board highlights as warnings / failures. */
@@ -98,8 +99,6 @@ const DOT: Record<string, string> = {
 export const eventDotClass = (type: string) => DOT[eventToneClass(type)] ?? DOT[GREY];
 
 /** Known values: rendered through i18n; anything else falls back to the raw value. */
-export const RUN_STATUS_KEYS = Object.keys(RUN);
-export const WORKER_STATUS_KEYS = Object.keys(WORKER);
 export const ATTEMPT_STATUS_KEYS = Object.keys(ATTEMPT);
 export const EVENT_TYPE_KEYS = [
   "request_created", "launched", "plan_created", "plan_updated", "confirmed", "dispatched", "received", "ack", "heartbeat_stalled", "progress",
@@ -111,7 +110,7 @@ export const EVENT_TYPE_KEYS = [
 
 /**
  * Shared surfaces with no semantic token: the amber "act now" callout / warning banner,
- * the red failure callout, and the green Confirm button (pending view + plan dialog).
+ * the red failure callout, and a neutral informational banner.
  * Light + hue-matched dark pairs, including the hover and border variants.
  */
 export const SWARM_CALLOUT = {
@@ -121,7 +120,7 @@ export const SWARM_CALLOUT = {
 } as const;
 
 export const SWARM_CONFIRM_BUTTON =
-  "bg-[#5A9E6F] text-white hover:bg-[#4A8E5F] focus-visible:ring-[#5A9E6F]/40 dark:bg-[#3F7A52] dark:text-white dark:hover:bg-[#4A8E5F]";
+  "border border-swarm-border bg-swarm-surface text-swarm hover:bg-swarm-hover focus-visible:ring-swarm-ring";
 
 /**
  * Goal-request budget tiers (simplify-swarm-goal-entry). Mirrors SWARM_BUDGET_TIERS in

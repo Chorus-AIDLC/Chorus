@@ -2139,7 +2139,17 @@ Only the main agent's owner may select a pool beyond the main agent in the web U
 
 At propose / start (including `launch`) the server fills every worker left without an executor from the owner's project Team, using the algorithm of `chorus_swarm_list_executors`, and records `executorSource` (`plan` | `recommended` | `default`) and `recommendReason`. Update and confirm never re-run it, so a later Team change never rewrites a plan. The plan payload (`plan_created` / `plan_updated` events) and the run detail carry `candidateAgentUuids` and, per worker, `executorAgentUuid`, `executorName`, `kind`, `executorSource` and `recommendReason`; the worker DTOs also carry `executionHost`, `executionCwd` and `revokedBranch`, and attempts carry `executorAgentUuid`.
 
-Dispatch resolves each worker's place from its executor's connections. A delegated worker never waits: with no capable connection it fails in the same pass with the non-retryable `no_capable_daemon`. A writable delegate must be on the main agent's host and report the same `gitCommonDir` (realpath of `git rev-parse --git-common-dir`, reported by `cli/daemon.mjs` at connect time); a mismatch, or a side that does not report it, fails the worker with the non-retryable `executor_repo_mismatch`. Workers on the main agent keep the `dispatchWaitSec` wait. Retries reuse the worker's executor. Each delegated dispatch logs a `swarm_delegation_dispatched` event `{ initiatorAgentUuid, executorAgentUuid, connectionUuid, executionHost, executionCwd }`.
+Dispatch resolves each worker's place from its executor's connections. A delegated worker fails at once on its first dispatch: with no capable connection it fails in the same pass with the non-retryable `no_capable_daemon`. A delegated worker in `retrying` waits instead (`waitReason: executor_offline`) for up to 240 s from when it went offline (`offlineSince`), capped by its total `dispatchWaitSec` wait (`dispatchWaitStartedAt`), then fails `no_capable_daemon_timeout` with `{ executorAgentUuid, waitReason, deadline: "grace" | "total" }`. A writable delegate must be on the main agent's host and report the same `gitCommonDir` (realpath of `git rev-parse --git-common-dir`, reported by `cli/daemon.mjs` at connect time); a mismatch, or a side that does not report it, fails the worker with the non-retryable `executor_repo_mismatch`. Workers on the main agent keep the `dispatchWaitSec` wait.
+
+**Wait reasons (harden-swarm-dispatch-resilience).** Every dispatch pass records each undispatched worker's `waitReason` (worker DTO): `queued` (a capable place exists but `maxWorkers` attempts are active — never counts and never times out), `executor_offline`, `main_place_pending` (a writable delegate waits for the main agent's ONLINE connection at the run's place; an offline row's `gitCommonDir` is never compared) and `exit_confirm` (a writable retry waits for the previous writer's exit confirmation). Only those three counting reasons time out; the sweep classifies before it evaluates timeouts. A reason transition writes one `worker_waiting` event `{ workerUuid, executorAgentUuid, attempt, waitReason, seq }`; the run-level `no_capable_daemon` event (now with `executorAgentUuid`) is written only when a main-agent worker waits `executor_offline`. A read-only retry prefers its last place, otherwise moves to the executor's other capable connection (an explicit instance pin always wins) and logs `worker_place_changed { workerUuid, attempt, from, to }`. The run list / summary DTO carries `waitingCounts` (per reason) and `attentionCount` (queued workers never count).
+
+**Candidate pool cap.** At most 50 agents, the main agent included, checked after de-duplication on every path (propose incl. the Team default pool, update, start, confirm, launch, request); an oversized pool is rejected `invalid_plan`, never truncated. Raw `candidateAgentUuids` lists accept up to 200 entries.
+
+**Re-confirmation.** `plan_updated` events carry `executorChanges: [{ workerKey, workerIndex, goal, from, to }]` (`workerKey` = the worker's persisted `planKey`, exposed on the worker DTO), `poolAdded` and `escalationKeys` (`executor_changed | delegate_added | pool_added | mode | limits | budget`). Workers are matched by identity (goal + kind, then position + kind), so a pure reorder is not an escalation.
+
+**Read-only HEAD drift.** A read-only plan may carry `baseSha` (7-40 hex). The daemon reports the runtime cwd's HEAD as `startHead` in a read-only ack; a mismatch with `baseSha` records `readonly_head_mismatch { workerUuid, attempt, executorAgentUuid, expected, actual }`, and without `baseSha` two or more distinct HEADs record `readonly_head_divergence { heads: [{ head, workerUuids }] }`. Warnings only: listed in the completion wake, never failing the worker.
+
+**Executor worktree cleanup.** After a writable run is finalised (by the main agent or automatically) the server sends the one-way control command `swarm_cleanup { entityType: "swarm_run", entityUuid: runUuid }` to the online capable connections, on the worker's host, of every executor that ran a branched worker (the main agent included; executors revoked for the run are excluded). The daemon runs its per-run worktree cleanup (merged, clean, unlocked trees only), never interrupts, and re-reports a removal whose report failed on the next pass. Restart cleanup remains the fallback; older daemons ignore the command. Retries reuse the worker's executor. Each delegated dispatch logs a `swarm_delegation_dispatched` event `{ initiatorAgentUuid, executorAgentUuid, connectionUuid, executionHost, executionCwd }`.
 
 **Credential checks and revocation.** `validateWorkerToken` re-checks every worker request. Besides the phase-1 stale reasons (`revoked`, `expired`, `superseded`, `worker_terminal`, `run_not_running`, `worker_missing`, `agent_ineligible`) it adds two:
 
@@ -2148,7 +2158,9 @@ Dispatch resolves each worker's place from its executor's connections. A delegat
 
 A stale token gets 401, and the reason is recorded in a metadata-only `delivery_rejected_stale` run event. The four worker tools authenticate through this check, so a worker can no longer read or deliver once access is lost.
 
-`revokeForExecutor` runs in the same transaction as the triggering change. For every non-terminal worker of a running run that it matches, it:
+Revoking even one API key revokes the agent for runs created at or before the revocation, including runs for which it is the main agent. Worker credentials and dispatch check both agents before cleanup finishes. Project access is checked live. Deleting a project (including through group deletion) queues interrupts for dispatched attempts without confirmed exits; a reconnecting daemon receives them on the original connection until acknowledged or expired. Unmerged worktrees are not deleted.
+
+The triggering transaction persists a revocation record. A separate idempotent transaction processes it after commit, and the sweeper retries on failure. For a requested run the candidate is removed; for a pending plan the assignment stays but must be replaced before confirmation. Revoking the main agent cancels both earlier stages. For each matching live worker, cleanup:
 
 1. fails the worker `executor_revoked` (non-retryable, never reassigned) and ends its live attempt;
 2. revokes and scrubs the attempt's credential;
@@ -2156,7 +2168,7 @@ A stale token gets 401, and the reason is recorded in a metadata-only `delivery_
 4. writes an `executor_revoked` run event with `{ source }`;
 5. after commit, interrupts the attempts and delivers the completion wake if that completes the run.
 
-Accepted deliveries are kept.
+Accepted deliveries are kept, including succeeded writable workers in aggregation: an unmerged branch may still need owner authorisation. If the main agent is revoked, its delegates also stop and the run is auto-finalized.
 
 **Retained revoked branches (merge path).** A `revokedBranch` worker is merged only through three server-enforced steps:
 
@@ -2333,7 +2345,9 @@ Removal from a Chorus Team is **not** a source.
 
 **Input**: none
 
-**Output**: Worker context JSON
+**Output**: Worker context JSON. The worker context (REST and MCP) includes a server-asserted `identity`: main agent and executor UUIDs and names, `delegated`, raw `kind`, `effectiveKind`, `executorSource` and `recommendReason`. The executor comes from the authenticated attempt, not from the prompt.
+
+Read-only does not guarantee code or test execution. Claude restricted and tool-denylist attempts report `none`; Codex read-only reports `restricted` (no network); credential-only reports `unrestricted`. An older daemon is `unconfirmed`. Report tests you could not execute as **not run**, never passed.
 
 ### chorus_swarm_heartbeat
 

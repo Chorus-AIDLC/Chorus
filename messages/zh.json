@@ -37,18 +37,18 @@
     "invalid": "请检查成员权限和项目访问权，输入已保留。",
     "denied": "你已无权执行此操作，输入已保留。",
     "stale": "预览已失效或过期，未进行任何重新分配。请重新预览后确认。",
-    "warning": "上次交接对象：{name}。现有归属保持不变；如需修复，请明确选择负责人并确认新的交接预览。",
+    "warning": "上次交接对象：{name}。现有归属保持不变；如需修复，请明确选择牵头人并确认新的交接预览。",
     "deletedAgent": "已删除的 Agent",
     "warningReasons": {
-      "removed_from_lead": "该 Agent 已不在负责人角色中，即使已有其他合格负责人，也不会自动交接。",
-      "ineligible": "该负责人已不具备所需权限或项目访问权。",
-      "deleted": "上次的负责人已删除。"
+      "removed_from_lead": "该 Agent 已不在牵头人角色中，即使已有其他合格牵头人，也不会自动交接。",
+      "ineligible": "该牵头人已不具备所需权限或项目访问权。",
+      "deleted": "上次的牵头人已删除。"
     },
     "handoff": "显式交接 Idea",
-    "handoffDescription": "选择一名合格负责人（允许离线），预览当前分配给你或你的 Agent 的未完成 Idea。不包含未分配或他人的 Idea，Task、会话及进行中的工作保持不变。",
+    "handoffDescription": "选择一名合格牵头人（允许离线），预览当前分配给你或你的 Agent 的未完成 Idea。不包含未分配或他人的 Idea，Task、会话及进行中的工作保持不变。",
     "viewer": "查看者可配置个人团队，但交接 Idea 需要项目编辑者权限。",
-    "chooseLead": "明确选择一名负责人…",
-    "noLead": "暂无负责人，请手动分配或更新团队。",
+    "chooseLead": "明确选择一名牵头人…",
+    "noLead": "暂无牵头人，请手动分配或更新团队。",
     "saveFirst": "请先保存团队修改，再预览交接。",
     "preview": "预览交接",
     "refreshPreview": "刷新预览",
@@ -935,7 +935,7 @@
       "loadingEditor": "正在刷新成员和你的 Agent…",
       "retry": "重试",
       "emptyTitle": "暂无团队",
-      "emptyDescription": "创建一个包含产品、开发、评审和负责人职责的私有模板，各角色可以暂不添加成员。",
+      "emptyDescription": "创建一个包含产品、开发、评审和牵头人职责的私有模板，各角色可以暂不添加成员。",
       "noAgents": "你还没有 Agent。可以先保存空团队，或前往设置创建 Agent。",
       "manageAgents": "前往设置管理你的 Agent",
       "confirmDeleteTitle": "删除此团队？",
@@ -951,7 +951,7 @@
       "roles": {
         "product": {
           "name": "产品",
-          "description": "细化 Idea，撰写提案和文档；管理员确认由负责人处理。"
+          "description": "细化 Idea，撰写提案和文档；管理员确认由牵头人处理。"
         },
         "development": {
           "name": "开发",
@@ -962,12 +962,12 @@
           "description": "提供独立的评审结论评论；实际评论仍需项目编辑者权限。"
         },
         "lead": {
-          "name": "负责人",
+          "name": "牵头人",
           "description": "分配和确认 Idea，委派任务，审核提案和任务，并撰写完成报告。"
         },
         "worker": {
-          "name": "执行者",
-          "description": "为主 Agent 运行 swarm worker。不参与编排、产品、评审或交接路由，只需五个读权限。"
+          "name": "Swarm 执行",
+          "description": "为主 Agent 运行 Swarm 工作者。不参与编排、产品、评审或交接路由，只需五个读权限。"
         }
       }
     },
@@ -1209,8 +1209,8 @@
       "report_created": "新报告",
       "pending_digest": "每日待处理摘要",
       "swarm_run_completed": "Swarm 运行已结束",
-      "swarm_request_cancelled": "集群请求已取消",
-      "swarm_run_auto_finalized": "集群运行已自动结束"
+      "swarm_request_cancelled": "Swarm 请求已取消",
+      "swarm_run_auto_finalized": "Swarm 运行已自动结束"
     },
     "preferences": {
       "title": "通知偏好",
@@ -2654,11 +2654,28 @@
     }
   },
   "swarm": {
+    "execution": {
+      "plan": "只读模式下不保证能运行代码或测试。请另行安排验证。",
+      "label": "代码执行能力",
+      "level": {
+        "none": "无法运行代码",
+        "restricted": "受限（只读沙箱）",
+        "unrestricted": "不受限制",
+        "unconfirmed": "未确认"
+      },
+      "note": {
+        "none": "此工作者无法运行代码。报告中的测试并非由它执行。",
+        "restricted": "此工作者在只读沙箱中运行，执行能力受限。Chorus 未独立验证其报告中的测试结果。",
+        "unconfirmed": "执行能力尚未确认。Chorus 未独立验证测试结果。"
+      },
+      "executorRevoked": "{name} 已失去工作者 {workers} 的执行权限。",
+      "candidateRevoked": "已从候选列表移除 {name}。"
+    },
     "useSwarm": "使用 Swarm",
     "loading": "加载中…",
     "none": "—",
     "sep": " · ",
-    "theAgent": "智能体",
+    "theAgent": "主 Agent",
     "aWorker": "某个工作者",
     "workerLabel": "工作者 {index}",
     "targetType": {
@@ -2671,7 +2688,7 @@
       "writable": "可写"
     },
     "health": {
-      "waiting_agent": "等待智能体",
+      "waiting_agent": "等待主 Agent",
       "needs_confirmation": "需要你确认",
       "running": "运行中",
       "attention": "需要关注",
@@ -2691,9 +2708,12 @@
     },
     "attention": {
       "stalled": "已停止响应。如果没有恢复，Chorus 会自动重试。",
-      "offline": "它所在的电脑已离线。重新连接后会继续工作。",
-      "waiting_daemon": "正在等待一台空闲的智能体电脑接手。",
-      "retrying": "上一次尝试提前结束，正在重试。"
+      "offline": "{executor} 的守护进程已离线，重新连接后会继续工作。",
+      "waiting_daemon": "正在等待 {executor} 的守护进程接手。",
+      "retrying": "上一次尝试提前结束，正在重试。",
+      "executor_offline": "{executor} 的守护进程已离线。守护进程重新连接后会派发。",
+      "main_place_pending": "正在等待主 Agent 的守护进程，之后才能在同一仓库中开始。",
+      "exit_confirm": "正在等待上一次尝试退出，然后重试。"
     },
     "attemptStatus": {
       "dispatched": "已派发",
@@ -2737,12 +2757,17 @@
       "attempt_lost": "尝试丢失",
       "attempt_timed_out": "尝试超时",
       "request_created": "已提交目标",
-      "launched": "智能体已启动",
+      "launched": "Agent 已启动",
+      "candidate_revoked": "已移除候选 Agent",
       "executor_revoked": "执行 Agent 被撤销",
       "swarm_delegation_dispatched": "已委派",
       "revoked_merge_authorized": "已允许合并撤销分支",
       "revoked_branch_head": "保留分支已核实",
-      "revoked_branch_unverified": "保留分支未通过核实"
+      "revoked_branch_unverified": "保留分支未通过核实",
+      "worker_waiting": "等待中",
+      "worker_place_changed": "工作者已迁移",
+      "readonly_head_mismatch": "提交不一致",
+      "readonly_head_divergence": "工作者读取的提交不同"
     },
     "eligibility": {
       "checking": "正在检查是否可以使用 Swarm…",
@@ -2758,7 +2783,7 @@
       "generic": "Swarm 请求失败",
       "stale_plan_version": "打开后计划已发生变化",
       "target_not_actionable": "目标已关闭或已完成",
-      "no_agent_owner": "目标没有 Agent 负责人",
+      "no_agent_owner": "请先为此目标分配主 Agent。",
       "invalid_plan": "计划无效",
       "idempotency_conflict": "该请求已被另一个运行使用",
       "forbidden": "你无权执行此操作",
@@ -2770,10 +2795,10 @@
       "no_capable_daemon": "主 Agent 当前没有在线的、支持 Swarm 的守护进程",
       "no_root_idea": "该目标未关联到 Idea",
       "unauthorized": "会话已过期，请重新登录",
-      "executor_not_same_owner": "worker 只能在与主 Agent 同一所有者的 Agent 上运行。",
+      "executor_not_same_owner": "工作者只能在与主 Agent 同一所有者的 Agent 上运行。",
       "executor_not_in_pool": "该 Agent 不在此运行的 Agent 池中。",
       "executor_ineligible": "该 Agent 无法在此运行（没有项目权限，或其所有者已停用）。",
-      "revoked_merge_unconfirmed": "此 worker 的执行 Agent 已被撤销，保留的分支需所有者允许后才能合并。",
+      "revoked_merge_unconfirmed": "此工作者的执行 Agent 已被撤销，保留的分支需所有者允许后才能合并。",
       "revoked_branch_unverified": "保留的分支还没有已核实的提交（或提交已变化）。请等待执行 Agent 的守护进程上报后再审查。",
       "revoked_merge_unauthorized": "所有者尚未允许按已核实的提交合并此保留分支。"
     },
@@ -2782,7 +2807,8 @@
       "activeProgress": "Swarm · {health} {done}/{total}",
       "startAnother": "再启动一个 Swarm",
       "more": "更多 Swarm 操作",
-      "disabledSuffix": " — {reason}"
+      "disabledSuffix": " — {reason}",
+      "runsUnavailable": "无法检查该条目是否已有正在运行的 Swarm"
     },
     "section": {
       "title": "Swarm",
@@ -2790,20 +2816,21 @@
       "tokens": "{tokens} 个 Token",
       "more": "Swarm 操作",
       "showAll": "显示全部（{count}）",
-      "showFewer": "收起"
+      "showFewer": "收起",
+      "attention": "{count} 个需要关注"
     },
     "request": {
       "goal": "希望 Swarm 做什么？",
       "goalLabel": "目标",
-      "goalPlaceholder": "描述你想要的结果。智能体会把它拆分成并行的工作。",
+      "goalPlaceholder": "描述你想要的结果。主 Agent 会将目标拆分为并行工作。",
       "tier": "预算",
       "usd": "${usd}",
       "noCap": "不设上限",
       "tierWithAmount": "{tier} · {amount}",
-      "hint": "由智能体决定如何拆分工作、使用多少个工作者（最多 {maxWorkers} 个），以及是否修改代码。你可以随时取消。",
+      "hint": "由 Agent 决定如何拆分工作、使用多少个工作者（最多 {maxWorkers} 个），以及是否修改代码。你可以随时取消。",
       "planYourself": "自己制定计划",
-      "submitted": "Swarm 请求已发送给智能体",
-      "waitingHint": "智能体会把目标拆分成并行工作，并在预算内启动。",
+      "submitted": "Swarm 请求已发送给主 Agent",
+      "waitingHint": "Agent 会把目标拆分成并行工作，并在预算内启动。",
       "tiers": {
         "small": "小",
         "medium": "中",
@@ -2815,13 +2842,13 @@
       "title": "启动 Swarm",
       "description": "作用于{target}“{title}”",
       "confirmTitle": "审阅 Swarm 计划",
-      "confirmDescription": "智能体提出了这个计划。确认后即开始运行。",
-      "noCapableDaemon": "目前没有能运行 Swarm 的智能体电脑在线。你仍可以启动；工作者会等待有电脑连接。",
-      "writableUnavailable": "目前只能运行只读 Swarm：智能体的电脑不允许工作者修改代码。",
+      "confirmDescription": "Agent 提出了这个计划。确认后即开始运行。",
+      "noCapableDaemon": "目前没有能运行 Swarm 的守护进程在线。你仍可以启动，工作者会等待守护进程连接。",
+      "writableUnavailable": "目前只能运行只读 Swarm：守护进程不允许工作者修改代码。",
       "mode": "工作者可以",
       "modeHint": {
         "readonly": "工作者读取代码库并汇报结论，不会修改文件。",
-        "writable": "每个工作者在自己的分支上修改代码，范围限于其文件范围。"
+        "writable": "每个工作者在自己的分支和文件范围内修改。主 Agent 在结束运行前在其机器上合并已验证的提交。发生冲突的分支会保留并报告。"
       },
       "workers": "{count} 个工作者",
       "addWorker": "添加工作者",
@@ -2854,10 +2881,24 @@
       "start": "启动 Swarm",
       "confirm": "确认并启动",
       "cancelPlan": "取消计划",
+      "cancelStale": "计划已发生变化（可能已被他人确认），因此未取消。请重新查看。",
+      "eventsBehind": "计划历史未完整加载，可能缺少需要重新确认的变更。请先重试再确认。",
       "close": "关闭",
       "started": "Swarm 已启动",
       "confirmed": "Swarm 计划已确认",
-      "cancelled": "Swarm 计划已取消"
+      "cancelled": "Swarm 计划已取消",
+      "reconfirm": {
+        "title": "此计划在上次确认后已更改。运行前需要重新确认。",
+        "change": "{worker}：{from} → {to}",
+        "removed": "{worker}（已移除）：{from} → {to}",
+        "poolAdded": "新增候选 Agent：{agents}",
+        "escalation": {
+          "mode": "工作者现在可以修改代码",
+          "limits": "上限已提高",
+          "budget": "预算已提高"
+        },
+        "stale": "计划已更改。请在确认前重新审阅。"
+      }
     },
     "planSummary": {
       "workerCount": "{count} 个工作者",
@@ -2870,7 +2911,7 @@
       "usdEnforced": "强制执行",
       "usdEstimate": "估算",
       "usdEnforcedHint": "费用上限会被强制执行；每次尝试最多可能超出一次模型调用。",
-      "usdEstimateHint": "该智能体无法强制执行费用上限，因此金额只是估算。",
+      "usdEstimateHint": "该 Agent 无法强制执行费用上限，因此金额只是估算。",
       "limits": "每次尝试 {timeout} · 每个工作者 {attempts} 次尝试 · 最多等待电脑 {wait}",
       "baseSha": "起始提交"
     },
@@ -2893,9 +2934,12 @@
     "callout": {
       "attention": {
         "stalled": "{worker} 已停止响应。Chorus 会自动重试。",
-        "offline": "{worker} 所在的电脑已离线。电脑重新连接后会继续。",
-        "waiting_daemon": "{worker} 正在等待一台空闲的智能体电脑。",
-        "retrying": "{worker} 提前结束，正在重试。"
+        "offline": "{worker} 正在等待 {executor} 的守护进程重新连接。",
+        "waiting_daemon": "{worker} 正在等待 {executor} 的守护进程接手。",
+        "retrying": "{worker} 提前结束，正在重试。",
+        "executor_offline": "{worker} 正在等待 {executor} 的守护进程重新连接。",
+        "main_place_pending": "{worker} 正在等待主 Agent 的守护进程。",
+        "exit_confirm": "{worker} 正在等待上一次尝试退出。"
       },
       "needsConfirmation": "{agent} 提出了一个包含 {count} 个工作者的计划。审阅后即可启动 Swarm。",
       "doneWithFailures": "有 {count} 个工作者未完成。其他结果见下方。",
@@ -2909,7 +2953,7 @@
     },
     "result": {
       "summary": "总结",
-      "noSummary": "智能体没有为这个 Swarm 写总结。",
+      "noSummary": "Agent 没有为这个 Swarm 写总结。",
       "copy": "复制总结",
       "copied": "总结已复制",
       "copyFailed": "无法复制总结",
@@ -2920,7 +2964,9 @@
       "retained": "已保留 {count} 个工作者分支供你审阅",
       "outputs": "工作者输出",
       "cancelled": "这个 Swarm 已被取消。",
-      "cancelledBecause": "已取消：{reason}"
+      "cancelledBecause": "已取消：{reason}",
+      "eventsUnavailable": "无法加载此运行的活动记录，结束运行的详情可能不完整。",
+      "eventsIncomplete": "此运行的活动记录只加载了一部分，结束运行的详情可能不完整。"
     },
     "progress": {
       "waiting": "等待 {agent} 制定计划",
@@ -3004,11 +3050,11 @@
     },
     "activity": {
       "request_created": "已请求 Swarm",
-      "launched": "智能体已规划工作并启动 Swarm",
+      "launched": "Agent 已规划工作并启动 Swarm",
       "confirmed": "计划已确认",
       "retry": "{worker} 正在重试",
       "heartbeat_stalled": "{worker} 停止响应",
-      "no_capable_daemon": "暂时没有智能体电脑能接手工作",
+      "no_capable_daemon": "暂时没有守护进程能接手工作",
       "budget_warning": "Swarm 接近预算上限",
       "worker_succeeded": "{worker} 已完成",
       "worker_failed": "{worker} 未完成",
@@ -3017,14 +3063,17 @@
       "attempt_timed_out": "{worker} 超时",
       "conflict": "{worker} 的变更无法合并",
       "worktree_retained": "{worker} 的分支已保留供审阅",
-      "completed": "所有工作者已完成，智能体正在审阅结果",
-      "finalized": "智能体已写出最终结果",
+      "completed": "所有工作者已完成，Agent 正在审阅结果",
+      "finalized": "Agent 已写出最终结果",
       "cancelled": "Swarm 已取消",
       "withReason": "{text}：{reason}",
       "executor_revoked": "{worker} 的执行 Agent 失去了权限",
       "revoked_merge_authorized": "所有者允许合并 {worker} 保留的分支",
       "revoked_branch_head": "守护进程已核实 {worker} 保留分支的最终提交",
-      "revoked_branch_unverified": "守护进程无法核实 {worker} 的保留分支"
+      "revoked_branch_unverified": "守护进程无法核实 {worker} 的保留分支",
+      "worker_place_changed": "{worker} 已迁移到其执行 Agent 的另一个工作目录",
+      "readonly_head_mismatch": "{worker} 读取的提交与计划的基准提交不同",
+      "readonly_head_divergence": "各工作者读取的提交不同"
     },
     "cancel": {
       "run": "取消运行",
@@ -3038,9 +3087,9 @@
       "runDone": "Swarm 运行已取消",
       "workerDone": "工作者已取消",
       "request": "取消请求",
-      "requestTitle": "取消这个集群请求？",
-      "requestDescription": "主智能体将不会规划或启动它。目前还没有任何运行。",
-      "requestDone": "集群请求已取消"
+      "requestTitle": "取消这个 Swarm 请求？",
+      "requestDescription": "主 Agent 将不会规划或启动它。目前还没有任何运行。",
+      "requestDone": "Swarm 请求已取消"
     },
     "time": {
       "never": "从未",
@@ -3055,12 +3104,13 @@
     },
     "codes": {
       "reason": {
+        "main_agent_revoked": "主 Agent 已失去访问权限",
         "budget_exhausted": "预算已用完",
         "budget_exceeded": "超出预算",
         "attempts_exhausted": "重试次数已用完",
         "no_capable_daemon_timeout": "在时限内没有可用的 daemon 上线",
         "run_cancelled": "run 已取消",
-        "worker_cancelled": "worker 已取消",
+        "worker_cancelled": "工作者已取消",
         "cancelled_from_pending": "确认前已取消",
         "target_not_actionable": "目标已不可操作",
         "deadline_exceeded": "已过截止时间",
@@ -3078,8 +3128,8 @@
         "user": "被用户停止",
         "crash": "进程崩溃",
         "user_cancelled": "被用户取消",
-        "agent_cancelled": "被智能体取消",
-        "declined_by_agent": "智能体拒绝了该请求",
+        "agent_cancelled": "被 Agent 取消",
+        "declined_by_agent": "主 Agent 拒绝了此请求。",
         "request_expired": "请求未在 24 小时内启动",
         "plan_expired": "计划在 7 天内未被确认",
         "queue_stalled": "守护进程已接收但从未启动",
@@ -3089,8 +3139,9 @@
         "writable_requires_yolo": "守护进程运行在 chorus 模式（仅只读）；可写运行需要 yolo 模式的守护进程",
         "executor_revoked": "执行 Agent 的权限已被撤销",
         "executor_repo_mismatch": "执行 Agent 不在主 Agent 的代码仓库上",
-        "no_capable_daemon": "没有可用的 Agent 电脑",
-        "project_access_lost": "已失去项目权限"
+        "no_capable_daemon": "没有可用的守护进程",
+        "project_access_lost": "已失去项目权限",
+        "owner_changed": "条目的主 Agent 已变更"
       },
       "worktree": {
         "active": "使用中",
@@ -3122,7 +3173,7 @@
     "sessionLink": {
       "partOf": "所属 Swarm：{goal}"
     },
-    "theAgentSubject": "智能体",
+    "theAgentSubject": "主 Agent",
     "executor": {
       "label": "执行 Agent",
       "unknown": "未知 Agent",
@@ -3132,30 +3183,29 @@
         "review": "评审"
       },
       "source": {
-        "plan": "指定",
+        "plan": "计划指定",
         "recommended": "推荐",
         "default": "默认"
       },
       "enforcement": "只读：{readonly} · 预算：{budget}",
       "enforcementPending": "开始运行后显示约束级别",
-      "reconfirm": "此版本计划更换了执行 Agent，运行前需要重新确认。",
       "enforcementWritable": "可写 · 预算：{budget}",
       "teamRole": "Team 角色",
-      "kindLabel": "Worker 类型"
+      "kindLabel": "工作类型"
     },
     "agents": {
       "title": "Agent",
-      "hint": "worker 可在所选 Agent 上运行。负责人始终包含在内。",
+      "hint": "默认选中 Team 的 Swarm 执行成员，推荐的 Agent 仅高亮显示。主 Agent 始终包含在内。",
       "selected": "已选 {count} 个 Agent",
       "loading": "正在加载你的 Agent…",
-      "teamPaused": "此想法的 Team 已暂停，所有 worker 由负责人运行。",
+      "teamPaused": "此想法的 Team 已暂停，所有工作者均由主 Agent 运行。",
       "group": {
-        "assignee": "负责人",
-        "worker": "Team · 执行者",
+        "worker": "Team · Swarm 执行",
         "development": "Team · 开发",
         "review": "Team · 评审",
         "product": "Team · 产品",
-        "other": "你的其他 Agent"
+        "other": "你的其他 Agent",
+        "main": "主 Agent"
       },
       "online": "在线",
       "offline": "离线",
@@ -3166,7 +3216,7 @@
       "reason": {
         "ineligible": "无法在此运行：没有项目权限，或其所有者已停用",
         "offline": "离线：启动此 Agent 的守护进程后才能选择",
-        "not_capable": "其守护进程无法以此模式运行 swarm worker"
+        "not_capable": "其守护进程无法以此模式运行 Swarm 工作者"
       }
     },
     "diagnostic": {
@@ -3175,21 +3225,60 @@
       "signal": "信号 {signal}"
     },
     "revoked": {
-      "title": "执行 Agent 权限被撤销后保留的分支",
-      "description": "执行 Agent 已在 {branch} 上开始工作，随后失去了权限。分支和工作树已保留，除非所有者允许，否则不会合并。",
+      "title": "是否合并已撤销权限的 {executor} 所做的工作？",
+      "description": "{executor} 在 {branch} 上处理 {worker} 期间失去了权限，此分支上的工作可能并不完整。主 Agent 在结束运行前照常处理其他分支。除非你（主 Agent 的所有者）授权合并，否则此分支仅会保留。",
       "merge": "允许合并",
-      "confirmTitle": "允许合并此分支？",
-      "confirmDescription": "主 Agent 在完成运行时将被允许合并 {worker} 的 {branch} 上的提交 {sha}，且只能合并这一个提交。这些工作由之后被撤销权限的执行 Agent 完成，请先审查。",
-      "keep": "保持不合并",
-      "confirmed": "已允许合并，主 Agent 会在完成运行时合并该提交。",
+      "confirmTitle": "是否合并已撤销权限的 {executor} 所做的工作？",
+      "confirmDescription": "授权后，主 Agent 仅可在结束运行前合并已验证的提交 {sha}，不包括此分支后续提交。授权不可撤销，请先审查变更。",
+      "keep": "不合并（保留分支）",
+      "confirmed": "已授权合并此提交。主 Agent 可在结束运行前在其机器上完成合并。",
       "confirmedBadge": "已允许合并",
       "ownerOnly": "只有主 Agent 的所有者可以允许此合并。",
       "closed": "此运行已无法再合并分支。",
-      "finalizeNote": "允许合并不会立即合并任何内容：主 Agent 会在完成运行时自行合并被允许的提交。",
+      "finalizeNote": "授权本身不会合并提交，只允许主 Agent 在结束运行前在其机器上合并这一指定提交。",
       "verifiedSha": "已核实的提交：{sha}",
       "pending": "正在等待执行 Agent 的守护进程上报该分支的最终提交，核实后才能允许合并。",
       "noCommits": "该分支在运行的基准提交之后没有新提交，无需合并。"
-    }
+    },
+    "wait": {
+      "label": "等待中",
+      "queued": "排队中",
+      "executor_offline": "正在等待 {executor} 的守护进程",
+      "main_place_pending": "正在等待主 Agent",
+      "exit_confirm": "正在等待上一次尝试退出",
+      "unknown": "等待中"
+    },
+    "headDrift": {
+      "mismatch": "读取的提交为 {actual}，但计划基于 {expected}。",
+      "divergence": "各工作者读取的提交不同：{heads}",
+      "divergenceItem": "{head}（{workers}）"
+    },
+    "poolCap": {
+      "reached": "每个 Swarm 最多 {max} 个 Agent（含主 Agent）。请先取消选择一个再添加。"
+    },
+    "ux": {
+      "retry": "重试",
+      "assign": "分配 Agent",
+      "emptyPool": "暂无其他可用的 Agent，所有工作者均由主 Agent 运行。",
+      "agentsSettings": "Agent 设置",
+      "teamSettings": "Team 设置",
+      "goalWritable": "如果计划需要写入，只会使用能写入此仓库的 Agent。",
+      "poolError": "无法加载 Agent。可重试或使用默认候选池。",
+      "poolCap": "选择的 Agent 过多，上限为 {max}。",
+      "candidatePool": "候选池：{pool}",
+      "poolDefault": "默认",
+      "summarising": "所有工作者均已结束。主 Agent 正在汇总并审查待合并的变更。",
+      "autoFinalized": "主 Agent 未在 24 小时内结束运行，Chorus 已自动结束运行，未记录任何合并。合并发生在主 Agent 的机器上；请检查仓库，以确认其离线前是否已合并变更。",
+      "declined": "主 Agent 拒绝了请求：{reason}",
+      "conflictNext": "请审查保留的分支并在仓库中解决冲突。",
+      "retainedOn": "保留在 {executor} 的机器上，不会自动删除。",
+      "more": "另有 {count} 个",
+      "mainOffline": "主 Agent 已离线，将在其守护进程重新连接后规划。",
+      "session": "打开会话",
+      "cancelPlan": "取消此计划？工作者将不会启动。",
+      "keepHint": "如果不合并，运行结束后分支和工作树会留在执行 Agent 的机器上，供你自行审查。"
+    },
+    "labelValue": "{label}：{value}"
   },
   "ideaTeamSection": {
     "title": "Team",

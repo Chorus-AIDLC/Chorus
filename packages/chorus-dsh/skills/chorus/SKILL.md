@@ -208,6 +208,12 @@ Chorus renders the link as a compact citation: hover or keyboard focus reveals t
 
 ### Swarm Runs
 
+The worker context (REST and MCP) includes a server-asserted `identity`: main agent and executor UUIDs and names, `delegated`, raw `kind`, `effectiveKind`, `executorSource` and `recommendReason`. The executor comes from the authenticated attempt, not from the prompt.
+
+Read-only does not guarantee code or test execution. Claude restricted and tool-denylist attempts report `none`; Codex read-only reports `restricted` (no network); credential-only reports `unrestricted`. An older daemon is `unconfirmed`. Report tests you could not execute as **not run**, never passed.
+
+Revoking even one API key revokes the agent for runs created at or before the revocation, including runs for which it is the main agent. Worker credentials and dispatch check both agents before cleanup finishes. Project access is checked live. Deleting a project (including through group deletion) queues interrupts for dispatched attempts without confirmed exits; a reconnecting daemon receives them on the original connection until acknowledged or expired. Unmerged worktrees are not deleted.
+
 Three terms that are easy to confuse:
 
 | Term | Meaning |

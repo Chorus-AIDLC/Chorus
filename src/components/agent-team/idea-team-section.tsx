@@ -18,13 +18,14 @@ import { AGENT_TEAM_ROLES } from "@/lib/agent-team-roles";
 import { useRealtimeEntityTypeEvent } from "@/contexts/realtime-context";
 import type { IdeaTeamContextDto } from "@/types/idea-team";
 import { fetchIdeaTeamContext } from "@/components/swarm/swarm-client";
-import { SWARM_PILL } from "@/components/swarm/swarm-status";
+import { Users } from "lucide-react";
+import { SWARM_TONE } from "@/components/swarm/swarm-status";
 import { roleIcons } from "./role-icons";
 
 const STATE_PILL: Record<"active" | "paused" | "unmanaged", string> = {
-  active: SWARM_PILL.GREEN,
-  paused: SWARM_PILL.AMBER,
-  unmanaged: SWARM_PILL.GREY,
+  active: SWARM_TONE.running.pill,
+  paused: SWARM_TONE.attention.pill,
+  unmanaged: SWARM_TONE.queued.pill,
 };
 
 export function IdeaTeamSection({ ideaUuid }: { ideaUuid: string }) {
@@ -60,6 +61,7 @@ export function IdeaTeamSection({ ideaUuid }: { ideaUuid: string }) {
   return (
     <section className="mt-5" data-testid="idea-team-section">
       <div className="flex items-center gap-2">
+        <Users className="size-4 text-muted-foreground" aria-hidden />
         <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t("title")}</span>
         <Badge className={cn("text-[10px]", STATE_PILL[state])} data-testid="idea-team-state" data-state={state}>
           {t(`state.${state}`)}

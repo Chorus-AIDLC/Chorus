@@ -17,6 +17,7 @@
 // Every event writer here holds the run lock (`lockRun`), so `appendEvent`'s dedupe check
 // is race-free; the stale-token audit (swarm-credential.service) does the same.
 
+import { isRevokedForRun, revocationForRun, sweepRevocations, resendPendingStops, terminateWorkerForRevocation } from "./swarm-revocation.service";
 import { prisma } from "@/lib/prisma";
 import { controlEventName, eventBus, type ControlEvent } from "@/lib/event-bus";
 import logger from "@/lib/logger";
@@ -31,6 +32,7 @@ import {
 } from "@/services/daemon-session.service";
 import { deliverTurnPing } from "@/services/daemon-instruction.service";
 import { SWARM_READONLY_ONLY_CAPABILITY, resolveSwarmCapableConnection } from "@/services/notification-turn";
+import { resolveSwarmCapableConnectionWith, resolveSwarmInstancePin } from "@/services/notification-turn";
 import { alignExpiryToDeadline, issue, revokeForAttempt, scrubAttemptTokens } from "@/services/swarm-credential.service";
 import { SWARM_WORKER_TRIGGER, type SwarmTurnPayload } from "@/services/swarm-turn-payload";
 import {
@@ -59,6 +61,11 @@ import {
   type SwarmAttemptRef,
   type Tx,
 } from "@/services/swarm-run.service";
+import {
+  DELEGATED_RETRY_GRACE_MS,
+  isCountingWaitReason,
+  type SwarmWaitReason,
+} from "@/services/swarm-run.types";
 import { buildSwarmDiagnostic, normalizeExitReason, type DaemonExitWakeError, type SwarmExitDiagnostic } from "@/lib/swarm-diagnostic";
 import { composeSwarmWorkerPrompt } from "../../cli/swarm-prompt.mjs";
 
@@ -86,6 +93,8 @@ export const SWARM_WORKER_CAPABILITY = "swarmWorker";
 export { SWARM_READONLY_ONLY_CAPABILITY };
 /** Control entity type of a swarm attempt (interrupt addressing). */
 export const SWARM_CONTROL_ENTITY = "swarm_worker";
+/** Control entity type of a whole swarm run (`swarm_cleanup` addressing, D9). */
+export const SWARM_RUN_CONTROL_ENTITY = "swarm_run";
 
 const READONLY_LEVELS = ["harness_sandbox", "tool_denylist", "credential_only"] as const;
 const BUDGET_LEVELS = ["harness_native", "probe", "advisory"] as const;
@@ -96,8 +105,9 @@ const ISOLATION_LEVELS = ["full", "best_effort"] as const;
 // HEAD that no longer descends from baseSha; every retry would find the same tree.
 // `writable_requires_yolo`: a chorus-mode daemon refused a writable attempt (it never
 // escalates its permissions); a retry on the same daemon is refused the same way.
-// add-swarm-cross-agent-delegation: `no_capable_daemon` (a delegated executor is offline —
-// it never waits), `executor_repo_mismatch` (a writable executor outside A's repository) and
+// add-swarm-cross-agent-delegation: `no_capable_daemon` (a delegated executor is offline at
+// its FIRST dispatch; a retry waits up to the 240 s grace instead — harden-swarm-dispatch-
+// resilience D2), `executor_repo_mismatch` (a writable executor outside A's repository) and
 // `executor_revoked` (the executor lost its authority) end the worker; a retry never
 // switches to another executor.
 export const NON_RETRYABLE_EXIT_REASONS = new Set([
@@ -120,6 +130,11 @@ interface ExecutionConnection {
    * the run had none: the dispatch fixes the run's place there too (A's workers follow it).
    */
   fixesRun?: { host: string; cwd: string | null };
+  /**
+   * harden-swarm-dispatch-resilience D3: a read-only retry moves off the worker's recorded
+   * place (`from`). The dispatch overwrites the worker's place and logs `worker_place_changed`.
+   */
+  relocates?: { host: string | null; cwd: string | null };
 }
 
 function runTx<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
@@ -154,6 +169,80 @@ export function interruptAttempts(_scope: { companyUuid: string; runUuid: string
   }
 }
 
+// ===== Executor worktree cleanup (harden-swarm-dispatch-resilience D9) =====
+
+/**
+ * The executors REVOKED for a run: never sent `swarm_cleanup` (their unmerged branches are
+ * retained revoked branches awaiting the owner, and their daemon usually cannot authenticate;
+ * they clean merged trees on their next startup pass). Backed by the
+ * revocation predicate of harden-swarm-revocation-identity (its D1, "revoked for the run");
+ * tests can override it through {@link setRevokedExecutorsForRun}.
+ */
+export type RevokedExecutorsForRun = (scope: { companyUuid: string; runUuid: string }) => Promise<ReadonlySet<string>> | ReadonlySet<string>;
+
+/** Default: harden-swarm-revocation-identity D1 — an executor whose agent/owner revocation covers this run. */
+const REVOKED_FOR_RUN: RevokedExecutorsForRun = async ({ companyUuid, runUuid }) => {
+  const run = await prisma.swarmRun.findFirst({ where: { uuid: runUuid, companyUuid }, select: { createdAt: true } });
+  if (!run) return new Set<string>();
+  const executors = await prisma.swarmWorker.findMany({ where: { runUuid, companyUuid }, select: { executorAgentUuid: true }, distinct: ["executorAgentUuid"] });
+  const revoked = new Set<string>();
+  for (const { executorAgentUuid } of executors) {
+    if (await isRevokedForRun({ companyUuid, agentUuid: executorAgentUuid, runCreatedAt: run.createdAt, runUuid })) revoked.add(executorAgentUuid);
+  }
+  return revoked;
+};
+let revokedExecutorsForRun: RevokedExecutorsForRun = REVOKED_FOR_RUN;
+
+/** Test seam: override the predicate; `null` restores the real revocation predicate. */
+export function setRevokedExecutorsForRun(predicate: RevokedExecutorsForRun | null): void {
+  revokedExecutorsForRun = predicate ?? REVOKED_FOR_RUN;
+}
+
+/**
+ * After a writable run's finalize (main agent or automatic) committed: send `swarm_cleanup`
+ * for the run to the ONLINE `swarmWorker` connections, on the worker's execution host, of every
+ * executor that ran a worker with a branch — the main agent included — except executors revoked
+ * for the run. Best-effort and idempotent: offline connections are skipped (restart cleanup is
+ * the fallback) and nothing is thrown. Returns the connections signalled.
+ */
+export async function notifyExecutorCleanup(scope: { companyUuid: string; runUuid: string }, now: Date = new Date()): Promise<string[]> {
+  const sent: string[] = [];
+  try {
+    const run = await prisma.swarmRun.findFirst({ where: { uuid: scope.runUuid, companyUuid: scope.companyUuid } });
+    if (!run || run.mode !== "writable") return sent;
+    const workers = await prisma.swarmWorker.findMany({
+      where: { runUuid: run.uuid, companyUuid: run.companyUuid, branch: { not: null } },
+      select: { executorAgentUuid: true, executionHost: true },
+    });
+    const revoked = await revokedExecutorsForRun({ companyUuid: run.companyUuid, runUuid: run.uuid });
+    const hostsOf = new Map<string, Set<string | null>>();
+    for (const worker of workers) {
+      if (revoked.has(worker.executorAgentUuid)) continue;
+      const hosts = hostsOf.get(worker.executorAgentUuid) ?? new Set<string | null>();
+      hosts.add(worker.executionHost ?? run.executionHost);
+      hostsOf.set(worker.executorAgentUuid, hosts);
+    }
+    for (const [agentUuid, hosts] of hostsOf) {
+      const rows = (await capableConnections(run, agentUuid)).filter(isOnline(now));
+      for (const row of rows) {
+        if (!hosts.has(row.host)) continue;
+        const event: ControlEvent = {
+          type: "control", command: "swarm_cleanup", targetConnectionUuid: row.uuid, entityType: SWARM_RUN_CONTROL_ENTITY, entityUuid: run.uuid,
+        };
+        try {
+          eventBus.emit(controlEventName(row.uuid), event);
+          sent.push(row.uuid);
+        } catch (error) {
+          dispatchLogger.warn({ err: error, runUuid: run.uuid, connectionUuid: row.uuid }, "Swarm cleanup control failed");
+        }
+      }
+    }
+  } catch (error) {
+    dispatchLogger.warn({ err: error, runUuid: scope.runUuid }, "Swarm executor cleanup notification failed");
+  }
+  return sent;
+}
+
 function attemptRef(attempt: AttemptRow): SwarmAttemptRef {
   return {
     uuid: attempt.uuid,
@@ -169,14 +258,21 @@ function attemptRef(attempt: AttemptRow): SwarmAttemptRef {
 /** A worker's execution place for this dispatch pass. */
 export type WorkerPlace =
   | { kind: "ready"; connection: ExecutionConnection }
-  /** The main agent's worker waits (phase-1 `dispatchWaitSec` semantics). */
-  | { kind: "wait" }
+  /**
+   * The worker waits (counting toward its dispatch wait): `executor_offline` — no capable
+   * connection of its executor (the main agent, or a delegate in retry grace);
+   * `main_place_pending` — a writable delegate waits for the main agent's online place.
+   */
+  | { kind: "wait"; reason: Extract<SwarmWaitReason, "executor_offline" | "main_place_pending"> }
   /** End the worker now with a non-retryable reason (never waits, never dispatches). */
   | { kind: "fail"; reason: WorkerPlaceFailure; detail?: Record<string, unknown> };
 
 export type WorkerPlaceFailure = "no_capable_daemon" | "executor_repo_mismatch" | "writable_requires_yolo";
 
-type PlaceWorker = Pick<WorkerRow, "executorAgentUuid" | "executionHost" | "executionCwd">;
+type PlaceWorker = Pick<WorkerRow, "executorAgentUuid" | "executionHost" | "executionCwd"> &
+  Partial<Pick<WorkerRow, "status" | "currentAttempt">>;
+
+const offlineWait: WorkerPlace = { kind: "wait", reason: "executor_offline" };
 
 interface ConnectionRow {
   uuid: string;
@@ -210,10 +306,22 @@ const readyOn = (row: Pick<ConnectionRow, "uuid" | "host" | "cwd">, fixes: boole
  */
 async function mainRepoReference(
   run: RunRow,
+  now: Date = new Date(),
 ): Promise<{ host: string; cwd: string | null; gitCommonDir: string | null; fixesRun: boolean } | null> {
   if (run.executionHost !== null) {
-    const [row] = await capableConnections(run, run.mainAgentUuid, { host: run.executionHost, cwd: run.executionCwd });
-    return { host: run.executionHost, cwd: run.executionCwd, gitCommonDir: gitCommonDirOf(row?.capabilities), fixesRun: false };
+    // harden-swarm-dispatch-resilience D5: the main agent's ONLINE capable row at the run's
+    // place, newest `lastSeenAt` first — never an offline row's possibly stale gitCommonDir.
+    // With none online the delegate waits (`main_place_pending`) instead of comparing.
+    const rows = await capableConnections(run, run.mainAgentUuid, { host: run.executionHost, cwd: run.executionCwd });
+    const row = rows.find(isOnline(now));
+    if (!row) {
+      dispatchLogger.info(
+        { runUuid: run.uuid, offlineRows: rows.length, newestOffline: rows[0]?.uuid ?? null },
+        "Swarm writable delegation waits: the main agent has no online connection at the run's place",
+      );
+      return null;
+    }
+    return { host: run.executionHost, cwd: run.executionCwd, gitCommonDir: gitCommonDirOf(row.capabilities), fixesRun: false };
   }
   const found = await resolveSwarmCapableConnection({ ...mainLookup(run), agentUuid: run.mainAgentUuid, mode: "writable" });
   if (!found) return null;
@@ -241,8 +349,9 @@ function mainLookup(run: RunRow) {
  *   connection → `wait` (the dispatch-wait clock runs). A writable run never selects a
  *   `swarmReadonlyOnly` connection; when only such a connection is online in its place
  *   the worker fails `writable_requires_yolo`.
- * - **Delegated executor (B ≠ A)** — never waits: no online capable connection fails the
- *   worker `no_capable_daemon` in the same pass. Readonly runs have no host / cwd
+ * - **Delegated executor (B ≠ A)** — at FIRST dispatch never waits: no online capable
+ *   connection fails the worker `no_capable_daemon` in the same pass; a delegated RETRY waits
+ *   as `executor_offline` within the D1 grace (two deadlines). Readonly runs have no host / cwd
  *   constraint (B's own owner precedence picks). A writable run requires a non-readonly-only
  *   connection of B on the run's host whose reported `gitCommonDir` equals A's; a missing
  *   value on either side is a mismatch (`executor_repo_mismatch`), never silent.
@@ -259,12 +368,17 @@ export async function findWorkerPlace(
 ): Promise<WorkerPlace> {
   const executor = worker.executorAgentUuid || run.mainAgentUuid;
   const delegated = executor !== run.mainAgentUuid;
+  // D2 / D3: a retry (the worker already ran an attempt) waits instead of failing when its
+  // delegated executor is offline, and a read-only retry may relocate.
+  const retry = worker.status === "retrying" && (worker.currentAttempt ?? 0) >= 1;
   const fixedHost = worker.executionHost ?? (delegated ? null : run.executionHost);
   const fixedCwd = worker.executionHost !== null ? worker.executionCwd : delegated ? null : run.executionCwd;
-  const key = JSON.stringify([executor, fixedHost, fixedHost === null ? null : fixedCwd, worker.executionHost === null]);
+  const key = JSON.stringify([executor, fixedHost, fixedHost === null ? null : fixedCwd, worker.executionHost === null, retry]);
   const cached = cache?.get(key);
   if (cached) return cached;
-  const place = (delegated ? delegatedPlace : mainPlace)(run, { executor, fixedHost, fixedCwd, workerFixed: worker.executionHost !== null }, now);
+  const place = retry && run.mode === "readonly"
+    ? resolveReadonlyRetryConnection({ run, worker, executorAgentUuid: executor }, now)
+    : (delegated ? delegatedPlace : mainPlace)(run, { executor, fixedHost, fixedCwd, workerFixed: worker.executionHost !== null, retry }, now);
   cache?.set(key, place);
   return place;
 }
@@ -275,6 +389,49 @@ interface PlaceInput {
   fixedCwd: string | null;
   /** The worker itself already has a place (not just the run). */
   workerFixed: boolean;
+  /** The worker is `retrying` after at least one attempt (D2: a delegate then waits). */
+  retry: boolean;
+}
+
+/**
+ * harden-swarm-dispatch-resilience D3 — the place of a READ-ONLY RETRY (a read-only worker has
+ * no worktree, so its last place is a preference, not a constraint):
+ *  1. an explicit instance pin that applies to the executor always wins: the pinned online
+ *     capable connection (exactly like {@link resolveSwarmCapableConnection}), else wait;
+ *  2. otherwise the executor's online capable connection at the worker's recorded place;
+ *  3. otherwise its online capable connection by the remaining precedence (idea-session
+ *     origin → owner project cwd → online-first), the pin step skipped.
+ * Nothing → wait `executor_offline` (a delegate's retry grace runs). A move is marked
+ * `relocates` so the dispatch records it (`worker_place_changed`). The shared wake selector is
+ * not changed.
+ */
+export async function resolveReadonlyRetryConnection(
+  input: { run: RunRow; worker: PlaceWorker; executorAgentUuid: string },
+  now: Date = new Date(),
+): Promise<WorkerPlace> {
+  const { run, worker, executorAgentUuid } = input;
+  const lookup = { ...mainLookup(run), agentUuid: executorAgentUuid, mode: "readonly" as const };
+  const recorded = { host: worker.executionHost, cwd: worker.executionCwd };
+  const at = (row: { uuid: string; host: string; cwd: string | null }): WorkerPlace => {
+    const moved = recorded.host !== null && (row.host !== recorded.host || row.cwd !== recorded.cwd);
+    return { kind: "ready", connection: { uuid: row.uuid, host: row.host, cwd: row.cwd, fixes: recorded.host === null, ...(moved ? { relocates: recorded } : {}) } };
+  };
+  // The shared selector judges presence by the wall clock; the dispatcher's `now` decides.
+  const onlineNow = async (row: { uuid: string } | null) => {
+    if (!row) return false;
+    const [fresh] = await prisma.daemonConnection.findMany({ where: { uuid: row.uuid, companyUuid: run.companyUuid }, select: CONNECTION_SELECT });
+    return !!fresh && isOnline(now)(fresh);
+  };
+  if (await resolveSwarmInstancePin(lookup)) {
+    const pinned = await resolveSwarmCapableConnection(lookup);
+    return pinned && (await onlineNow(pinned)) ? at(pinned) : offlineWait;
+  }
+  if (recorded.host !== null) {
+    const [here] = (await capableConnections(run, executorAgentUuid, { host: recorded.host, cwd: recorded.cwd })).filter(isOnline(now));
+    if (here) return at(here);
+  }
+  const other = await resolveSwarmCapableConnectionWith(lookup, { skipPin: true });
+  return other && (await onlineNow(other)) ? at(other) : offlineWait;
 }
 
 const isOnline = (now: Date) => (row: ConnectionRow) => isEffectivelyOnline(row.status, row.lastSeenAt, now.getTime());
@@ -287,33 +444,36 @@ async function mainPlace(run: RunRow, input: PlaceInput, now: Date): Promise<Wor
     const found = await resolveSwarmCapableConnection({ ...lookup, mode: writable ? "writable" : "readonly" });
     if (found) return readyOn(found, true);
     const blocked = writable && !!(await resolveSwarmCapableConnection(lookup))?.readonlyOnly;
-    return blocked ? { kind: "fail", reason: "writable_requires_yolo" } : { kind: "wait" };
+    return blocked ? { kind: "fail", reason: "writable_requires_yolo" } : offlineWait;
   }
   const online = (await capableConnections(run, input.executor, { host: input.fixedHost, cwd: input.fixedCwd })).filter(isOnline(now));
   const usable = writable ? online.filter(writableUsable) : online;
   if (usable[0]) return readyOn(usable[0], !input.workerFixed);
-  return writable && online.length > 0 ? { kind: "fail", reason: "writable_requires_yolo" } : { kind: "wait" };
+  return writable && online.length > 0 ? { kind: "fail", reason: "writable_requires_yolo" } : offlineWait;
 }
 
 async function delegatedPlace(run: RunRow, input: PlaceInput, now: Date): Promise<WorkerPlace> {
   const writable = run.mode === "writable";
   const detail = { executorAgentUuid: input.executor };
+  // First dispatch: an offline delegate fails at once (`no_capable_daemon`). A retry waits
+  // `executor_offline` instead, bounded by the 240 s grace from `offlineSince` (D2).
+  const offline = (): WorkerPlace => (input.retry ? offlineWait : { kind: "fail", reason: "no_capable_daemon", detail });
   if (!writable && input.fixedHost === null) {
     const found = await resolveSwarmCapableConnection({ ...mainLookup(run), agentUuid: input.executor, mode: "readonly" });
-    return found ? readyOn(found, true) : { kind: "fail", reason: "no_capable_daemon", detail };
+    return found ? readyOn(found, true) : offline();
   }
   const online = (await capableConnections(run, input.executor)).filter(isOnline(now));
   const inPlace = input.fixedHost === null
     ? online
     : online.filter((row) => row.host === input.fixedHost && row.cwd === input.fixedCwd);
-  if (inPlace.length === 0) return { kind: "fail", reason: "no_capable_daemon", detail };
+  if (inPlace.length === 0) return offline();
   if (!writable) return readyOn(inPlace[0], false);
   const usable = inPlace.filter(writableUsable);
   if (usable.length === 0) return { kind: "fail", reason: "writable_requires_yolo", detail };
-  const reference = await mainRepoReference(run);
-  // A has no place yet: nothing to compare the repository with. The worker waits for the
-  // run's place (A's dispatch wait bounds it); it never dispatches unchecked.
-  if (!reference) return { kind: "wait" };
+  const reference = await mainRepoReference(run, now);
+  // A has no (online) place: nothing fresh to compare the repository with. The worker waits
+  // for the main agent's place (its dispatch wait bounds it); it never dispatches unchecked.
+  if (!reference) return { kind: "wait", reason: "main_place_pending" };
   const onHost = usable.filter((row) => row.host === reference.host);
   const match = reference.gitCommonDir === null
     ? undefined
@@ -357,8 +517,6 @@ export interface DispatchedAttempt {
 
 export interface DispatchResult {
   dispatched: DispatchedAttempt[];
-  /** Why nothing (more) was dispatched, when there was undispatched work. */
-  waiting: "no_capable_daemon" | "budget_exhausted" | "writable_requires_yolo" | null;
 }
 
 /** True when the run's known usage passed its advisory token budget. */
@@ -390,44 +548,141 @@ async function stopForBudget(run: RunRow, known: number): Promise<void> {
   await failUndispatchedWorkers(run.companyUuid, run.uuid, "budget_exhausted");
 }
 
-/** At most one `no_capable_daemon` event per run until an attempt is dispatched again. */
-async function recordNoCapableDaemon(run: RunRow): Promise<void> {
+// ===== Wait reasons (harden-swarm-dispatch-resilience D1 / D4) =====
+
+type WaitState = Pick<WorkerRow, "waitReason" | "dispatchWaitStartedAt" | "offlineSince">;
+
+/**
+ * The clocks of a worker entering (or staying in) `reason` at `now`:
+ * - `dispatchWaitStartedAt` — null while `queued`; set to `now` when the worker moves from
+ *   `queued` / null into a counting reason (a legacy timestamp is never inherited), kept across
+ *   changes between counting reasons;
+ * - `offlineSince` — set to `now` on entering `executor_offline`, kept while it stays there,
+ *   cleared on any other reason.
+ */
+export function nextWaitState(current: WaitState, reason: SwarmWaitReason, now: Date): WaitState {
+  const counting = isCountingWaitReason(reason);
+  const wasCounting = isCountingWaitReason(current.waitReason);
+  return {
+    waitReason: reason,
+    dispatchWaitStartedAt: !counting ? null : wasCounting ? current.dispatchWaitStartedAt ?? now : now,
+    offlineSince: reason !== "executor_offline" ? null : current.waitReason === "executor_offline" ? current.offlineSince ?? now : now,
+  };
+}
+
+const sameTime = (a: Date | null, b: Date | null) => (a?.getTime() ?? null) === (b?.getTime() ?? null);
+const sameWaitState = (a: WaitState, b: WaitState) =>
+  a.waitReason === b.waitReason && sameTime(a.dispatchWaitStartedAt, b.dispatchWaitStartedAt) && sameTime(a.offlineSince, b.offlineSince);
+
+/**
+ * Record the wait reason of each still-undispatched worker of this pass, under the run lock
+ * (D4 `recordWorkerWait`). A reason TRANSITION bumps the worker's `waitSeq` and writes one
+ * `worker_waiting` event `{ workerUuid, executorAgentUuid, attempt, waitReason, seq }` (dedupe
+ * `wait:<worker>:<attempt>:<seq>`); a pass that finds the stored reason writes nothing. The
+ * legacy run-level `no_capable_daemon` event (now with `executorAgentUuid`) is written only when
+ * a MAIN-AGENT worker newly waits `executor_offline`. Workers dispatched or ended since the
+ * snapshot, or re-classified by a concurrent pass (their `waitSeq` moved past the snapshot's),
+ * are left alone. Exported for the concurrency tests.
+ */
+export async function recordWorkerWaits(run: RunRow, waits: ReadonlyArray<{ worker: WorkerRow; reason: SwarmWaitReason }>, now: Date): Promise<void> {
+  const changed = waits.filter(({ worker, reason }) => !sameWaitState(worker, nextWaitState(worker, reason, now)));
+  if (changed.length === 0) return;
   const written = await runTx(async (tx) => {
     const locked = await lockRun(tx, run.companyUuid, run.uuid);
     if (locked.status !== "running") return false;
-    const attempts = await tx.swarmAttempt.count({ where: { runUuid: run.uuid, companyUuid: run.companyUuid } });
-    const { duplicate } = await appendEvent(tx, locked, {
-      type: "no_capable_daemon",
-      // Same key as the one startPlan / confirmPlan write when nothing was capable at
-      // start, so a run that never found a daemon logs exactly one such event.
-      dedupeKey: attempts === 0 ? `no-daemon:${run.uuid}:start` : `no-daemon:${run.uuid}:${attempts}`,
-      actor: SYSTEM_ACTOR,
-      payload: { executionHost: locked.executionHost, executionCwd: locked.executionCwd },
+    const rows = await tx.swarmWorker.findMany({
+      where: { companyUuid: run.companyUuid, runUuid: run.uuid, uuid: { in: changed.map((entry) => entry.worker.uuid) } },
     });
-    return !duplicate;
+    const byUuid = new Map(rows.map((row) => [row.uuid, row]));
+    let events = 0;
+    let mainOffline: string | null = null;
+    for (const { worker: snapshot, reason } of changed) {
+      const current = byUuid.get(snapshot.uuid);
+      if (!current || (current.status !== "pending" && current.status !== "retrying") || current.currentAttempt !== snapshot.currentAttempt) continue;
+      // waitSeq CAS: a pass that classified a NEWER reason since this pass's snapshot bumped the
+      // sequence — this pass's reason is stale and must not overwrite it (the next pass re-reads).
+      if (current.waitSeq !== snapshot.waitSeq) continue;
+      const next = nextWaitState(current, reason, now);
+      if (sameWaitState(current, next)) continue;
+      const transition = current.waitReason !== reason;
+      const seq = transition ? current.waitSeq + 1 : current.waitSeq;
+      const { count } = await tx.swarmWorker.updateMany({
+        where: { uuid: current.uuid, companyUuid: run.companyUuid, status: current.status, currentAttempt: current.currentAttempt, waitSeq: current.waitSeq },
+        data: { ...next, waitSeq: seq },
+      });
+      if (count === 0 || !transition) continue;
+      const { duplicate } = await appendEvent(tx, locked, {
+        type: "worker_waiting",
+        dedupeKey: `wait:${current.uuid}:${current.currentAttempt}:${seq}`,
+        actor: SYSTEM_ACTOR,
+        workerUuid: current.uuid,
+        attempt: current.currentAttempt || null,
+        payload: { workerUuid: current.uuid, executorAgentUuid: current.executorAgentUuid, attempt: current.currentAttempt, waitReason: reason, seq },
+      });
+      if (!duplicate) events++;
+      if (reason === "executor_offline" && current.executorAgentUuid === run.mainAgentUuid) mainOffline = current.executorAgentUuid;
+    }
+    if (mainOffline) {
+      const attempts = await tx.swarmAttempt.count({ where: { runUuid: run.uuid, companyUuid: run.companyUuid } });
+      const { duplicate } = await appendEvent(tx, locked, {
+        type: "no_capable_daemon",
+        // At most one per run until an attempt is dispatched again (legacy consumers).
+        dedupeKey: attempts === 0 ? `no-daemon:${run.uuid}:start` : `no-daemon:${run.uuid}:${attempts}`,
+        actor: SYSTEM_ACTOR,
+        payload: { executionHost: locked.executionHost, executionCwd: locked.executionCwd, executorAgentUuid: mainOffline },
+      });
+      if (!duplicate) events++;
+    }
+    return events > 0;
   });
   if (written) emitRunChanged(run, "updated");
+}
+
+/**
+ * Why a worker whose place was READY is still undispatched after the pass: a writable retry
+ * whose previous writer's exit is unconfirmed waits `exit_confirm`; a worker another pass fixed
+ * on a different place waits `executor_offline`; every other one waits for a free slot
+ * (`maxWorkers`) — `queued`, which never counts toward the dispatch wait.
+ */
+async function readyWaitReason(run: RunRow, worker: WorkerRow, blocked: ReadonlyMap<string, SwarmWaitReason>): Promise<SwarmWaitReason> {
+  if (worker.status === "retrying" && run.mode === "writable" && worker.currentAttempt > 0) {
+    const previous = await prisma.swarmAttempt.findFirst({
+      where: { workerUuid: worker.uuid, attempt: worker.currentAttempt, companyUuid: run.companyUuid },
+      select: { exitConfirmedAt: true },
+    });
+    if (previous && !previous.exitConfirmedAt) return "exit_confirm";
+  }
+  return blocked.get(worker.uuid) ?? "queued";
 }
 
 /**
  * Start attempts for the run's `pending` / `retrying` workers while fewer than
  * `maxWorkers` attempts are active. Each worker dispatches to ITS executor's place
  * ({@link findWorkerPlace}, memoised per executor for this pass): a delegated executor
- * without a capable connection (or, writable, outside A's repository) fails its worker
- * now; the main agent's workers keep the phase-1 dispatch wait. Gates: the advisory
- * budget stop, and — for a writable `retrying` worker — the previous attempt's confirmed
- * exit (single writer per worktree). Safe to call concurrently: each attempt is created
+ * without a capable connection at FIRST dispatch (or, writable, outside A's repository)
+ * fails its worker now; a delegated retry and the main agent's workers wait. Gates: the
+ * advisory budget stop, and — for a writable `retrying` worker — the previous attempt's
+ * confirmed exit (single writer per worktree). Every worker still undispatched at the end of
+ * the pass records its wait reason (D1). Safe to call concurrently: each attempt is created
  * under the run lock.
  */
 export async function dispatchPending(companyUuid: string, runUuid: string, options: { now?: Date } = {}): Promise<DispatchResult> {
+  try { return await dispatchLiveRun(companyUuid, runUuid, options); }
+  catch (error) {
+    if (error instanceof SwarmError && error.swarmCode === "not_found") return { dispatched: [] };
+    throw error;
+  }
+}
+
+async function dispatchLiveRun(companyUuid: string, runUuid: string, options: { now?: Date }): Promise<DispatchResult> {
   const now = options.now ?? new Date();
-  const result: DispatchResult = { dispatched: [], waiting: null };
+  const result: DispatchResult = { dispatched: [] };
   const run = await prisma.swarmRun.findFirst({ where: { uuid: runUuid, companyUuid } });
   if (!run || run.status !== "running") return result;
+  if (await isRevokedForRun({ companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt, runUuid: run.uuid })) return result;
   const budget = await budgetExceeded(run);
   if (budget.exceeded) {
     await stopForBudget(run, budget.known);
-    result.waiting = "budget_exhausted";
     return result;
   }
   const undispatched = await prisma.swarmWorker.findMany({
@@ -437,9 +692,7 @@ export async function dispatchPending(companyUuid: string, runUuid: string, opti
   if (undispatched.length === 0) return result;
   const cache = new Map<string, Promise<WorkerPlace>>();
   const places = new Map<string, ExecutionConnection>();
-  let mainWaits = false;
-  let yoloBlocked = false;
-  let failed = 0;
+  const waits: Array<{ worker: WorkerRow; reason: SwarmWaitReason }> = [];
   for (const worker of undispatched) {
     const place = await findWorkerPlace(run, worker, now, cache);
     if (place.kind === "ready") {
@@ -447,30 +700,24 @@ export async function dispatchPending(companyUuid: string, runUuid: string, opti
       continue;
     }
     if (place.kind === "wait") {
-      mainWaits = true;
+      waits.push({ worker, reason: place.reason });
       continue;
     }
     // A writable worker whose daemon (re)connected in chorus mode would refuse every
-    // attempt, and a delegated executor never waits: end the worker with a clear reason
-    // instead of dispatching it to fail (or letting it wait out the dispatch window).
-    // The place was read outside the run lock: failWorker re-checks under the lock that the
-    // worker is still undispatched on the same attempt (a concurrent pass may have just
-    // dispatched it on a reconnected daemon — that live attempt must not be killed).
-    const ended = await failWorker(companyUuid, worker.uuid, place.reason, SYSTEM_ACTOR, {
+    // attempt, and a delegated executor offline at first dispatch never waits: end the
+    // worker with a clear reason instead of dispatching it to fail (or letting it wait out
+    // the dispatch window). `executor_repo_mismatch` keeps its own reason (never folded into
+    // no_capable_daemon). The place was read outside the run lock: failWorker re-checks under
+    // the lock that the worker is still undispatched on the same attempt (a concurrent pass
+    // may have just dispatched it on a reconnected daemon — that live attempt must not be killed).
+    await failWorker(companyUuid, worker.uuid, place.reason, SYSTEM_ACTOR, {
       undispatchedAttempt: worker.currentAttempt,
       ...(place.detail ? { payload: place.detail } : {}),
     });
-    if (!ended.changed) continue;
-    if (place.reason === "writable_requires_yolo") yoloBlocked = true;
-    failed++;
   }
-  if (mainWaits) await recordNoCapableDaemon(run);
-  if (places.size === 0) {
-    result.waiting = mainWaits ? "no_capable_daemon" : yoloBlocked ? "writable_requires_yolo" : failed ? "no_capable_daemon" : null;
-    return result;
-  }
-  for (;;) {
-    const started = await runTx((tx) => dispatchOneInTx(tx, run, places));
+  const blocked = new Map<string, SwarmWaitReason>();
+  while (places.size > 0) {
+    const started = await runTx((tx) => dispatchOneInTx(tx, run, places, blocked));
     if (!started) break;
     places.delete(started.attempt.workerUuid);
     afterDispatchCommit(run, started);
@@ -481,7 +728,10 @@ export async function dispatchPending(companyUuid: string, runUuid: string, opti
       connectionUuid: started.connection.uuid,
     });
   }
-  if (mainWaits) result.waiting = "no_capable_daemon";
+  for (const worker of undispatched) {
+    if (places.has(worker.uuid)) waits.push({ worker, reason: await readyWaitReason(run, worker, blocked) });
+  }
+  if (waits.length > 0) await recordWorkerWaits(run, waits, now);
   return result;
 }
 
@@ -492,9 +742,15 @@ interface StartedAttempt {
   connection: ExecutionConnection;
 }
 
-async function dispatchOneInTx(tx: Tx, pre: RunRow, places: ReadonlyMap<string, ExecutionConnection>): Promise<StartedAttempt | null> {
+async function dispatchOneInTx(
+  tx: Tx,
+  pre: RunRow,
+  places: ReadonlyMap<string, ExecutionConnection>,
+  blocked: Map<string, SwarmWaitReason>,
+): Promise<StartedAttempt | null> {
   const run = await lockRun(tx, pre.companyUuid, pre.uuid);
   if (run.status !== "running") return null;
+  if (await isRevokedForRun({ companyUuid: run.companyUuid, agentUuid: run.mainAgentUuid, runCreatedAt: run.createdAt, runUuid: run.uuid }, tx)) return null;
   const active = await tx.swarmAttempt.count({
     where: { runUuid: run.uuid, companyUuid: run.companyUuid, status: { in: [...ACTIVE_ATTEMPT_STATUSES] } },
   });
@@ -504,10 +760,20 @@ async function dispatchOneInTx(tx: Tx, pre: RunRow, places: ReadonlyMap<string, 
     orderBy: { index: "asc" },
   });
   for (const worker of workers) {
+    const revoked = await revocationForRun({ companyUuid: run.companyUuid, agentUuid: worker.executorAgentUuid, runCreatedAt: run.createdAt, runUuid: run.uuid }, tx);
+    if (revoked) {
+      await terminateWorkerForRevocation(tx, { run, worker, attempt: worker.currentAttempt, source: revoked.source });
+      await maybeComplete(tx, run);
+      continue;
+    }
     const connection = places.get(worker.uuid);
     if (!connection) continue;
     if (worker.currentAttempt >= run.maxAttemptsPerWorker) continue;
-    if (!(await fixPlaceInTx(tx, run, worker, connection))) continue;
+    if (!(await fixPlaceInTx(tx, run, worker, connection))) {
+      // Another pass fixed a different place: only that place's connection may run it.
+      blocked.set(worker.uuid, "executor_offline");
+      continue;
+    }
     if (worker.status === "retrying" && run.mode === "writable" && worker.currentAttempt > 0) {
       const previous = await tx.swarmAttempt.findFirst({
         where: { workerUuid: worker.uuid, attempt: worker.currentAttempt, companyUuid: run.companyUuid },
@@ -528,6 +794,7 @@ async function dispatchOneInTx(tx: Tx, pre: RunRow, places: ReadonlyMap<string, 
  */
 async function fixPlaceInTx(tx: Tx, run: RunRow, worker: WorkerRow, connection: ExecutionConnection): Promise<boolean> {
   const delegated = worker.executorAgentUuid !== run.mainAgentUuid;
+  if (connection.relocates) return relocatePlaceInTx(tx, run, worker, connection, connection.relocates);
   const runPlace = connection.fixesRun ?? (!delegated && connection.fixes ? { host: connection.host, cwd: connection.cwd } : null);
   if (runPlace) {
     if (run.executionHost !== null) {
@@ -552,6 +819,55 @@ async function fixPlaceInTx(tx: Tx, run: RunRow, worker: WorkerRow, connection: 
   });
   worker.executionHost = connection.host;
   worker.executionCwd = connection.cwd;
+  return true;
+}
+
+/**
+ * D3: a read-only retry moves to another place of its executor. Under the lock the worker must
+ * still be at the recorded place the selector saw (else another pass moved it first). The
+ * worker's place is overwritten and `worker_place_changed` records the move; the run's place is
+ * set only when it has none yet.
+ */
+async function relocatePlaceInTx(
+  tx: Tx,
+  run: RunRow,
+  worker: WorkerRow,
+  connection: ExecutionConnection,
+  from: { host: string | null; cwd: string | null },
+): Promise<boolean> {
+  if (run.mode !== "readonly") return false;
+  if (worker.executionHost !== from.host || worker.executionCwd !== from.cwd) {
+    return worker.executionHost === connection.host && worker.executionCwd === connection.cwd;
+  }
+  const { count } = await tx.swarmWorker.updateMany({
+    where: { uuid: worker.uuid, companyUuid: run.companyUuid, executionHost: from.host, executionCwd: from.cwd },
+    data: { executionHost: connection.host, executionCwd: connection.cwd },
+  });
+  if (count === 0) return false;
+  worker.executionHost = connection.host;
+  worker.executionCwd = connection.cwd;
+  if (run.executionHost === null && worker.executorAgentUuid === run.mainAgentUuid) {
+    await tx.swarmRun.updateMany({
+      where: { uuid: run.uuid, companyUuid: run.companyUuid, executionHost: null },
+      data: { executionHost: connection.host, executionCwd: connection.cwd },
+    });
+    run.executionHost = connection.host;
+    run.executionCwd = connection.cwd;
+  }
+  await appendEvent(tx, run, {
+    type: "worker_place_changed",
+    dedupeKey: `place:${worker.uuid}:${worker.currentAttempt + 1}`,
+    actor: SYSTEM_ACTOR,
+    workerUuid: worker.uuid,
+    attempt: worker.currentAttempt + 1,
+    payload: {
+      workerUuid: worker.uuid,
+      attempt: worker.currentAttempt + 1,
+      executorAgentUuid: worker.executorAgentUuid,
+      from: { host: from.host, cwd: from.cwd },
+      to: { host: connection.host, cwd: connection.cwd },
+    },
+  });
   return true;
 }
 
@@ -588,6 +904,7 @@ async function startAttemptInTx(tx: Tx, run: RunRow, worker: WorkerRow, connecti
     baseSha: run.baseSha,
     branch,
     writeScope: worker.writeScope,
+    reportExecutionCapability: true,
     timeoutSec: run.workerTimeoutSec,
     budget: {
       workerBudgetTokens: run.workerBudgetTokens,
@@ -820,6 +1137,7 @@ export async function receivedAttempt(
 export interface AckInput {
   connectionUuid: string;
   readonlyEnforcement?: string | null;
+  executionCapability?: string | null;
   budgetEnforcement?: string | null;
   credentialIsolation?: string | null;
   startHead?: string | null;
@@ -827,6 +1145,53 @@ export interface AckInput {
   worktree?: { workerUuid?: string | null; baseSha?: string | null; branch?: string | null; path?: string | null } | null;
   /** The worker backend CLI version (`claude --version` / `codex --version`), recorded on the attempt. */
   cliVersion?: string | null;
+}
+
+/** A commit SHA a daemon may report (short or full; SHA-1 or SHA-256). */
+const HEAD_RE = /^[0-9a-f]{7,64}$/;
+
+/** Prefix comparison: `baseSha` may be 7-40 hex characters. */
+const sameCommit = (a: string, b: string) => (a.length <= b.length ? b.startsWith(a) : a.startsWith(b));
+
+/**
+ * harden-swarm-dispatch-resilience D8 — warn, never fail. Under the run lock, in the ack:
+ * - with `baseSha`: one `readonly_head_mismatch` per attempt whose HEAD differs (prefix compare);
+ * - without: no HEAD is the reference. When this attempt's HEAD is new to the run and the run has
+ *   now seen two or more distinct HEADs, one `readonly_head_divergence` lists every distinct HEAD
+ *   with its workers (deduped per run + head), whichever order the acks arrive in.
+ */
+async function recordReadonlyHead(tx: Tx, run: RunRow, attempt: AttemptRow, head: string): Promise<void> {
+  if (run.baseSha) {
+    const expected = run.baseSha.toLowerCase();
+    if (sameCommit(expected, head)) return;
+    await appendEvent(tx, run, {
+      type: "readonly_head_mismatch",
+      dedupeKey: `head-mismatch:${attempt.uuid}`,
+      actor: SYSTEM_ACTOR,
+      workerUuid: attempt.workerUuid,
+      attempt: attempt.attempt,
+      payload: { workerUuid: attempt.workerUuid, attempt: attempt.attempt, executorAgentUuid: attempt.executorAgentUuid, expected, actual: head, source: "baseSha" },
+    });
+    return;
+  }
+  const reported = await tx.swarmAttempt.findMany({
+    where: { runUuid: run.uuid, companyUuid: run.companyUuid, startHead: { not: null } },
+    select: { uuid: true, workerUuid: true, startHead: true },
+  });
+  const groups = new Map<string, Set<string>>();
+  for (const row of reported) {
+    const value = row.uuid === attempt.uuid ? head : row.startHead!;
+    groups.set(value, (groups.get(value) ?? new Set()).add(row.workerUuid));
+  }
+  if (!reported.some((row) => row.uuid === attempt.uuid)) groups.set(head, (groups.get(head) ?? new Set()).add(attempt.workerUuid));
+  const seenBefore = reported.some((row) => row.uuid !== attempt.uuid && row.startHead === head);
+  if (groups.size < 2 || seenBefore) return;
+  await appendEvent(tx, run, {
+    type: "readonly_head_divergence",
+    dedupeKey: `head-divergence:${run.uuid}:${head}`,
+    actor: SYSTEM_ACTOR,
+    payload: { heads: [...groups].map(([value, workers]) => ({ head: value, workerUuids: [...workers] })) },
+  });
 }
 
 function level<T extends string>(value: string | null | undefined, allowed: readonly T[], name: string): T | null {
@@ -843,10 +1208,16 @@ function level<T extends string>(value: string | null | undefined, allowed: read
  */
 export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: AckInput): Promise<AttemptReportResult> {
   const levels = {
+    executionCapability: level(input.executionCapability, ["none", "restricted", "unrestricted"], "executionCapability"),
     readonlyEnforcement: level(input.readonlyEnforcement, READONLY_LEVELS, "readonlyEnforcement"),
     budgetEnforcement: level(input.budgetEnforcement, BUDGET_LEVELS, "budgetEnforcement"),
     credentialIsolation: level(input.credentialIsolation, ISOLATION_LEVELS, "credentialIsolation"),
   };
+  // Each ack field is parsed independently (I-2): an unknown / malformed HEAD is dropped, never
+  // rejecting the ack.
+  const startHead = typeof input.startHead === "string" && HEAD_RE.test(input.startHead.trim().toLowerCase())
+    ? input.startHead.trim().toLowerCase()
+    : null;
   const owned = await loadOwnedAttempt(auth, attemptUuid, input.connectionUuid);
   const result = await runTx(async (tx) => {
     const { run, attempt, worker } = await reloadInTx(tx, auth, owned);
@@ -863,7 +1234,7 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
         ackAt: now,
         deadlineAt,
         lastHeartbeatAt: now,
-        startHead: input.startHead ?? null,
+        startHead,
         cliVersion: input.cliVersion ? input.cliVersion.slice(0, 100) : null,
         ...levels,
       },
@@ -876,7 +1247,7 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
           ...levels, deadlineAt: deadlineAt.toISOString(),
           ...(input.worktree ? { worktree: {
             workerUuid: input.worktree.workerUuid ?? worker.uuid, baseSha: input.worktree.baseSha ?? run.baseSha ?? null,
-            branch: input.worktree.branch ?? null, path: input.worktree.path ?? null, startHead: input.startHead ?? null,
+            branch: input.worktree.branch ?? null, path: input.worktree.path ?? null, startHead,
           } } : {}),
         },
         ...(input.worktree?.path || input.worktree?.branch ? {
@@ -889,6 +1260,7 @@ export async function ackAttempt(auth: AuthContext, attemptUuid: string, input: 
     }
     await alignExpiryToDeadline(tx, { companyUuid: run.companyUuid, workerUuid: worker.uuid, attempt: attempt.attempt, deadlineAt });
     await scrubAttemptTokens(tx, { uuid: attempt.uuid, companyUuid: run.companyUuid });
+    if (run.mode === "readonly" && startHead) await recordReadonlyHead(tx, run, attempt, startHead);
     return { run, attempt: updated, worker, changed: true };
   });
   if (result.changed) emitRunChanged(result.run, "updated");
@@ -1327,51 +1699,124 @@ async function sweepAttempts(now: Date, result: SweepResult): Promise<void> {
       else result.timedOut++;
       await afterAttemptEnded(ended.run, snapshot, ended);
     } catch (error) {
+      if (error instanceof SwarmError && error.swarmCode === "not_found") continue;
       dispatchLogger.error({ err: error, attemptUuid: snapshot.uuid }, "Swarm sweep of an attempt failed");
     }
   }
 }
 
-/** Waiting workers whose dispatch wait has ELAPSED, selected in SQL (longest wait first). */
-async function sweepDispatchWaits(now: Date, result: SweepResult): Promise<void> {
-  const workers = await prisma.$queryRaw<Array<{ uuid: string; companyUuid: string }>>`
-    SELECT w."uuid", w."companyUuid" FROM "SwarmWorker" w
+/**
+ * Waiting workers whose dispatch wait has EXPIRED, selected in SQL (longest wait first) with the
+ * same predicate as `dispatchWaitExpiry` (D1): only the classified counting reasons, at the
+ * earlier of the total bound and — for a delegated retry offline — the 240 s grace from
+ * `offlineSince`. A worker with no wait reason (legacy row, not classified yet) or `queued`
+ * is never selected.
+ *
+ * Every candidate's run is dispatched (and so re-classified) THIS tick before the candidate can
+ * be failed: the fairness window of {@link sweepDispatch} does not cover every live run, and an
+ * executor that reconnected before the deadline must get its worker dispatched, not timed out.
+ * `failWorker` then re-checks the expiry on the locked, freshly classified row. A run whose
+ * dispatch (and so classification) THREW this tick gets no timeout decision: its stored reason
+ * may be a stale `executor_offline` of an executor that has since reconnected, and the locked
+ * guard re-reads only the persisted clock and reason, not connectivity. It is retried next tick.
+ */
+async function sweepDispatchWaits(now: Date, result: SweepResult, classifiedRuns: Map<string, boolean>): Promise<void> {
+  const at = sqlTime(now);
+  const graceSec = DELEGATED_RETRY_GRACE_MS / 1000;
+  const workers = await prisma.$queryRaw<Array<{ uuid: string; companyUuid: string; runUuid: string }>>`
+    SELECT w."uuid", w."companyUuid", w."runUuid" FROM "SwarmWorker" w
     JOIN "SwarmRun" r ON r."uuid" = w."runUuid" AND r."companyUuid" = w."companyUuid"
     WHERE w."status" IN ('pending', 'retrying') AND r."status" = 'running'
+      AND w."waitReason" IN ('executor_offline', 'main_place_pending', 'exit_confirm')
       AND w."dispatchWaitStartedAt" IS NOT NULL
-      AND w."dispatchWaitStartedAt" + make_interval(secs => r."dispatchWaitSec") < ${sqlTime(now)}::timestamp
+      AND ( w."dispatchWaitStartedAt" + make_interval(secs => r."dispatchWaitSec") <= ${at}::timestamp
+         OR ( w."executorAgentUuid" <> r."mainAgentUuid" AND w."status" = 'retrying'
+              AND w."waitReason" = 'executor_offline' AND w."offlineSince" IS NOT NULL
+              AND w."offlineSince" + make_interval(secs => ${graceSec}::double precision) <= ${at}::timestamp ) )
     ORDER BY w."dispatchWaitStartedAt" ASC, w."uuid" ASC
     LIMIT ${SWEEP_BATCH_LIMIT}`;
   for (const worker of workers) {
     try {
+      if (!classifiedRuns.has(worker.runUuid)) {
+        const dispatched = await dispatchSweptRun(worker.companyUuid, worker.runUuid, now);
+        classifiedRuns.set(worker.runUuid, dispatched !== null);
+        result.dispatched += dispatched ?? 0;
+      }
+      // Classification failed this tick: no timeout decision on a possibly stale reason.
+      if (!classifiedRuns.get(worker.runUuid)) continue;
       if ((await failWorker(worker.companyUuid, worker.uuid, "no_capable_daemon_timeout", SYSTEM_ACTOR, { dispatchWaitExpiredAt: now })).changed) result.waitTimeouts++;
     } catch (error) {
+      if (error instanceof SwarmError && error.swarmCode === "not_found") continue;
       dispatchLogger.error({ err: error, workerUuid: worker.uuid }, "Swarm dispatch-wait timeout failed");
     }
   }
 }
 
+/** Runs the sweep dispatches per tick (a rotating window over every live run). */
+export const SWEEP_DISPATCH_RUN_LIMIT = 200;
+
 /**
- * Running runs with undispatched (`pending` / `retrying`) workers, least recently touched
- * first: every dispatch attempt takes the run lock (bumping `updatedAt`), so runs that are
- * still waiting for a daemon rotate to the back and never starve newer ones. The advisory
- * budget stop runs inside `dispatchPending`; a run with nothing left to dispatch has nothing
- * to stop.
+ * Rotating keyset cursor (run uuid) of {@link sweepDispatch}. A run whose workers stay offline
+ * writes nothing (no lock, no `updatedAt` bump), so an `updatedAt` order would hand the same
+ * stable-offline runs the whole window forever; the cursor walks every live run in turn instead.
+ * Per process — the sweeper lock serialises ticks, and any instance's cursor is fair on its own.
  */
-async function sweepDispatch(now: Date, result: SweepResult): Promise<void> {
-  const runs = await prisma.swarmRun.findMany({
-    where: { status: "running", workers: { some: { status: { in: ["pending", "retrying"] } } } },
-    select: { uuid: true, companyUuid: true },
-    orderBy: [{ updatedAt: "asc" }, { uuid: "asc" }],
-    take: 200,
-  });
-  for (const run of runs) {
-    try {
-      result.dispatched += (await dispatchPending(run.companyUuid, run.uuid, { now })).dispatched.length;
-    } catch (error) {
-      dispatchLogger.error({ err: error, runUuid: run.uuid }, "Swarm sweep dispatch failed");
-    }
+let sweepDispatchCursor: string | null = null;
+
+/** Test hook: restart the rotating dispatch window from the first run. */
+export function resetSweepDispatchCursor(): void {
+  sweepDispatchCursor = null;
+}
+
+/**
+ * Dispatches one run for the sweeper. Returns the attempts started (0 = classified, nothing to
+ * dispatch), or `null` when the pass THREW — its workers' wait reasons were not refreshed.
+ */
+async function dispatchSweptRun(companyUuid: string, runUuid: string, now: Date): Promise<number | null> {
+  try {
+    return (await dispatchPending(companyUuid, runUuid, { now })).dispatched.length;
+  } catch (error) {
+    dispatchLogger.error({ err: error, runUuid }, "Swarm sweep dispatch failed");
+    return null;
   }
+}
+
+/**
+ * Running runs with undispatched (`pending` / `retrying`) workers, a window of
+ * {@link SWEEP_DISPATCH_RUN_LIMIT} per tick that rotates over every such run by uuid (wrapping
+ * around), so no set of runs can starve the others. The advisory budget stop runs inside
+ * `dispatchPending`; a run with nothing left to dispatch has nothing to stop. Returns the runs
+ * dispatched this tick, each mapped to whether its pass classified it (`false` = the pass threw);
+ * the dispatch-wait pass dispatches any expiring run not among them.
+ */
+async function sweepDispatch(now: Date, result: SweepResult): Promise<Map<string, boolean>> {
+  const where = { status: "running" as const, workers: { some: { status: { in: ["pending" as const, "retrying" as const] } } } };
+  const select = { uuid: true, companyUuid: true } as const;
+  const cursor = sweepDispatchCursor;
+  const runs = await prisma.swarmRun.findMany({
+    where: cursor ? { ...where, uuid: { gt: cursor } } : where,
+    select,
+    orderBy: { uuid: "asc" },
+    take: SWEEP_DISPATCH_RUN_LIMIT,
+  });
+  if (cursor && runs.length < SWEEP_DISPATCH_RUN_LIMIT) {
+    // Wrap around to the start of the ring.
+    runs.push(...await prisma.swarmRun.findMany({
+      where: { ...where, uuid: { lte: cursor } },
+      select,
+      orderBy: { uuid: "asc" },
+      take: SWEEP_DISPATCH_RUN_LIMIT - runs.length,
+    }));
+  }
+  sweepDispatchCursor = runs.length > 0 ? runs[runs.length - 1].uuid : null;
+  const visited = new Map<string, boolean>();
+  for (const run of runs) {
+    if (visited.has(run.uuid)) continue;
+    const dispatched = await dispatchSweptRun(run.companyUuid, run.uuid, now);
+    visited.set(run.uuid, dispatched !== null);
+    result.dispatched += dispatched ?? 0;
+  }
+  return visited;
 }
 
 /**
@@ -1389,9 +1834,14 @@ export async function sweepSwarm(options: { now?: Date } = {}): Promise<SweepRes
     lost: 0, timedOut: 0, waitTimeouts: 0, dispatched: 0, completions: 0, expiredRequests: 0, requestWakes: 0,
     expiredPlans: 0, autoFinalized: 0,
   };
+  await sweepRevocations(now);
+  await resendPendingStops(undefined, now);
   await sweepAttempts(now, result);
-  await sweepDispatchWaits(now, result);
-  await sweepDispatch(now, result);
+  // D1: dispatch (which classifies every undispatched worker's wait reason, resetting a queued
+  // worker's clock) BEFORE the dispatch-wait timeouts, so a legacy unclassified row or a worker
+  // whose executor reappeared this tick is never failed.
+  const classifiedRuns = await sweepDispatch(now, result);
+  await sweepDispatchWaits(now, result, classifiedRuns);
   result.completions = await redriveCompletions({ now, olderThanMs: COMPLETION_REDRIVE_AFTER_MS });
   // A `requested` run has no workers or attempts: it is only expired, or its wake re-driven.
   result.expiredRequests = await expireRequestedRuns({ now });
@@ -1465,6 +1915,7 @@ export async function runSwarmSweepTick(
  */
 export function startSwarmSweeper(): void {
   if (schedulerState.__chorusSwarmSweeperTimer) return;
+  eventBus.on("newListener", replayStopsOnSubscribe);
   const tick = () => {
     runSwarmSweepTick().catch((err) => dispatchLogger.error({ err }, "Swarm sweeper tick failed"));
   };
@@ -1474,7 +1925,14 @@ export function startSwarmSweeper(): void {
 }
 
 /** Test helper: clear the scheduler registration. */
+function replayStopsOnSubscribe(channel: string | symbol) {
+  if (typeof channel === "string" && channel.startsWith("control:")) {
+    void resendPendingStops(channel.slice("control:".length)).catch(err => dispatchLogger.warn({ err }, "Stop request replay failed"));
+  }
+}
+
 export function stopSwarmSweeper(): void {
+  eventBus.off("newListener", replayStopsOnSubscribe);
   if (schedulerState.__chorusSwarmSweeperTimer) {
     clearInterval(schedulerState.__chorusSwarmSweeperTimer);
     schedulerState.__chorusSwarmSweeperTimer = undefined;

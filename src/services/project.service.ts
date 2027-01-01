@@ -3,6 +3,7 @@
 // UUID-Based Architecture: All operations use UUIDs
 
 import { prisma } from "@/lib/prisma";
+import { enqueueStopRequests, sendStopRequests } from "./swarm-revocation.service";
 import { eventBus } from "@/lib/event-bus";
 import * as activityService from "@/services/activity.service";
 import { detachIdeaLineageForProjects } from "@/services/idea.service";
@@ -300,15 +301,18 @@ export async function deleteProject(companyUuid: string, uuid: string, auth?: Au
   });
   if (!project) return false;
 
-  await prisma.$transaction(async (tx) => {
+  const stops = await prisma.$transaction(async (tx) => {
     await lockProjectManagement(tx, companyUuid, uuid, auth);
     const locked = await tx.project.findFirst({ where: { companyUuid, uuid }, select: { groupUuid: true } });
+    const requests = await enqueueStopRequests(tx, { companyUuid, projectUuids: [uuid], reason: "project_deleted" });
     await detachIdeaLineageForProjects(tx, companyUuid, [project.uuid]);
     await tx.project.delete({ where: { uuid: project.uuid } });
     if (locked?.groupUuid) {
       await tx.projectGroup.update({ where: { uuid: locked.groupUuid }, data: { accessVersion: { increment: 1 } } });
     }
+    return requests;
   });
+  if (stops.length) await sendStopRequests(stops);
 
   eventBus.emitChange({
     companyUuid,

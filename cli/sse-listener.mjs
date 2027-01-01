@@ -90,6 +90,10 @@ const PROCESS_STARTED_AT = new Date();
  * @property {string[]} [capabilities]  Self-declared capability identifiers (e.g. `swarmWorker`).
  * @property {string|null} [gitCommonDir]  Realpath of the served cwd's git common dir
  *   (swarm delegation repository identity); omitted outside a git repository.
+ * @property {() => {gitCommonDir?: string|null}} [getConnectParams]  harden-swarm-dispatch-
+ *   resilience D5: called on EVERY (re)connect for the params that may change while the daemon
+ *   runs (the repository identity, recomputed so a re-cloned repository reports its new
+ *   gitCommonDir). Wins over the static `gitCommonDir`; a throwing getter falls back to it.
  * @property {{info(m:string):void,warn(m:string):void,error(m:string):void}} [logger]
  * @property {typeof fetch} [fetchImpl]  Injectable for tests.
  * @property {number} [initialDelayMs]
@@ -151,8 +155,11 @@ export class SseListener {
     // realpath of `git rev-parse --git-common-dir`. Its own param (a path may contain a
     // comma); the server stores it as the `gitCommonDir=<path>` capability entry and requires
     // an equal value for a writable delegation. Omitted outside a git repository.
-    if (typeof opts.gitCommonDir === "string" && opts.gitCommonDir) params.set("gitCommonDir", opts.gitCommonDir);
-    this.endpoint = `${this.url}/api/events/notifications?${params.toString()}`;
+    this.baseParams = params.toString();
+    this.staticGitCommonDir = typeof opts.gitCommonDir === "string" && opts.gitCommonDir ? opts.gitCommonDir : null;
+    this.getConnectParams = typeof opts.getConnectParams === "function" ? opts.getConnectParams : null;
+    /** The endpoint of the latest (re)connect (the initial one until the first connect). */
+    this.endpoint = this.buildEndpoint(this.staticGitCommonDir);
 
     this.status = "disconnected";
     /** @type {AbortController | null} */
@@ -166,6 +173,25 @@ export class SseListener {
     this.reconnectDelay = this.initialDelayMs;
   }
 
+  /** The self-reporting endpoint URL for one connect, with this connect's repository identity. */
+  buildEndpoint(gitCommonDir) {
+    const params = new URLSearchParams(this.baseParams);
+    if (typeof gitCommonDir === "string" && gitCommonDir) params.set("gitCommonDir", gitCommonDir);
+    return `${this.url}/api/events/notifications?${params.toString()}`;
+  }
+
+  /** D5: the params of THIS (re)connect — the getter is re-read every time. */
+  currentEndpoint() {
+    if (!this.getConnectParams) return this.buildEndpoint(this.staticGitCommonDir);
+    try {
+      const params = this.getConnectParams() ?? {};
+      return this.buildEndpoint(params.gitCommonDir ?? null);
+    } catch (err) {
+      this.logger.warn(`[Chorus] SSE connect params failed: ${err}`);
+      return this.buildEndpoint(this.staticGitCommonDir);
+    }
+  }
+
   /** Open the SSE connection. On failure, schedules a backoff reconnect. */
   async connect() {
     this.#clearReconnectTimer();
@@ -175,6 +201,7 @@ export class SseListener {
     this.activeRegistration = null;
 
     let response;
+    this.endpoint = this.currentEndpoint();
     try {
       response = await this.fetchImpl(this.endpoint, {
         headers: { Authorization: `Bearer ${this.apiKey}`, Accept: "text/event-stream" },

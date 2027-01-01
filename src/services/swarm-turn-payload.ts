@@ -31,6 +31,7 @@ export const swarmTurnPayloadSchema = z.object({
     baseSha: z.string().nullable(),
     branch: z.string().nullable(),
     writeScope: z.array(z.string()),
+    reportExecutionCapability: z.literal(true).optional(),
     timeoutSec: z.number().int().positive(),
     budget: z.object({
       workerBudgetTokens: z.number().int().positive().nullable(),

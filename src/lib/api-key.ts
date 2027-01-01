@@ -54,9 +54,12 @@ export function extractApiKey(authHeader: string | null): string | null {
  * member of the same company whose auth method is still enabled. Shared by API-key
  * and swarm-worker (`chw_`) authentication.
  */
-export async function isAgentOwnerEligible(agent: { companyUuid: string; ownerUuid: string | null }): Promise<boolean> {
+export async function isAgentOwnerEligible(
+  agent: { companyUuid: string; ownerUuid: string | null },
+  client?: Parameters<typeof getUserAccountState>[2],
+): Promise<boolean> {
   if (!agent.ownerUuid) return true;
-  const owner = await getUserAccountState(agent.companyUuid, agent.ownerUuid);
+  const owner = await getUserAccountState(agent.companyUuid, agent.ownerUuid, client);
   return !(!owner || owner.companyUuid !== agent.companyUuid || owner.deletedAt || owner.status !== "active" ||
     (owner.authType === "local" && (!owner.company.localAuthEnabled || owner.company.oidcEnabled)));
 }

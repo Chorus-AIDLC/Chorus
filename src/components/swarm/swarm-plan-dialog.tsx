@@ -1,5 +1,8 @@
 "use client";
 
+import { SwarmRetry } from "./swarm-retry";
+import { SwarmStatusBadge } from "./swarm-status-badge";
+
 // src/components/swarm/swarm-plan-dialog.tsx
 // Start dialog + plan-confirm dialog (redesign-swarm-ui §4.1, spec swarm-run-ui "Use swarm
 // plan card").
@@ -15,7 +18,7 @@
 //   confirm — an agent-proposed plan in pending_confirmation, shown through the shared
 //             PlanSummary with Confirm / Cancel plan.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 import { ChevronRight, Loader2, Plus, Trash2 } from "lucide-react";
@@ -31,19 +34,22 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
+import { SwarmMark } from "./swarm-mark";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 import type { SwarmMode, SwarmPlanInput, SwarmRunDetailDTO, SwarmRunEventDTO } from "@/services/swarm-run.types";
 import {
-  cancelSwarmRun,
+  cancelSwarmPlan,
   confirmSwarmRun,
   fetchSwarmEligibility,
   fetchSwarmRun,
   newIdempotencyKey,
   replaySwarmEvents,
+  swarmEventsCaughtUp,
   requestSwarmRun,
+  poolLimit,
   startSwarmRun,
   swarmErrorText,
   type SwarmEligibility,
@@ -51,9 +57,10 @@ import {
 } from "./swarm-client";
 import { useSwarmModalOptional, type SwarmPlanTarget } from "./swarm-modal-context";
 import { BudgetLine, PlanSummary, planSummaryFromRun } from "./plan-summary";
-import { deriveSwarmHealth, HEALTH_PILL } from "./swarm-health";
+import { deriveSwarmHealth } from "./swarm-health";
 import { AgentPoolSelect, useAgentPool } from "./agent-pool-select";
-import { executorsChangedInLatestPlan } from "./executor-chip";
+import { needsReconfirmation } from "./executor-chip";
+import { STREAM_RESET_EVENT, useDashboardEventsOptional } from "@/contexts/dashboard-event-context";
 import { BUDGET_TIERS, DEFAULT_TIER, SWARM_CALLOUT, SWARM_CONFIRM_BUTTON, tierBudgets, type BudgetTierName } from "./swarm-status";
 
 export { usdEnforcementFor } from "./plan-summary";
@@ -152,7 +159,10 @@ export function SwarmPlanDialog() {
 function useServerError() {
   const t = useTranslations("swarm");
   // Translated by code only: the server's message is English and never shown.
-  return (result: Extract<SwarmResult<unknown>, { ok: false }>): string => swarmErrorText(t, result.code);
+  return (result: Extract<SwarmResult<unknown>, { ok: false }>): string => {
+    const max = poolLimit(result);
+    return max === null ? swarmErrorText(t, result.code) : t("ux.poolCap", { max });
+  };
 }
 
 function CreatePlanDialog({
@@ -171,6 +181,8 @@ function CreatePlanDialog({
   const [tier, setTier] = useState<BudgetTierName>(DEFAULT_TIER);
   const [draft, setDraft] = useState<PlanDraft>(defaultDraft);
   const [eligibility, setEligibility] = useState<SwarmEligibility | null>(target.eligibility ?? null);
+  const [eligibilityError, setEligibilityError] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // One key for the dialog's lifetime: a double click or a retry after a network error
@@ -182,12 +194,14 @@ function CreatePlanDialog({
     if (target.eligibility) return;
     let cancelled = false;
     void fetchSwarmEligibility(target.targetType, target.targetUuid).then((r) => {
-      if (!cancelled && r.ok) setEligibility(r.data);
+      if (cancelled) return;
+      setEligibilityError(!r.ok);
+      if (r.ok) setEligibility(r.data);
     });
     return () => {
       cancelled = true;
     };
-  }, [target]);
+  }, [target, retry]);
 
   const set = <K extends keyof PlanDraft>(key: K, value: PlanDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
   const setWorker = (index: number, patch: Partial<WorkerDraft>) =>
@@ -204,8 +218,16 @@ function CreatePlanDialog({
   const pool = useAgentPool(target.targetType, target.targetUuid, ownPlan ? draft.mode : "readonly");
   const candidateAgentUuids = pool.selection.visible ? pool.selection.candidateAgentUuids : undefined;
 
+  let blockingReason: string | null = null;
+  if (eligibilityError) blockingReason = t("eligibility.unavailable");
+  else if (!eligibility) blockingReason = t("eligibility.checking");
+  else if (!eligibility.eligible) blockingReason = t(`eligibility.${eligibility.reason ?? "forbidden"}`);
+  else if (pool.limit !== null) blockingReason = t("ux.poolCap", { max: pool.limit });
+  else if (problem) blockingReason = t(problem);
+  else if (pool.state === "loading") blockingReason = t("agents.loading");
+
   const submit = async () => {
-    if (inFlight.current || problem) return;
+    if (inFlight.current || blockingReason) return;
     inFlight.current = true;
     setSubmitting(true);
     setError(null);
@@ -233,13 +255,14 @@ function CreatePlanDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="flex max-h-[92vh] flex-col gap-0 p-0 sm:max-w-xl" data-testid="swarm-plan-dialog">
         <DialogHeader className="min-w-0 shrink-0 border-b border-border px-6 pt-6 pb-4 [overflow-wrap:anywhere]">
-          <DialogTitle>{t("plan.title")}</DialogTitle>
+          <DialogTitle className="flex items-center gap-2"><SwarmMark size={20} />{t("plan.title")}</DialogTitle>
           <DialogDescription className="line-clamp-3" title={target.title ?? undefined}>
             {t("plan.description", { target: t(`targetType.${target.targetType}`), title: target.title || target.targetUuid.slice(0, 8) })}
           </DialogDescription>
         </DialogHeader>
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden" data-testid="swarm-plan-body">
           <div className="flex min-w-0 flex-col gap-4 px-6 py-4 [overflow-wrap:anywhere]">
+            {eligibilityError && <SwarmRetry message={t("eligibility.unavailable")} onRetry={() => setRetry((value) => value + 1)} />}
             {eligibility && !eligibility.capableDaemon && (
               <p className={cn(SWARM_CALLOUT.AMBER, "px-3 py-2 text-xs")} data-testid="swarm-no-daemon">{t("plan.noCapableDaemon")}</p>
             )}
@@ -296,7 +319,7 @@ function CreatePlanDialog({
               {t("request.hint", { maxWorkers: PLAN_LIMITS.maxWorkers })}
             </p>
 
-            {pool.state !== "hidden" && (
+            {pool.state === "error" ? <SwarmRetry message={pool.limit === null ? t("ux.poolError") : t("ux.poolCap", { max: pool.limit })} onRetry={pool.retry} /> : pool.state !== "hidden" && (
               <AgentPoolSelect
                 list={pool.list}
                 mode={ownPlan ? draft.mode : "readonly"}
@@ -306,6 +329,7 @@ function CreatePlanDialog({
               />
             )}
 
+            {!ownPlan && pool.state !== "hidden" && <p className="text-xs text-muted-foreground">{t("ux.goalWritable")}</p>}
             <Collapsible open={ownPlan} onOpenChange={(open) => { setOwnPlan(open); setError(null); }}>
               <CollapsibleTrigger asChild>
                 <Button
@@ -438,13 +462,13 @@ function CreatePlanDialog({
               </CollapsibleContent>
             </Collapsible>
 
-            {ownPlan && problem && goal.trim() && <p className="text-xs text-muted-foreground" data-testid="swarm-plan-problem">{t(problem)}</p>}
             {error && <p role="alert" className="text-xs text-destructive" data-testid="swarm-plan-error">{error}</p>}
           </div>
         </div>
         <DialogFooter className="shrink-0 gap-2 border-t border-border px-6 py-4">
           <Button variant="outline" onClick={onClose}>{t("plan.close")}</Button>
-          <Button onClick={() => void submit()} disabled={submitting || !!problem || pool.state === "loading"} data-testid="swarm-start">
+          {blockingReason && <p className="mr-auto self-center text-xs text-muted-foreground" data-testid="swarm-plan-problem">{blockingReason}</p>}
+          <Button className={SWARM_CONFIRM_BUTTON} onClick={() => void submit()} disabled={submitting || !!blockingReason} data-testid="swarm-start">
             {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {t("plan.start")}
           </Button>
@@ -476,47 +500,83 @@ function ConfirmPlanDialog({
 }) {
   const t = useTranslations("swarm");
   const serverError = useServerError();
-  const [run, setRun] = useState<SwarmRunDetailDTO | null>(null);
+  // harden-swarm-dispatch-resilience D7: ONE snapshot (run + its events at one plan version).
+  // The summary, the re-confirm prompt and the confirm action all render from it, and confirm
+  // sends its planVersion. A response for an older version never replaces a newer snapshot.
+  const [snapshot, setSnapshot] = useState<{ run: SwarmRunDetailDTO; events: SwarmRunEventDTO[]; eventsOk: boolean } | null>(null);
+  const run = snapshot?.run ?? null;
+  const events = snapshot?.events ?? [];
+  // unify-swarm-ux: a failed first load offers Retry, which bumps this tick.
+  const [loadTick, setLoadTick] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [eligibility, setEligibility] = useState<SwarmEligibility | null>(null);
-  const [events, setEvents] = useState<SwarmRunEventDTO[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"confirm" | "cancel" | null>(null);
   const [idempotencyKey] = useState(newIdempotencyKey);
   const inFlight = useRef(false);
+  const versionRef = useRef(-1);
+  const eligibilityLoaded = useRef(false);
+  const dashboard = useDashboardEventsOptional();
+
+  const load = useCallback(async () => {
+    const [r, e] = await Promise.all([fetchSwarmRun(runUuid), replaySwarmEvents(runUuid, 0)]);
+    if (!r.ok) {
+      if (versionRef.current < 0) setLoadError(serverError(r));
+      return;
+    }
+    // Keep the highest plan version (a later status change at the same version still applies).
+    if (r.data.planVersion < versionRef.current) return;
+    versionRef.current = r.data.planVersion;
+    setSnapshot((current) => ({
+      run: r.data,
+      // The plan history says which edits since the latest confirmation escalated.
+      events: e.ok ? e.data : current?.events ?? [],
+      eventsOk: e.ok,
+    }));
+    if (!eligibilityLoaded.current) {
+      eligibilityLoaded.current = true;
+      void fetchSwarmEligibility(r.data.targetType as SwarmPlanTarget["targetType"], r.data.targetUuid).then((el) => {
+        if (el.ok) setEligibility(el.data);
+      });
+    }
+    // serverError is a fresh closure per render; the loader is keyed on the run only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runUuid]);
 
   useEffect(() => {
     let cancelled = false;
-    void fetchSwarmRun(runUuid).then((r) => {
+    setLoadError(null);
+    void load().then(() => {
       if (cancelled) return;
-      if (r.ok) {
-        setRun(r.data);
-        void fetchSwarmEligibility(r.data.targetType as SwarmPlanTarget["targetType"], r.data.targetUuid).then((e) => {
-          if (!cancelled && e.ok) setEligibility(e.data);
-        });
-        // The plan history says whether the latest version changed an executor.
-        void replaySwarmEvents(r.data.uuid, 0).then((e) => {
-          if (!cancelled && e.ok) setEvents(e.data);
-        });
-      } else setLoadError(serverError(r));
     });
     return () => {
       cancelled = true;
     };
-    // serverError is a fresh closure per render; the load runs once per run.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runUuid]);
+  }, [load, loadTick]);
+
+  // Another editor (the agent via MCP, another tab) saved a newer version: refresh BOTH the run
+  // and its events, so the dialog shows and confirms that version.
+  useEffect(() => {
+    if (!dashboard) return;
+    return dashboard.subscribe((event) => {
+      if (event.type === STREAM_RESET_EVENT || (event.type === "swarm_run_changed" && event.runUuid === runUuid)) void load();
+    });
+  }, [dashboard, load, runUuid]);
 
   const pending = run?.status === "pending_confirmation";
+  const reconfirm = run && pending ? needsReconfirmation(run, events) : null;
+  // Confirm only from a complete history: until the events reach the run's lastEventSeq the
+  // re-confirm prompt may be missing a change, so confirm stays disabled and Retry reloads.
+  const eventsReady = !!run && swarmEventsCaughtUp(run, events, snapshot?.eventsOk ?? false);
 
   const act = async (kind: "confirm" | "cancel") => {
-    if (!run || inFlight.current) return;
+    if (!run || inFlight.current || (kind === "confirm" && !eventsReady)) return;
     inFlight.current = true;
     setBusy(kind);
     setError(null);
     const result = kind === "confirm"
       ? await confirmSwarmRun(run.uuid, run.planVersion, idempotencyKey)
-      : await cancelSwarmRun(run.uuid);
+      : await cancelSwarmPlan(run.uuid, run.planVersion);
     if (result.ok) {
       toast.success(t(kind === "confirm" ? "plan.confirmed" : "plan.cancelled"));
       onClose();
@@ -525,6 +585,13 @@ function ConfirmPlanDialog({
     }
     inFlight.current = false;
     setBusy(null);
+    if (result.code === "stale_plan_version") {
+      // The plan changed under the user: show the new version and ask for a fresh review.
+      await load();
+      // A cancel refused by its precondition: the plan was confirmed or edited meanwhile.
+      setError(t(kind === "cancel" ? "plan.cancelStale" : "plan.reconfirm.stale"));
+      return;
+    }
     setError(serverError(result));
   };
 
@@ -534,13 +601,13 @@ function ConfirmPlanDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="flex max-h-[92vh] flex-col gap-0 p-0 sm:max-w-xl" data-testid="swarm-plan-dialog">
         <DialogHeader className="min-w-0 shrink-0 border-b border-border px-6 pt-6 pb-4 [overflow-wrap:anywhere]">
-          <DialogTitle>{t("plan.confirmTitle")}</DialogTitle>
+          <DialogTitle className="flex items-center gap-2"><SwarmMark size={20} />{t("plan.confirmTitle")}</DialogTitle>
           <DialogDescription>{t("plan.confirmDescription")}</DialogDescription>
         </DialogHeader>
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden" data-testid="swarm-plan-body">
           <div className="flex min-w-0 flex-col gap-4 px-6 py-4 [overflow-wrap:anywhere]">
             {loadError ? (
-              <p role="alert" className="text-xs text-destructive">{loadError}</p>
+              <SwarmRetry message={loadError} onRetry={() => setLoadTick((value) => value + 1)} />
             ) : !run ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -548,7 +615,7 @@ function ConfirmPlanDialog({
               </div>
             ) : (
               <>
-                {health && <Badge className={cn("w-fit", HEALTH_PILL[health])} data-testid="swarm-confirm-health">{t(`health.${health}`)}</Badge>}
+                {health && <SwarmStatusBadge className="w-fit" health={health} data-testid="swarm-confirm-health" label={t(`health.${health}`)} />}
                 {run.mode === "writable" && eligibility?.writableAvailable === false && (
                   <p className={cn(SWARM_CALLOUT.AMBER, "px-3 py-2 text-xs")} data-testid="swarm-writable-unavailable">
                     {t("plan.writableUnavailable")}
@@ -558,8 +625,11 @@ function ConfirmPlanDialog({
                   plan={planSummaryFromRun(run)}
                   clientType={eligibility?.connection?.clientType ?? null}
                   planVersion={run.planVersion}
-                  executorsChanged={pending && executorsChangedInLatestPlan(events)}
+                  executorsChanged={reconfirm}
                 />
+                {pending && !eventsReady && (
+                  <div data-testid="swarm-plan-events-retry"><SwarmRetry message={t("plan.eventsBehind")} onRetry={() => void load()} /></div>
+                )}
                 {!pending && <p className="text-xs text-muted-foreground">{t("plan.notPending")}</p>}
               </>
             )}
@@ -570,11 +640,25 @@ function ConfirmPlanDialog({
           <Button variant="outline" onClick={onClose}>{t("plan.close")}</Button>
           {pending && (
             <>
-              <Button variant="outline" className="text-destructive" disabled={!!busy} onClick={() => void act("cancel")} data-testid="swarm-plan-cancel">
-                {busy === "cancel" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                {t("plan.cancelPlan")}
-              </Button>
-              <Button className={SWARM_CONFIRM_BUTTON} disabled={!!busy} onClick={() => void act("confirm")} data-testid="swarm-plan-confirm">
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button variant="outline" className="text-destructive" disabled={!!busy} data-testid="swarm-plan-cancel">
+                    {busy === "cancel" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                    {t("plan.cancelPlan")}
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{t("plan.cancelPlan")}</AlertDialogTitle>
+                    <AlertDialogDescription>{t("ux.cancelPlan")}</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{t("plan.close")}</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => void act("cancel")}>{t("plan.cancelPlan")}</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+              <Button className={SWARM_CONFIRM_BUTTON} disabled={!!busy || !eventsReady} onClick={() => void act("confirm")} data-testid="swarm-plan-confirm">
                 {busy === "confirm" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 {t("plan.confirm")}
               </Button>

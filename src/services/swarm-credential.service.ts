@@ -111,7 +111,7 @@ export function swarmWorkerAudit(auth: SwarmWorkerAuthContext, delegator?: Swarm
 // ===== Issue / expiry / revoke =====
 
 export interface IssueCredentialInput {
-  run: { uuid: string; companyUuid: string; projectUuid: string; workerTimeoutSec: number; dispatchWaitSec: number };
+  run: { uuid: string; companyUuid: string; projectUuid: string; workerTimeoutSec: number; dispatchWaitSec: number; mainAgentUuid?: string };
   worker: { uuid: string };
   attempt: number;
   agentUuid: string;
@@ -133,8 +133,18 @@ export async function issue(
   const now = input.now ?? new Date();
   const deadline = input.deadlineAt
     ?? new Date(now.getTime() + (input.run.dispatchWaitSec + input.run.workerTimeoutSec) * 1000);
+  // Record both owners at issue: owner-scoped revocations match them even after a reassignment.
+  const mainAgentUuid = input.run.mainAgentUuid
+    ?? (await tx.swarmRun.findFirst({ where: { uuid: input.run.uuid, companyUuid: input.run.companyUuid }, select: { mainAgentUuid: true } }))?.mainAgentUuid;
+  const owners = await tx.agent.findMany({
+    where: { companyUuid: input.run.companyUuid, uuid: { in: [...new Set([input.agentUuid, ...(mainAgentUuid ? [mainAgentUuid] : [])])] } },
+    select: { uuid: true, ownerUuid: true },
+  });
+  const ownerOf = (uuid: string | undefined) => owners.find((agent) => agent.uuid === uuid)?.ownerUuid ?? null;
   const row = await tx.swarmWorkerCredential.create({
     data: {
+      agentOwnerUuid: ownerOf(input.agentUuid),
+      mainAgentOwnerUuid: ownerOf(mainAgentUuid),
       companyUuid: input.run.companyUuid,
       projectUuid: input.run.projectUuid,
       runUuid: input.run.uuid,
@@ -247,18 +257,32 @@ export type WorkerTokenValidation =
 
 const TERMINAL_WORKER = new Set(["succeeded", "failed", "cancelled"]);
 
-/**
- * Revoke the attempt credential of a token rejected `project_access_lost`. Best effort: a
- * failure is logged and the request is still rejected (the check repeats on every request).
- */
-async function revokeLostAccessCredential(credential: SwarmWorkerCredentialRow, now: Date): Promise<void> {
-  try {
-    await prisma.$transaction((tx) => revokeForAttempt(tx, {
-      companyUuid: credential.companyUuid, workerUuid: credential.workerUuid, attempt: credential.attempt,
-    }, now));
-  } catch (error) {
-    credentialLogger.error({ err: error, credentialUuid: credential.uuid }, "Failed to revoke a project_access_lost worker credential");
-  }
+async function terminateLostAccess(credential: SwarmWorkerCredentialRow, lostAgentUuid: string) {
+  const { companyUuid, runUuid, workerUuid, attempt } = credential;
+  const swarm = await import("./swarm-run.service");
+  const revocation = await import("./swarm-revocation.service");
+  const effect = await prisma.$transaction(async tx => {
+    const run = await swarm.lockRun(tx, companyUuid, runUuid);
+    const worker = await tx.swarmWorker.findFirst({ where: { companyUuid, runUuid, uuid: workerUuid } });
+    if (!worker || worker.currentAttempt !== attempt || TERMINAL_WORKER.has(worker.status) || run.status !== "running") return;
+    if (await revocation.isRevokedForRun({ companyUuid, agentUuid: lostAgentUuid, runCreatedAt: run.createdAt, runUuid }, tx)) return;
+    if (await canActorAccessProject(companyUuid, { type: "agent", uuid: lostAgentUuid }, run.projectUuid, "viewer", tx)) return;
+    let processMainLoss: (() => Promise<void>) | undefined;
+    if (lostAgentUuid === run.mainAgentUuid) {
+      const agent = await tx.agent.findFirst({ where: { companyUuid, uuid: lostAgentUuid } });
+      if (agent?.ownerUuid) {
+        const queued = await revocation.revokeForExecutor(tx, { companyUuid, ownerUuid: agent.ownerUuid, projectUuid: run.projectUuid, source: "project_access" });
+        processMainLoss = queued.afterCommit;
+      }
+    }
+    const ended = await revocation.terminateWorkerForRevocation(tx, { run, worker, attempt, source: "project_access" });
+    const completed = await swarm.maybeComplete(tx, run);
+    return async () => {
+      await swarm.afterCommit(run, { completed, interrupt: ended ? [ended] : [] });
+      await processMainLoss?.();
+    };
+  });
+  await effect?.();
 }
 
 /**
@@ -276,16 +300,23 @@ export async function validateWorkerToken(raw: string, now: Date = new Date()): 
   const { companyUuid } = credential;
   if (credential.revokedAt) {
     // The revocation marker of `revokeForExecutor`: the worker failed `executor_revoked`
-    // for this very attempt.
-    const revokedWorker = await prisma.swarmWorker.findFirst({
-      where: { uuid: credential.workerUuid, companyUuid },
-      select: { failureReason: true, currentAttempt: true },
-    });
-    return stale(
-      revokedWorker?.failureReason === EXECUTOR_REVOKED_REASON && revokedWorker.currentAttempt === credential.attempt
-        ? "executor_revoked"
-        : "revoked",
-    );
+    // for this very attempt — or its termination is still pending (phase one revoked the
+    // credential first) and a ledger row matches the executor or the main agent.
+    const [revokedWorker, revokedRun] = await Promise.all([
+      prisma.swarmWorker.findFirst({
+        where: { uuid: credential.workerUuid, companyUuid },
+        select: { failureReason: true, currentAttempt: true },
+      }),
+      prisma.swarmRun.findFirst({ where: { uuid: credential.runUuid, companyUuid }, select: { mainAgentUuid: true, createdAt: true } }),
+    ]);
+    if (revokedWorker?.failureReason === EXECUTOR_REVOKED_REASON && revokedWorker.currentAttempt === credential.attempt) return stale("executor_revoked");
+    if (revokedRun) {
+      const { isRevokedForRun } = await import("./swarm-revocation.service");
+      for (const agentUuid of new Set([credential.agentUuid, revokedRun.mainAgentUuid])) {
+        if (await isRevokedForRun({ companyUuid, agentUuid, runCreatedAt: revokedRun.createdAt, runUuid: credential.runUuid })) return stale("executor_revoked");
+      }
+    }
+    return stale("revoked");
   }
   if (credential.expiresAt.getTime() <= now.getTime()) return stale("expired");
 
@@ -296,7 +327,7 @@ export async function validateWorkerToken(raw: string, now: Date = new Date()): 
     }),
     prisma.swarmRun.findFirst({
       where: { uuid: credential.runUuid, companyUuid },
-      select: { status: true, rootIdeaUuid: true, projectUuid: true, mainAgentUuid: true },
+      select: { status: true, rootIdeaUuid: true, projectUuid: true, mainAgentUuid: true, createdAt: true },
     }),
     prisma.agent.findFirst({
       where: { uuid: credential.agentUuid, companyUuid },
@@ -307,6 +338,10 @@ export async function validateWorkerToken(raw: string, now: Date = new Date()): 
   if (worker.currentAttempt !== credential.attempt) return stale("superseded");
   if (TERMINAL_WORKER.has(worker.status)) return stale("worker_terminal");
   if (run.status !== "running") return stale("run_not_running");
+  const { isRevokedForRun } = await import("./swarm-revocation.service");
+  for (const agentUuid of new Set([credential.agentUuid, run.mainAgentUuid])) {
+    if (await isRevokedForRun({ companyUuid, agentUuid, runCreatedAt: run.createdAt, runUuid: credential.runUuid })) return stale("executor_revoked");
+  }
   if (!agent || !(await isAgentOwnerEligible(agent))) return stale("agent_ineligible");
   // Both owners — the main agent's (A) and the executor's (B) — must still see the
   // project. Agents resolve to their owner's membership, so this is the owner check.
@@ -314,8 +349,18 @@ export async function validateWorkerToken(raw: string, now: Date = new Date()): 
   for (const agentUuid of subjects) {
     if (!(await canActorAccessProject(companyUuid, { type: "agent", uuid: agentUuid }, run.projectUuid, "viewer"))) {
       // Permanent: the attempt's credential is revoked (and its token scrubbed) at the first
-      // rejection, so re-granting access later never revives it.
-      await revokeLostAccessCredential(credential, now);
+      // rejection, in its own small write BEFORE the heavier termination — so a failing
+      // termination followed by a re-grant of access never revives it.
+      try {
+        await revokeForAttempt(prisma, { companyUuid, workerUuid: credential.workerUuid, attempt: credential.attempt }, now);
+      } catch (err) {
+        credentialLogger.error({ err, credentialUuid: credential.uuid }, "Failed to revoke a worker credential after confirmed project access loss");
+      }
+      try {
+        await terminateLostAccess(credential, agentUuid);
+      } catch (err) {
+        credentialLogger.error({ err, credentialUuid: credential.uuid }, "Failed to terminate a worker after confirmed project access loss");
+      }
       return stale("project_access_lost");
     }
   }

@@ -2654,6 +2654,23 @@
     }
   },
   "swarm": {
+    "execution": {
+      "plan": "コードやテストを実行できる保証はありません。別途検証してください。",
+      "label": "コード実行能力",
+      "level": {
+        "none": "コードの実行不可",
+        "restricted": "制限あり（読み取り専用サンドボックス）",
+        "unrestricted": "制限なし",
+        "unconfirmed": "未確認"
+      },
+      "note": {
+        "none": "このワーカーはコードを実行できません。報告内のテストはこのワーカー自身が実行したものではありません。",
+        "restricted": "このワーカーは読み取り専用サンドボックスで実行されました。テスト結果は Chorus が独立に検証したものではありません。",
+        "unconfirmed": "実行能力は未確認です。Chorus はテスト結果を独立に検証していません。"
+      },
+      "executorRevoked": "{name} はワーカー {workers} の実行権限を失いました。",
+      "candidateRevoked": "候補から {name} を削除しました。"
+    },
     "useSwarm": "Swarm を使う",
     "loading": "読み込み中…",
     "none": "—",
@@ -2691,9 +2708,12 @@
     },
     "attention": {
       "stalled": "応答が止まりました。回復しない場合、Chorus が自動で再試行します。",
-      "offline": "担当のコンピューターがオフラインです。再接続すると作業が再開します。",
-      "waiting_daemon": "空いているエージェントのコンピューターが引き受けるのを待っています。",
-      "retrying": "前回の試行が途中で終わったため、再試行しています。"
+      "offline": "{executor} のデーモンはオフラインです。再接続すると作業を再開します。",
+      "waiting_daemon": "{executor} のデーモンを待機しています。",
+      "retrying": "前回の試行が途中で終わったため、再試行しています。",
+      "executor_offline": "{executor} のデーモンがオフラインです。デーモンが再接続するとディスパッチされます。",
+      "main_place_pending": "同じリポジトリで開始する前に、メインエージェントのデーモンを待っています。",
+      "exit_confirm": "再試行の前に、前回の試行の終了を待っています。"
     },
     "attemptStatus": {
       "dispatched": "ディスパッチ済み",
@@ -2738,11 +2758,16 @@
       "attempt_timed_out": "試行タイムアウト",
       "request_created": "目標をリクエスト",
       "launched": "エージェントが起動",
+      "candidate_revoked": "候補を削除",
       "executor_revoked": "実行エージェント取り消し",
       "swarm_delegation_dispatched": "委任済み",
       "revoked_merge_authorized": "取り消しブランチのマージ許可",
       "revoked_branch_head": "保持ブランチ検証済み",
-      "revoked_branch_unverified": "保持ブランチ未検証"
+      "revoked_branch_unverified": "保持ブランチ未検証",
+      "worker_waiting": "待機中",
+      "worker_place_changed": "ワーカーが移動",
+      "readonly_head_mismatch": "コミットが異なる",
+      "readonly_head_divergence": "ワーカー間でコミットが異なる"
     },
     "eligibility": {
       "checking": "Swarm が利用できるか確認しています…",
@@ -2782,7 +2807,8 @@
       "activeProgress": "Swarm · {health} {done}/{total}",
       "startAnother": "別の Swarm を開始",
       "more": "その他の Swarm 操作",
-      "disabledSuffix": " — {reason}"
+      "disabledSuffix": " — {reason}",
+      "runsUnavailable": "この項目で実行中の Swarm があるか確認できませんでした"
     },
     "section": {
       "title": "Swarm",
@@ -2790,7 +2816,8 @@
       "tokens": "{tokens} トークン",
       "more": "Swarm の操作",
       "showAll": "すべて表示（{count}）",
-      "showFewer": "折りたたむ"
+      "showFewer": "折りたたむ",
+      "attention": "{count} 件が要対応"
     },
     "request": {
       "goal": "Swarm に何をさせますか？",
@@ -2854,10 +2881,24 @@
       "start": "Swarm を開始",
       "confirm": "確認して開始",
       "cancelPlan": "計画をキャンセル",
+      "cancelStale": "計画が変更されたため（他の人が確認した可能性があります）、キャンセルしませんでした。もう一度確認してください。",
+      "eventsBehind": "計画の履歴が完全に読み込まれていないため、再確認が必要な変更が欠けている可能性があります。確認する前に再試行してください。",
       "close": "閉じる",
       "started": "Swarm を開始しました",
       "confirmed": "Swarm の計画を確認しました",
-      "cancelled": "Swarm の計画をキャンセルしました"
+      "cancelled": "Swarm の計画をキャンセルしました",
+      "reconfirm": {
+        "title": "この計画は前回の確認後に変更されました。実行前にもう一度確認してください。",
+        "change": "{worker}: {from} → {to}",
+        "removed": "{worker}（削除済み）: {from} → {to}",
+        "poolAdded": "候補エージェントに追加: {agents}",
+        "escalation": {
+          "mode": "ワーカーがコードを変更できるようになりました",
+          "limits": "上限が引き上げられました",
+          "budget": "予算が引き上げられました"
+        },
+        "stale": "計画が変更されました。確認する前にもう一度見直してください。"
+      }
     },
     "planSummary": {
       "workerCount": "ワーカー {count} 人",
@@ -2893,9 +2934,12 @@
     "callout": {
       "attention": {
         "stalled": "{worker} の応答が止まりました。Chorus が自動で再試行します。",
-        "offline": "{worker} のコンピューターがオフラインです。再接続すると再開します。",
-        "waiting_daemon": "{worker} は空いているエージェントのコンピューターを待っています。",
-        "retrying": "{worker} は途中で終わったため、再試行しています。"
+        "offline": "{worker} は {executor} のデーモンの再接続を待っています。",
+        "waiting_daemon": "{worker} は {executor} のデーモンを待機しています。",
+        "retrying": "{worker} は途中で終わったため、再試行しています。",
+        "executor_offline": "{worker} は {executor} のデーモンの再接続を待っています。",
+        "main_place_pending": "{worker} はメインエージェントのデーモンを待っています。",
+        "exit_confirm": "{worker} は前回の試行の終了を待っています。"
       },
       "needsConfirmation": "{agent} がワーカー {count} 人の計画を提案しました。確認すると Swarm が始まります。",
       "doneWithFailures": "ワーカー {count} 人が完了しませんでした。ほかの結果は下にあります。",
@@ -2920,7 +2964,9 @@
       "retained": "ワーカーのブランチ {count} 件をレビュー用に残しました",
       "outputs": "ワーカーの出力",
       "cancelled": "この Swarm はキャンセルされました。",
-      "cancelledBecause": "キャンセル: {reason}"
+      "cancelledBecause": "キャンセル: {reason}",
+      "eventsUnavailable": "この実行のアクティビティを読み込めなかったため、完了の詳細が不完全な可能性があります。",
+      "eventsIncomplete": "この実行のアクティビティは一部しか読み込まれなかったため、完了の詳細が不完全な可能性があります。"
     },
     "progress": {
       "waiting": "{agent} の計画を待っています",
@@ -3024,7 +3070,10 @@
       "executor_revoked": "{worker} の実行エージェントが権限を失いました",
       "revoked_merge_authorized": "所有者が {worker} の保持ブランチのマージを許可しました",
       "revoked_branch_head": "デーモンが {worker} の保持ブランチの最終コミットを検証しました",
-      "revoked_branch_unverified": "デーモンは {worker} の保持ブランチを検証できませんでした"
+      "revoked_branch_unverified": "デーモンは {worker} の保持ブランチを検証できませんでした",
+      "worker_place_changed": "{worker} は実行エージェントの別の作業ディレクトリに移動しました",
+      "readonly_head_mismatch": "{worker} は計画のベースコミットとは異なるコミットを読みました",
+      "readonly_head_divergence": "ワーカーが異なるコミットを読みました"
     },
     "cancel": {
       "run": "実行をキャンセル",
@@ -3055,6 +3104,7 @@
     },
     "codes": {
       "reason": {
+        "main_agent_revoked": "メインエージェントのアクセス権が失われました",
         "budget_exhausted": "予算を使い切りました",
         "budget_exceeded": "予算を超過しました",
         "attempts_exhausted": "試行回数を使い切りました",
@@ -3090,7 +3140,8 @@
         "executor_revoked": "実行エージェントの権限が取り消されました",
         "executor_repo_mismatch": "実行エージェントがメインエージェントのリポジトリ上にありません",
         "no_capable_daemon": "利用可能なエージェントのコンピューターがありません",
-        "project_access_lost": "プロジェクト権限を失いました"
+        "project_access_lost": "プロジェクト権限を失いました",
+        "owner_changed": "項目のメインエージェントが変わりました"
       },
       "worktree": {
         "active": "使用中",
@@ -3132,16 +3183,15 @@
         "review": "レビュー"
       },
       "source": {
-        "plan": "指定",
+        "plan": "計画で指定",
         "recommended": "推奨",
         "default": "デフォルト"
       },
       "enforcement": "読み取り専用: {readonly} · 予算: {budget}",
       "enforcementPending": "開始後に制約レベルを表示",
-      "reconfirm": "このバージョンで実行エージェントが変更されました。実行前にもう一度確認してください。",
       "enforcementWritable": "書き込み可 · 予算: {budget}",
       "teamRole": "Team ロール",
-      "kindLabel": "Worker の種類"
+      "kindLabel": "種類"
     },
     "agents": {
       "title": "エージェント",
@@ -3150,12 +3200,12 @@
       "loading": "エージェントを読み込み中…",
       "teamPaused": "このアイデアの Team は一時停止中のため、すべてのワーカーを担当者が実行します。",
       "group": {
-        "assignee": "担当者",
         "worker": "Team · ワーカー",
         "development": "Team · 開発",
         "review": "Team · レビュー",
         "product": "Team · プロダクト",
-        "other": "その他のエージェント"
+        "other": "その他のエージェント",
+        "main": "メインエージェント"
       },
       "online": "オンライン",
       "offline": "オフライン",
@@ -3175,12 +3225,12 @@
       "signal": "シグナル {signal}"
     },
     "revoked": {
-      "title": "実行エージェントの権限取り消し後に保持されたブランチ",
-      "description": "実行エージェントは {branch} で作業を開始した後、権限を失いました。ブランチとワークツリーは保持され、所有者が許可しない限りマージされません。",
+      "title": "アクセスを取り消された {executor} の作業をマージしますか？",
+      "description": "{executor} は {branch} で {worker} の作業中に権限を失ったため、このブランチの作業は完了していない可能性があります。ほかのブランチは通常どおり処理されます。メインエージェントの所有者が許可しない限り、このブランチは保持されます。",
       "merge": "マージを許可",
-      "confirmTitle": "このブランチのマージを許可しますか？",
-      "confirmDescription": "メインエージェントは実行の完了時に {worker} の {branch} のコミット {sha} をマージできるようになります。マージできるのはこのコミットだけです。この作業は後で権限を取り消された実行エージェントによるものなので、先に確認してください。",
-      "keep": "マージしない",
+      "confirmTitle": "アクセスを取り消された {executor} の作業をマージしますか？",
+      "confirmDescription": "メインエージェントは完了前に検証済みの {sha} のみをマージできます。後続のコミットは対象外です。許可は取り消せません。先に変更を確認してください。",
+      "keep": "マージしない（ブランチを保持）",
       "confirmed": "マージを許可しました。メインエージェントが実行の完了時にこのコミットをマージします。",
       "confirmedBadge": "マージ許可済み",
       "ownerOnly": "このマージを許可できるのはメインエージェントの所有者だけです。",
@@ -3189,7 +3239,46 @@
       "verifiedSha": "検証済みコミット：{sha}",
       "pending": "実行エージェントのデーモンがブランチの最終コミットを報告するのを待っています。検証後にマージを許可できます。",
       "noCommits": "このブランチには実行のベース以降のコミットがないため、マージするものはありません。"
-    }
+    },
+    "wait": {
+      "label": "待機中",
+      "queued": "順番待ち",
+      "executor_offline": "{executor} のデーモンを待っています",
+      "main_place_pending": "メインエージェントを待っています",
+      "exit_confirm": "前回の試行の終了を待っています",
+      "unknown": "待機中"
+    },
+    "headDrift": {
+      "mismatch": "コミット {actual} を読みましたが、計画は {expected} から開始します。",
+      "divergence": "ワーカーが異なるコミットを読みました: {heads}",
+      "divergenceItem": "{head}（{workers}）"
+    },
+    "poolCap": {
+      "reached": "1 つのスウォームに参加できるのはメインエージェントを含めて最大 {max} エージェントです。追加するには 1 つ選択を解除してください。"
+    },
+    "ux": {
+      "retry": "再試行",
+      "assign": "エージェントを割り当てる",
+      "emptyPool": "ほかに利用可能なエージェントがないため、すべてのワーカーはメインエージェントで実行されます。",
+      "agentsSettings": "エージェント設定",
+      "teamSettings": "チーム設定",
+      "goalWritable": "書き込みが必要な場合、このリポジトリに書き込めるエージェントだけが使われます。",
+      "poolError": "エージェントを読み込めません。再試行するか、既定のプールを使用してください。",
+      "poolCap": "選択できるエージェントの上限は {max} 件です。",
+      "candidatePool": "候補プール：{pool}",
+      "poolDefault": "既定",
+      "summarising": "すべてのワーカーが終了しました。メインエージェントが結果をまとめ、マージする変更を確認しています。",
+      "autoFinalized": "24 時間後に Chorus が自動で実行を終了しました。マージの記録はありません。マージはメインエージェントのマシンで行われます。オフラインになる前の作業はリポジトリで確認してください。",
+      "declined": "エージェントが辞退しました：{reason}",
+      "conflictNext": "保持されたブランチを確認し、リポジトリの競合を解決してください。",
+      "retainedOn": "{executor} のマシンに保持され、自動削除されません。",
+      "more": "ほか {count} 件",
+      "mainOffline": "メインエージェントはオフラインです。デーモンが再接続すると計画を作成します。",
+      "session": "セッションを開く",
+      "cancelPlan": "この計画をキャンセルしますか？ ワーカーは開始されません。",
+      "keepHint": "マージしない場合、完了後もブランチと作業ツリーは実行者のマシンに残り、自分で確認できます。"
+    },
+    "labelValue": "{label}：{value}"
   },
   "ideaTeamSection": {
     "title": "Team",

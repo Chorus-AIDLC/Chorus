@@ -2,10 +2,13 @@
 // redesign-swarm-ui — entry button, start dialog, plan confirm, drawer card and the
 // master-detail run view (Result first, worker output first, Details, Activity, SSE replay).
 import React from "react";
+import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import en from "../../../../messages/en.json";
+import zh from "../../../../messages/zh.json";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock("next/link", () => ({
@@ -33,6 +36,7 @@ vi.mock("@/contexts/realtime-context", () => ({
   },
 }));
 const presence = vi.hoisted(() => ({
+  status: "ok",
   connections: [] as unknown[],
   openChatForAgent: vi.fn(),
   openChatForActiveSession: vi.fn(),
@@ -46,6 +50,8 @@ import { SwarmModalProvider, useSwarmModalOptional } from "../swarm-modal-contex
 import { SwarmPlanDialog, draftProblem, defaultDraft, draftToPlan, usdEnforcementFor } from "../swarm-plan-dialog";
 import { SwarmRunModal, eventDetail, parseRunSummary } from "../swarm-run-modal";
 import { SwarmRunsSection } from "../swarm-runs-section";
+import { WorkerExecutorCell } from "../executor-chip";
+import { PlanSummary, type PlanSummaryData } from "../plan-summary";
 import { UseSwarmButton } from "../use-swarm-button";
 import { SwarmSessionBackLink } from "../swarm-session-link";
 import { mergeEvents } from "../swarm-client";
@@ -55,8 +61,13 @@ import { swarmRunUuidOf } from "@/components/notification-popup";
 
 type Handler = (url: string, init?: RequestInit) => { status?: number; body: unknown } | undefined;
 let handler: Handler;
+// Unhandled run-list reads answer "no runs" (the entry stays disabled until they answer);
+// a test that wants the read to fail returns an error for them explicitly.
+const noRuns = (url: string): { status?: number; body: unknown } | undefined =>
+  url.endsWith("/root-idea") ? { body: { success: true, data: { rootIdeaUuid: null, directIdeaUuid: null } } }
+    : url.startsWith("/api/swarm-runs?ideaUuid=") ? { body: { success: true, data: [] } } : undefined;
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-  const r = handler(String(url), init) ?? { status: 404, body: { success: false, error: { code: "not_found", message: "nf" } } };
+  const r = handler(String(url), init) ?? noRuns(String(url)) ?? { status: 404, body: { success: false, error: { code: "not_found", message: "nf" } } };
   const status = r.status ?? 200;
   return { ok: status >= 200 && status < 300, status, json: async () => r.body } as Response;
 });
@@ -67,6 +78,7 @@ beforeEach(() => {
   sse.subscribers.clear();
   realtime.handlers = [];
   presence.connections = [];
+  presence.status = "ok";
   presence.openChatForAgent.mockClear();
   presence.openChatForActiveSession.mockClear();
   presence.setModalOpen.mockClear();
@@ -283,19 +295,59 @@ describe("UseSwarmButton", () => {
     expect(posts()).toHaveLength(0);
   });
 
-  it("the entry button reads the active run's detail, so a stalled worker shows Needs attention there too", async () => {
+  it("the entry button uses the list row's health: neutral without the aggregate, attention with it, never a detail fetch", async () => {
     presence.connections = [{ uuid: "c1", effectiveStatus: "online", lastSeenAt: NOW }];
     const stalled = runDetail({ workerCounts: { running: 1 }, workers: [worker({ attempts: [attempt({ lastHeartbeatAt: ago(5 * 60_000) })] })] });
+    let row: Record<string, unknown> = { ...stalled, workers: undefined, targetTitle: "Task T" };
     handler = (url) => {
       if (url.includes("/eligibility")) return ok(eligibility());
       if (url === "/api/entities/task/t1/root-idea") return ok({ rootIdeaUuid: "i1", directIdeaUuid: "i1" });
-      if (url === "/api/swarm-runs?ideaUuid=i1") return ok([{ ...stalled, targetTitle: "Task T" }]);
+      if (url === "/api/swarm-runs?ideaUuid=i1") return ok([row]);
       if (url === "/api/swarm-runs/r1") return ok(stalled);
       return undefined;
     };
     renderShell(<UseSwarmButton targetType="task" targetUuid="t1" title="Task T" />);
+    await screen.findByTestId("use-swarm-active");
+    expect(screen.getByTestId("use-swarm-button").getAttribute("data-health")).toBe("running");
+    expect(screen.getByTestId("use-swarm-button").textContent).toBe(`Swarm · ${en.swarm.health.running} 0/1`);
+    row = { ...row, attentionCount: 1, waitingCounts: { queued: 0, executor_offline: 0, main_place_pending: 0, exit_confirm: 0 } };
+    act(() => realtime.handlers.forEach((h) => h()));
     await waitFor(() => expect(screen.getByTestId("use-swarm-button").getAttribute("data-health")).toBe("attention"));
-    expect(screen.getByTestId("use-swarm-button").textContent).toBe(`Swarm · ${en.swarm.health.attention} 0/1`);
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/swarm-runs/r1")).toBe(false);
+  });
+
+  it("a failed run-list read never offers a duplicate 'Use swarm': it keeps the last known run, or stays disabled with Retry", async () => {
+    let listFails = false;
+    handler = (url) => {
+      if (url.includes("/eligibility")) return ok(eligibility());
+      if (url === "/api/entities/task/t1/root-idea") return ok({ rootIdeaUuid: "i1", directIdeaUuid: "i1" });
+      if (url === "/api/swarm-runs?ideaUuid=i1") {
+        return listFails ? { status: 500, body: { success: false, error: { code: "internal", message: "x" } } } : ok([{ ...runDetail({ workerCounts: { running: 1 } }), workers: undefined, targetTitle: "Task T" }]);
+      }
+      return undefined;
+    };
+    const view = renderShell(<UseSwarmButton targetType="task" targetUuid="t1" title="Task T" />);
+    await screen.findByTestId("use-swarm-active");
+    // A later read fails: the last known run stays (no second "Use swarm").
+    listFails = true;
+    act(() => realtime.handlers.forEach((h) => h()));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === "/api/swarm-runs?ideaUuid=i1").length).toBeGreaterThanOrEqual(2));
+    await act(async () => {});
+    expect(screen.getByTestId("use-swarm-active")).toBeTruthy();
+    expect(screen.getByTestId("use-swarm-button").getAttribute("data-health")).toBe("running");
+    view.unmount();
+
+    // No last known answer: disabled with the reason and a Retry that re-reads the list.
+    renderShell(<UseSwarmButton targetType="task" targetUuid="t1" title="Task T" />);
+    const button = screen.getByTestId("use-swarm-button");
+    await waitFor(() => expect(button.textContent).toContain(en.swarm.entry.runsUnavailable));
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button);
+    expect(screen.queryByTestId("swarm-plan-dialog")).toBeNull();
+    expect(posts()).toHaveLength(0);
+    listFails = false;
+    fireEvent.click(await screen.findByRole("button", { name: en.swarm.ux.retry }));
+    expect(await screen.findByTestId("use-swarm-active")).toBeTruthy();
   });
 
   it("'Start another' from the overflow opens the start dialog", async () => {
@@ -412,7 +464,7 @@ describe("SwarmPlanDialog (start)", () => {
     // Limits are collapsed with their defaults summarised.
     expect(within(dialog).getByTestId("swarm-limits").getAttribute("data-state")).toBe("closed");
     expect(within(dialog).queryByLabelText(en.swarm.plan.timeoutMin)).toBeNull();
-    expect(within(dialog).getByTestId("swarm-limits-toggle").textContent).toContain("30 min per try");
+    expect(within(dialog).getByTestId("swarm-limits-toggle").textContent).toContain("30 min per attempt");
     fireEvent.click(within(dialog).getByTestId("swarm-limits-toggle"));
     expect((within(dialog).getByLabelText(en.swarm.plan.timeoutMin) as HTMLInputElement).value).toBe("30");
     // One estimate line from the tier (Small: $1 over 2 workers × 2 tries).
@@ -498,11 +550,12 @@ describe("SwarmPlanDialog (start)", () => {
 describe("SwarmPlanDialog (confirm)", () => {
   it("shows the full shared plan summary and surfaces a stale-version error", async () => {
     const pending = runDetail({
-      status: "pending_confirmation", planVersion: 3, createdByType: "agent", workerBudgetUsd: 1.25,
+      status: "pending_confirmation", planVersion: 3, createdByType: "agent", workerBudgetUsd: 1.25, lastEventSeq: 0,
       workers: [worker({ status: "pending", attempts: [], currentAttempt: 0 }), worker({ uuid: "w2", index: 2, goal: "Audit B", status: "pending", attempts: [], currentAttempt: 0 })],
     });
     handler = (url, init) => {
       if (url === "/api/swarm-runs/r1") return ok(pending);
+      if (url.startsWith("/api/swarm-runs/r1/events")) return ok({ events: [], lastSeq: 0 });
       if (url.includes("/eligibility")) return ok(eligibility());
       if (url.endsWith("/confirm") && init?.method === "POST") {
         expect(JSON.parse(String(init.body))).toMatchObject({ planVersion: 3 });
@@ -521,17 +574,19 @@ describe("SwarmPlanDialog (confirm)", () => {
       expect.stringContaining("Audit A"), expect.stringContaining("Audit B"),
     ]);
     expect(within(summary).getByTestId("swarm-estimate").textContent).toContain("Up to $5");
-    expect(within(summary).getByTestId("swarm-plan-summary-limits").textContent).toContain("30 min per try");
+    expect(within(summary).getByTestId("swarm-plan-summary-limits").textContent).toContain("30 min per attempt");
     fireEvent.click(screen.getByTestId("swarm-plan-confirm"));
     const alert = await screen.findByTestId("swarm-plan-error");
-    expect(alert.textContent).toBe(en.swarm.serverError.stale_plan_version);
+    // harden-swarm-dispatch-resilience D7: the dialog refreshes and asks for a fresh review.
+    expect(alert.textContent).toBe(en.swarm.plan.reconfirm.stale);
   });
 });
 
 // ===== Drawer =====
 
 describe("SwarmRunsSection", () => {
-  const listItem = (over: Record<string, unknown> = {}) => ({ ...runDetail(over), targetTitle: "Task T" });
+  // A list row, as the server sends it: no workers (health comes from the row alone).
+  const listItem = (over: Record<string, unknown> = {}) => ({ ...runDetail(over), workers: undefined, targetTitle: "Task T" });
 
   it("shows at most three rows plus Show all; each row is health, goal, worker bar and done/elapsed/tokens", async () => {
     const runs = [
@@ -555,17 +610,21 @@ describe("SwarmRunsSection", () => {
     expect(screen.getAllByTestId("swarm-run-row")).toHaveLength(4);
   });
 
-  it("a stalled worker raises Needs attention in the drawer (running rows load their detail)", async () => {
+  it("without the aggregate a running row stays neutral and never fetches the run detail", async () => {
     presence.connections = [{ uuid: "c1", effectiveStatus: "online", lastSeenAt: NOW }];
     const stalled = runDetail({ workers: [worker({ attempts: [attempt({ lastHeartbeatAt: ago(5 * 60_000) })] })] });
     handler = (url) => {
-      if (url.startsWith("/api/swarm-runs?ideaUuid=i1")) return ok([listItem()]);
+      if (url.startsWith("/api/swarm-runs?ideaUuid=i1")) return ok([listItem({ workerCounts: { running: 1, retrying: 1 } })]);
       if (url === "/api/swarm-runs/r1") return ok(stalled);
       return undefined;
     };
     renderShell(<SwarmRunsSection ideaUuid="i1" />);
-    await waitFor(() => expect(screen.getByTestId("swarm-run-row").getAttribute("data-health")).toBe("attention"));
-    expect(screen.getByTestId("swarm-run-health").textContent).toBe(en.swarm.health.attention);
+    const row = await screen.findByTestId("swarm-run-row");
+    expect(row.getAttribute("data-health")).toBe("running");
+    expect(screen.getByTestId("swarm-run-health").textContent).toBe(en.swarm.health.running);
+    expect([...row.querySelectorAll("[data-segment]")].map((s) => s.getAttribute("data-segment"))).toEqual(["running", "queued"]);
+    expect(screen.getByTestId("swarm-run-usage").textContent).not.toContain("attention");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/api/swarm-runs/r1"))).toBe(false);
   });
 
   it("the drawer re-reads running runs on a cadence and does not stale a healthy worker", async () => {
@@ -590,7 +649,8 @@ describe("SwarmRunsSection", () => {
         });
       }
       expect(lists()).toBeGreaterThanOrEqual(l0 + 3);
-      expect(details()).toBeGreaterThanOrEqual(d0 + 3);
+      // The list row carries the health: re-reads never fan out to per-run details.
+      expect(details()).toBe(d0);
       expect(screen.getByTestId("swarm-run-row").getAttribute("data-health")).toBe("running");
     } finally {
       vi.useRealTimers();
@@ -617,6 +677,23 @@ describe("SwarmRunsSection", () => {
     expect(await screen.findByText(en.swarm.cancel.requestTitle)).toBeTruthy();
     fireEvent.click(screen.getByTestId("swarm-run-cancel-confirm"));
     await waitFor(() => expect(cancels).toHaveLength(1));
+  });
+
+  it("drawer cancel of a pending plan is conditional on the shown version; a confirmed-meanwhile run is left running", async () => {
+    const bodies: unknown[] = [];
+    handler = (url, init) => {
+      if (url.startsWith("/api/swarm-runs?ideaUuid=i1")) return ok([{ ...listItem(), status: "pending_confirmation", planVersion: 4 }]);
+      if (url === "/api/swarm-runs/r1/cancel" && init?.method === "POST") {
+        bodies.push(JSON.parse(String(init.body)));
+        return { ok: false, status: 409, json: async () => ({ success: false, error: { code: "stale_plan_version", message: "stale" } }) } as unknown as Response;
+      }
+      return undefined;
+    };
+    renderShell(<SwarmRunsSection ideaUuid="i1" />);
+    openMenu(await screen.findByTestId("swarm-run-menu"));
+    fireEvent.click(await screen.findByTestId("swarm-run-cancel"));
+    fireEvent.click(await screen.findByTestId("swarm-run-cancel-confirm"));
+    await waitFor(() => expect(bodies).toEqual([{ expectedStatus: "pending_confirmation", expectedPlanVersion: 4 }]));
   });
 
   it("renders nothing without runs, reloads on swarm_run events, and a row opens the run view", async () => {
@@ -1120,5 +1197,266 @@ describe("long content stays inside its box", () => {
     const body = screen.getByTestId("swarm-plan-body");
     expect(cls(body)).toEqual(expect.arrayContaining(["min-h-0", "min-w-0", "flex-1", "overflow-y-auto", "overflow-x-hidden"]));
     expect(cls(screen.getByTestId("swarm-plan-confirm").parentElement)).toContain("shrink-0");
+  });
+});
+
+describe("Swarm recovery and results", () => {
+  it.each(["keyboard", "pointer"])("retries entry eligibility by %s without re-fetching in the dialog", async (method) => {
+    let requests = 0;
+    handler = (url) => url.includes("/eligibility") && ++requests > 1 ? ok(eligibility()) : undefined;
+    const user = userEvent.setup();
+    renderShell(<UseSwarmButton targetType="idea" targetUuid="i1" />);
+    const button = screen.getByTestId("use-swarm-button");
+    await waitFor(() => expect(button).toHaveTextContent(en.swarm.eligibility.unavailable));
+    if (method === "keyboard") { button.focus(); await user.keyboard("{Enter}"); } else await user.click(button);
+    const retry = await screen.findByRole("button", { name: en.swarm.ux.retry });
+    if (method === "keyboard") { retry.focus(); await user.keyboard(" "); } else await user.click(retry);
+    await waitFor(() => expect(button).toHaveAttribute("aria-disabled", "false"));
+    await user.click(button);
+    expect(await screen.findByTestId("swarm-plan-dialog")).toBeTruthy();
+    expect(requests).toBe(2);
+  });
+
+  it.each([true, false])("preserves automatic results (has deliveries: %s)", async (hasDeliveries) => {
+    await openRun(finishedRun(hasDeliveries ? {} : { deliveries: [], summary: [] }), [event(1, "finalized", { payload: { auto: true } })]);
+    expect(screen.getByTestId("swarm-auto-finalized")).toHaveTextContent(en.swarm.ux.autoFinalized);
+    expect(screen.queryByTestId("swarm-summary-empty")).toBeNull();
+    expect(screen.queryAllByTestId("swarm-summary-item")).toHaveLength(hasDeliveries ? 2 : 0);
+  });
+  it("reopening a finalized run after cleanup still lists the merged worker and its SHA (from the finalize event)", async () => {
+    const sha = "c".repeat(40);
+    const finished = finishedRun();
+    const cleaned = { ...finished, workers: finished.workers.map((w) => ({ ...w, worktreeState: "removed", worktreePath: null })) };
+    await openRun(cleaned, [event(1, "finalized", { payload: { status: "completed", mergedWorkerUuids: ["w1"], merged: [{ workerUuid: "w1", sha }], retainedWorkerUuids: [] } })]);
+    const merged = within(screen.getByTestId("swarm-result")).getAllByTestId("swarm-merged");
+    expect(merged.map((m) => m.getAttribute("data-worker"))).toEqual(["w1"]);
+    expect(merged[0].textContent).toContain(sha.slice(0, 12));
+    expect(screen.queryByTestId("swarm-retained")).toBeNull();
+  });
+  it("a terminal run whose events fail to load says so with Retry, then shows the auto-finalize notice", async () => {
+    let fail = true;
+    const run = finishedRun();
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1") return ok(run);
+      if (url.startsWith("/api/swarm-runs/r1/events")) {
+        return fail ? { status: 500, body: { success: false, error: { code: "internal", message: "x" } } } : ok({ events: [event(1, "finalized", { payload: { auto: true } })], lastSeq: 1 });
+      }
+      return undefined;
+    };
+    renderShell(<Opener run="r1" />);
+    fireEvent.click(screen.getByText("open-run"));
+    const error = await screen.findByTestId("swarm-events-error");
+    expect(error).toHaveTextContent(en.swarm.result.eventsUnavailable);
+    expect(screen.queryByTestId("swarm-auto-finalized")).toBeNull();
+    fail = false;
+    fireEvent.click(within(error).getByRole("button", { name: en.swarm.ux.retry }));
+    expect(await screen.findByTestId("swarm-auto-finalized")).toHaveTextContent(en.swarm.ux.autoFinalized);
+    expect(screen.queryByTestId("swarm-events-error")).toBeNull();
+  });
+  it("a later-page events failure keeps the loaded prefix, says history is incomplete with Retry, and recovers the merged worker + SHA", async () => {
+    const sha = "c".repeat(40);
+    const finished = finishedRun();
+    const cleaned = { ...finished, workers: finished.workers.map((w) => ({ ...w, worktreeState: "removed", worktreePath: null })) };
+    // Page 1 is a full page (seq 1..200, a conflict among them); `finalized` is on page 2.
+    const page1 = Array.from({ length: 200 }, (_, i) => i === 4
+      ? event(5, "conflict", { workerUuid: "w2", attempt: 1, payload: { branch: "swarm/w2", files: ["src/a.ts"], detail: null } })
+      : event(i + 1, "heartbeat"));
+    const finalized = event(201, "finalized", { payload: { status: "completed", mergedWorkerUuids: ["w1"], merged: [{ workerUuid: "w1", sha }], retainedWorkerUuids: [] } });
+    let secondPageOk = false;
+    const afterSeqs: string[] = [];
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1") return ok(cleaned);
+      if (url.startsWith("/api/swarm-runs/r1/events")) {
+        const after = new URL(url, "http://x").searchParams.get("afterSeq")!;
+        afterSeqs.push(after);
+        if (after === "0") return ok({ events: page1, lastSeq: 200 });
+        return secondPageOk ? ok({ events: [finalized], lastSeq: 201 }) : { status: 503, body: { success: false, error: { code: "internal", message: "x" } } };
+      }
+      return undefined;
+    };
+    renderShell(<Opener run="r1" />);
+    fireEvent.click(screen.getByText("open-run"));
+    const error = await screen.findByTestId("swarm-events-error");
+    expect(error).toHaveTextContent(en.swarm.result.eventsIncomplete);
+    expect(error.getAttribute("data-incomplete")).toBe("true");
+    // The prefix is kept (its conflict renders), the finalize record is not there yet.
+    expect(screen.getByTestId("swarm-conflict")).toBeTruthy();
+    expect(screen.queryAllByTestId("swarm-merged")).toHaveLength(0);
+    expect(afterSeqs).toEqual(["0", "200"]);
+    secondPageOk = true;
+    fireEvent.click(within(error).getByRole("button", { name: en.swarm.ux.retry }));
+    await waitFor(() => expect(screen.queryByTestId("swarm-events-error")).toBeNull());
+    // Retry resumes after the prefix rather than re-reading it.
+    expect(afterSeqs.slice(2)).toEqual(["200"]);
+    const merged = within(screen.getByTestId("swarm-result")).getAllByTestId("swarm-merged");
+    expect(merged.map((m) => m.getAttribute("data-worker"))).toEqual(["w1"]);
+    expect(merged[0].textContent).toContain(sha.slice(0, 12));
+    expect(screen.getByTestId("swarm-conflict")).toBeTruthy();
+  });
+  it("shows an empty manual result, but keeps aggregating on Progress", async () => {
+    await openRun(finishedRun({ status: "partially_failed", summary: [] }), [event(1, "finalized")]);
+    expect(screen.getByTestId("swarm-summary-empty")).toBeTruthy();
+    expect(screen.queryByTestId("swarm-auto-finalized")).toBeNull();
+    cleanup();
+    await openRun(runDetail({ status: "aggregating" }));
+    expect(screen.getByTestId("swarm-finishing")).toHaveTextContent(en.swarm.ux.summarising);
+    expect(screen.queryByTestId("swarm-result")).toBeNull();
+  });
+  it.each(["declined_by_agent", "<b>Not enough context</b>", "other", "crash"])("explains the stored decline: %s", async (reason) => {
+    await openRun(runDetail({ status: "cancelled", cancelReason: reason }));
+    // Only the default code is localized; any other reason (even one shaped like a code) is verbatim.
+    const text = reason === "declined_by_agent" ? en.swarm.codes.reason.declined_by_agent : en.swarm.ux.declined.replace("{reason}", reason);
+    expect(screen.getByTestId("swarm-cancel-reason").textContent).toBe(text);
+    expect(screen.getByTestId("swarm-cancel-reason").querySelector("b")).toBeNull();
+  });
+  it("localizes server cancel codes and shows a user's own reason verbatim as a cancellation", async () => {
+    await openRun(runDetail({ status: "cancelled", cancelReason: "plan_expired" }));
+    expect(screen.getByTestId("swarm-cancel-reason").textContent).toBe(en.swarm.result.cancelledBecause.replace("{reason}", en.swarm.codes.reason.plan_expired));
+    cleanup();
+    await openRun(runDetail({ status: "cancelled", cancelReason: "Wrong branch" }), [event(1, "cancelled", { actorType: "user", payload: { reason: "Wrong branch", from: "running" } })]);
+    expect(screen.getByTestId("swarm-cancel-reason").textContent).toBe(en.swarm.result.cancelledBecause.replace("{reason}", "Wrong branch"));
+  });
+  it.each([
+    { status: "ok", owns: false, capable: true, hint: false },
+    { status: "ok", owns: true, capable: false, hint: true },
+    { status: "error", owns: true, capable: false, hint: false },
+  ])("only explains offline planning for a known offline main agent: $status/$owns/$capable", async ({ status, owns, capable, hint }) => {
+    presence.status = status;
+    presence.connections = [{ agentUuid: owns ? "a1" : "other", effectiveStatus: "online", swarmCapable: capable }];
+    await openRun(requestedRun());
+    const card = within(screen.getByTestId("swarm-request-card"));
+    expect(Boolean(card.queryByText(en.swarm.ux.mainOffline))).toBe(hint);
+    expect(Boolean(card.queryByRole("button", { name: en.swarm.ux.session }))).toBe(hint);
+  });
+  it("retries a failed drawer load and hides the successful empty result", async () => {
+    let calls = 0;
+    handler = () => ++calls > 1 ? ok([]) : { status: 500, body: { success: false, error: { code: "internal", message: "x" } } };
+    renderShell(<SwarmRunsSection ideaUuid="i1" />);
+    fireEvent.click(await screen.findByRole("button", { name: en.swarm.ux.retry }));
+    await waitFor(() => expect(screen.queryByTestId("swarm-runs-section")).toBeNull());
+  });
+});
+
+describe("Swarm executor presentation", () => {
+  it("shows the same health in the aggregate drawer row and loaded run with one retry and one queued worker", async () => {
+    const counts = { retrying: 1, pending: 1 };
+    const run = runDetail({ workerCounts: counts, workers: [
+      worker({ status: "retrying", waitReason: "executor_offline", dispatchWaitStartedAt: ago(300_000), attempts: [] }),
+      worker({ uuid: "w2", index: 2, status: "pending", waitReason: "queued", attempts: [] }),
+    ] });
+    handler = (url) => url.startsWith("/api/swarm-runs?ideaUuid=") ? ok([{
+      ...run, workers: undefined, waitingCounts: { executor_offline: 1, queued: 1, main_place_pending: 0, exit_confirm: 0 }, attentionCount: 1,
+    }]) : undefined;
+    renderShell(<SwarmRunsSection ideaUuid="i1" />);
+    const row = await screen.findByTestId("swarm-run-row");
+    expect(row.getAttribute("data-health")).toBe("attention");
+    // The bar keeps the real status buckets (2 undispatched = queued); attention is a separate fact.
+    expect([...row.querySelectorAll("[data-segment]")].map((s) => s.getAttribute("data-segment"))).toEqual(["queued"]);
+    expect(within(row).getByTestId("swarm-run-usage").textContent).toContain("1 needs attention");
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/swarm-runs/r1")).toBe(false);
+    cleanup();
+    await openRun(run);
+    expect(screen.getByTestId("swarm-run-status").getAttribute("data-health")).toBe("attention");
+  });
+
+  it.each(["none", "restricted", "unrestricted", "unconfirmed"] as const)("labels %s execution on the attempt only", async (level) => {
+    const reported = level === "unconfirmed" ? {} : { executionCapability: level };
+    await openRun(runDetail({ workers: [worker({ executorAgentUuid: "a1", attempts: [attempt(reported)] })] }), [], "w1");
+    fireEvent.click(await screen.findByTestId("swarm-worker-details-toggle"));
+    const chip = within(screen.getByTestId("swarm-attempt")).getByTestId("swarm-attempt-capability");
+    expect(chip).toHaveTextContent(en.swarm.execution.level[level]);
+    expect(screen.getAllByTestId("swarm-executor").every((executor) => !executor.contains(chip))).toBe(true);
+  });
+
+  it("uses the snapshot until a successful poll of the viewer’s swarm-capable connections", () => {
+    const row = (snapshot: boolean | null, status = "running") => <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+      <WorkerExecutorCell mode="readonly" worker={{ executorAgentUuid: "a1", executorOnline: snapshot, status }} />
+    </NextIntlClientProvider>;
+    const view = render(row(null));
+    expect(screen.queryByTestId("swarm-executor-online")).toBeNull();
+    view.rerender(row(false));
+    expect(screen.getByTestId("swarm-executor-online")).toHaveTextContent(en.swarm.agents.offline);
+    presence.connections = [{ agentUuid: "a1", effectiveStatus: "online", swarmCapable: false }];
+    view.rerender(row(true));
+    expect(screen.getByTestId("swarm-executor-online")).toHaveTextContent(en.swarm.agents.offline);
+    presence.connections.push({ agentUuid: "a1", effectiveStatus: "online", swarmCapable: true });
+    presence.status = "error";
+    view.rerender(row(false));
+    expect(screen.getByTestId("swarm-executor-online")).toHaveTextContent(en.swarm.agents.offline);
+    presence.status = "ok";
+    view.rerender(row(false));
+    expect(screen.getByTestId("swarm-executor-online")).toHaveTextContent(en.swarm.agents.online);
+    view.rerender(row(true, "succeeded"));
+    expect(screen.queryByTestId("swarm-executor-online")).toBeNull();
+  });
+
+  it("renders each supplied executor change once and in order across a goal-only update", () => {
+    const changes = [
+      { workerKey: "first", workerIndex: 1, goal: "Review", from: "Clay", to: "Leo" },
+      { workerKey: "second", workerIndex: 2, goal: "Test", from: "Leo", to: "Clay" },
+    ];
+    const plan: PlanSummaryData = { ...runDetail(), workers: [], candidateAgentUuids: ["Clay", "Leo"] };
+    const summary = (goal: string, confirmed = false) => <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+      <PlanSummary plan={{ ...plan, goal }} clientType={null} executorChanges={confirmed ? [] : changes} />
+    </NextIntlClientProvider>;
+    const view = render(summary("Version 1"));
+    const ordered = () => within(screen.getByTestId("swarm-executor-reconfirm")).getAllByRole("listitem").map((entry) => entry.textContent);
+    expect(ordered()).toEqual(["Worker 1: Clay → Leo", "Worker 2: Leo → Clay"]);
+    view.rerender(summary("Changed goal only"));
+    expect(ordered()).toEqual(["Worker 1: Clay → Leo", "Worker 2: Leo → Clay"]);
+    view.rerender(summary("Confirmed", true));
+    expect(screen.queryByTestId("swarm-executor-reconfirm")).toBeNull();
+  });
+
+  it("uses the supplied prompt's semantic labels, current positions, removed worker, pool and budget escalation", () => {
+    const messages = { ...en, swarm: { ...en.swarm, plan: { ...en.swarm.plan, reconfirm: {
+      title: "Review changes", change: "{worker}: {from} → {to}", removed: "{worker} (removed): {from} → {to}",
+      poolAdded: "Added: {agents}", escalation: { budget: "Higher budget" },
+    } } } };
+    const plan: PlanSummaryData = { ...runDetail(), workers: [] };
+    const changes = [
+      { workerKey: "first", workerIndex: 8, currentIndex: 2, goal: "Audit", from: "a1", to: "a2" },
+      { workerKey: "second", workerIndex: 3, currentIndex: null, goal: "Build", from: "a2", to: "a1" },
+    ];
+    render(<NextIntlClientProvider locale="en" messages={messages} timeZone="UTC"><PlanSummary plan={plan} clientType={null}
+      executorsChanged={{ changes, names: { a1: "Clay", a2: "Leo" }, poolAdded: ["a2"], escalationKeys: ["executor_changed", "budget"] }} />
+    </NextIntlClientProvider>);
+    const notice = within(screen.getByTestId("swarm-executor-reconfirm"));
+    expect(notice.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Worker 2: Clay → Leo", "Worker 3 (Build) (removed): Leo → Clay"]);
+    expect(notice.getByText("Added: Leo")).toBeTruthy();
+    expect(notice.getByText("Higher budget")).toBeTruthy();
+  });
+
+  it.each([
+    ["en", en, "Candidate pool: Clay, Leo, Mia", "src/a, src/b"],
+    ["zh", zh, "Clay、Leo、Mia", "src/a、src/b"],
+  ] as const)("enumerates with the locale's list punctuation (%s)", (locale, messages, pool, scope) => {
+    const plan: PlanSummaryData = { ...runDetail(), mode: "writable", candidateAgentUuids: ["Clay", "Leo", "Mia"],
+      workers: [{ key: "w1", index: 1, goal: "Build", expectedOutput: "Code", writeScope: ["src/a", "src/b"] }] };
+    render(<NextIntlClientProvider locale={locale} messages={messages} timeZone="UTC"><PlanSummary plan={plan} clientType={null} /></NextIntlClientProvider>);
+    const summary = screen.getByTestId("swarm-plan-summary");
+    expect(summary.textContent).toContain(pool);
+    expect(summary.textContent).toContain(scope);
+  });
+
+  it("shows the remaining attention count next to the first worker", async () => {
+    await openRun(runDetail({ workers: [1, 2, 3].map((index) => worker({ uuid: `w${index}`, index, status: "retrying" })) }));
+    expect(screen.getByTestId("swarm-callout")).toHaveTextContent("Worker 1");
+    expect(screen.getByTestId("swarm-callout")).toHaveTextContent("+2 more");
+  });
+
+  it("recovers a run load without closing the modal", async () => {
+    let recovered = false;
+    handler = (url) => {
+      if (url === "/api/swarm-runs/r1" && recovered) return ok(runDetail());
+      if (url.includes("/events")) return ok({ events: [], lastSeq: 0 });
+    };
+    renderShell(<Opener run="r1" />);
+    fireEvent.click(screen.getByText("open-run"));
+    const retry = await screen.findByRole("button", { name: en.swarm.ux.retry });
+    expect(screen.getAllByRole("button", { name: en.swarm.plan.close }).length).toBeGreaterThan(0);
+    recovered = true;
+    fireEvent.click(retry);
+    expect(await screen.findByTestId("swarm-run-status")).toHaveTextContent(en.swarm.health.running);
   });
 });

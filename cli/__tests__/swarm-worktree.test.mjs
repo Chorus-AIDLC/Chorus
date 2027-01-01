@@ -645,6 +645,120 @@ describe("removeIfSafe + cleanup", () => {
     expect([w2, w3, w4].every((w) => existsSync(w.path))).toBe(true);
   });
 
+  it("a removal whose report failed stays recorded and is re-reported on the next pass (harden D9)", async () => {
+    const { repo, base } = makeRepo();
+    const store = createSwarmAttemptStore({ path: join(tempDir(), "swarm-attempts.json") });
+    const manager = createSwarmWorktreeManager({ store, agentUuid: "agent-1", logger: silent, lockOptions: FAST_LOCK });
+    const wt = await manager.prepareWorktree({ payload: swarmPayload({ runUuid: RUN, workerUuid: "w-1", workerIndex: 1,
+      attemptUuid: "att-1-1", mode: "writable", baseSha: base, branch: swarmBranchName(RUN_SHORT, 1) }), cwd: repo });
+    wt.cleanup();
+    const rest = {
+      getRun: vi.fn(async () => ({ ok: true, data: { status: "completed", workers: [{ uuid: "w-1", worktreeState: "merged" }] } })),
+      reportWorktree: vi.fn(async () => ({ ok: false, status: null, error: "network" })),
+    };
+    const first = await manager.cleanup({ rest, runUuid: RUN });
+    expect(first).toEqual([expect.objectContaining({ workerUuid: "w-1", action: "removed_unreported" })]);
+    expect(existsSync(wt.path)).toBe(false);
+    expect(store.listWorktrees("agent-1")).toEqual([expect.objectContaining({ workerUuid: "w-1", removedUnreported: true })]);
+    // The server is back: the next pass re-sends `removed` and drops the record only after ok: true.
+    rest.reportWorktree.mockResolvedValue({ ok: true });
+    const second = await manager.cleanup({ rest, runUuid: RUN });
+    expect(second).toEqual([expect.objectContaining({ workerUuid: "w-1", action: "removed" })]);
+    expect(rest.reportWorktree.mock.calls).toEqual([["w-1", { state: "removed" }], ["w-1", { state: "removed" }]]);
+    expect(store.listWorktrees("agent-1")).toEqual([]);
+    // A pass for ANOTHER run never touches this run's records.
+    expect(await manager.cleanup({ rest, runUuid: "other-run" })).toEqual([]);
+  });
+
+  it("a removedUnreported record only re-reports: the path is never touched again, even when it holds another worktree", async () => {
+    const { repo, base } = makeRepo();
+    const store = createSwarmAttemptStore({ path: join(tempDir(), "swarm-attempts.json") });
+    const manager = createSwarmWorktreeManager({ store, agentUuid: "agent-1", logger: silent, lockOptions: FAST_LOCK });
+    const wt = await manager.prepareWorktree({ payload: swarmPayload({ runUuid: RUN, workerUuid: "w-1", workerIndex: 1,
+      attemptUuid: "att-1-1", mode: "writable", baseSha: base, branch: swarmBranchName(RUN_SHORT, 1) }), cwd: repo });
+    wt.cleanup();
+    const rest = {
+      getRun: vi.fn(async () => ({ ok: true, data: { status: "completed", workers: [{ uuid: "w-1", worktreeState: "merged" }] } })),
+      // No response at all (a reporter that resolves undefined) is NOT success.
+      reportWorktree: vi.fn(async () => undefined),
+    };
+    expect(await manager.cleanup({ rest, runUuid: RUN })).toEqual([expect.objectContaining({ action: "removed_unreported" })]);
+    expect(existsSync(wt.path)).toBe(false);
+    // The path is reused by another (clean, idle) worktree the server would call merged.
+    const reused = await ensureWorktree({ repoRoot: repo, runShort: RUN_SHORT, index: 1, baseSha: base });
+    expect(reused.path).toBe(wt.path);
+    const keep = async (r) => {
+      expect(await manager.cleanup({ rest: r, runUuid: RUN })).toEqual([expect.objectContaining({ workerUuid: "w-1", action: "removed_unreported" })]);
+      expect(existsSync(wt.path)).toBe(true);
+      expect(store.listWorktrees("agent-1")).toEqual([expect.objectContaining({ removedUnreported: true })]);
+    };
+    await keep(rest); // undefined response
+    rest.reportWorktree.mockResolvedValue({ ok: false, status: 503 });
+    await keep(rest); // failed report
+    await keep({ getRun: rest.getRun }); // no reporter
+    rest.getRun.mockResolvedValue({ ok: false, status: null });
+    await keep(rest); // server unreachable: still only a report attempt
+    expect(rest.reportWorktree.mock.calls.every(([, body]) => body.state === "removed")).toBe(true);
+    // ok: true drops the record; the reused tree is left alone.
+    rest.getRun.mockResolvedValue({ ok: true, data: { status: "completed", workers: [{ uuid: "w-1", worktreeState: "merged" }] } });
+    rest.reportWorktree.mockResolvedValue({ ok: true });
+    expect(await manager.cleanup({ rest, runUuid: RUN })).toEqual([expect.objectContaining({ action: "removed" })]);
+    expect(store.listWorktrees("agent-1")).toEqual([]);
+    expect(existsSync(wt.path)).toBe(true);
+    // The server already saying `removed` also drops it, without a report.
+    store.recordWorktree({ path: wt.path, repoRoot: repo, runUuid: RUN, workerUuid: "w-1", index: 1, agentUuid: "agent-1", removedUnreported: true });
+    rest.getRun.mockResolvedValue({ ok: true, data: { status: "completed", workers: [{ uuid: "w-1", worktreeState: "removed" }] } });
+    rest.reportWorktree.mockClear();
+    await manager.cleanup({ rest, runUuid: RUN });
+    expect(rest.reportWorktree).not.toHaveBeenCalled();
+    expect(store.listWorktrees("agent-1")).toEqual([]);
+    expect(existsSync(wt.path)).toBe(true);
+  });
+
+  it("a cleanup requested while the worktree is in_use runs once after the local lock is released", async () => {
+    const { repo, base } = makeRepo();
+    const store = createSwarmAttemptStore({ path: join(tempDir(), "swarm-attempts.json") });
+    const manager = createSwarmWorktreeManager({ store, agentUuid: "agent-1", logger: silent, lockOptions: FAST_LOCK });
+    const wt = await manager.prepareWorktree({ payload: swarmPayload({ runUuid: RUN, workerUuid: "w-1", workerIndex: 1,
+      attemptUuid: "att-1-1", mode: "writable", baseSha: base, branch: swarmBranchName(RUN_SHORT, 1) }), cwd: repo });
+    const rest = {
+      getRun: vi.fn(async () => ({ ok: true, data: { status: "completed", workers: [{ uuid: "w-1", worktreeState: "merged" }] } })),
+      reportWorktree: vi.fn(async () => ({ ok: true })),
+    };
+    expect(await manager.cleanup({ rest, runUuid: RUN })).toEqual([expect.objectContaining({ action: "kept", reason: "in_use" })]);
+    expect(existsSync(wt.path)).toBe(true);
+    expect(rest.getRun).toHaveBeenCalledTimes(1);
+    wt.cleanup(); // the attempt ends: its lock is released
+    await vi.waitFor(() => expect(existsSync(wt.path)).toBe(false));
+    expect(rest.getRun).toHaveBeenCalledTimes(2);
+    expect(rest.reportWorktree.mock.calls).toEqual([["w-1", { state: "removed" }]]);
+    expect(store.listWorktrees("agent-1")).toEqual([]);
+    // Exactly once: a second release schedules nothing more.
+    wt.cleanup();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(rest.getRun).toHaveBeenCalledTimes(2);
+  });
+
+  it("daemon wiring: the in_use retry goes through the daemon's coalesced per-run pass (scheduleCleanup)", async () => {
+    const { repo, base } = makeRepo();
+    const scheduleCleanup = vi.fn(async () => []);
+    const manager = createSwarmWorktreeManager({ logger: silent, lockOptions: FAST_LOCK, scheduleCleanup,
+      store: createSwarmAttemptStore({ path: join(tempDir(), "swarm-attempts.json") }), agentUuid: "agent-1" });
+    const wt = await manager.prepareWorktree({ payload: swarmPayload({ runUuid: RUN, workerUuid: "w-1", workerIndex: 1,
+      attemptUuid: "att-1-1", mode: "writable", baseSha: base, branch: swarmBranchName(RUN_SHORT, 1) }), cwd: repo });
+    const rest = {
+      getRun: vi.fn(async () => ({ ok: true, data: { status: "completed", workers: [{ uuid: "w-1", worktreeState: "merged" }] } })),
+      reportWorktree: vi.fn(async () => ({ ok: true })),
+    };
+    await manager.cleanup({ rest, runUuid: RUN });
+    expect(scheduleCleanup).not.toHaveBeenCalled();
+    wt.cleanup();
+    await vi.waitFor(() => expect(scheduleCleanup).toHaveBeenCalledExactlyOnceWith(RUN));
+    const { readFileSync: read } = await import("node:fs");
+    // buildDaemon wires it to cleanupSwarmWorktrees (per-run coalescing).
+    expect(read(new URL("../daemon.mjs", import.meta.url), "utf8")).toMatch(/scheduleCleanup: \(runUuid\) => cleanupSwarmWorktrees\(runUuid\)/);
+  });
+
   it("a restart (new manager) reuses the same path and branch, startHead = the current branch head", async () => {
     const { repo, base } = makeRepo();
     const payload = (attempt) => swarmPayload({ runUuid: RUN, workerUuid: "w-1", workerIndex: 1, attempt, attemptUuid: `att-${attempt}`,
@@ -1159,7 +1273,8 @@ describe("prepareSwarmAttempt + Waker with writable worktrees", () => {
       resolveReadonlyLevel: async () => "harness_sandbox", prepareWorktree,
     });
     expect(prepareWorktree).not.toHaveBeenCalled();
-    expect(prepared).toMatchObject({ cwd: repo, worktree: null, startHead: null });
+    // harden-swarm-dispatch-resilience D8: a read-only attempt reports its cwd's HEAD (no worktree).
+    expect(prepared).toMatchObject({ cwd: repo, worktree: null, startHead: expect.stringMatching(/^[0-9a-f]{40}$/) });
     expect(prepared.env.CHORUS_SWARM_START_HEAD).toBeUndefined();
     expect(existsSync(join(repo, ".chorus"))).toBe(false);
     prepared.cleanup();
@@ -1182,6 +1297,41 @@ describe("daemon wiring: cleanup at start and after a swarm completion wake", ()
     });
     await daemon.start();
     expect(cleanup).toHaveBeenCalledExactlyOnceWith({ rest: swarmRest });
+  });
+
+  it("swarm_cleanup control commands for two runs both run (per-run coalescing), and never block each other (harden D9)", async () => {
+    const { buildDaemon } = await import("../daemon.mjs");
+    const releases = [];
+    const cleanup = vi.fn(({ runUuid }) => new Promise((resolve) => releases.push(() => resolve([{ runUuid }]))));
+    const swarmRest = { exit: vi.fn(async () => ({ ok: true })), received: vi.fn(), ack: vi.fn(), heartbeat: vi.fn(), getRun: vi.fn(), reportWorktree: vi.fn() };
+    let sse = null;
+    const daemon = buildDaemon({ url: "https://c", apiKey: "cho_x", agentUuid: "agent-1" }, {
+      agentType: "claude-code", logger: silent, spawner: { wake: vi.fn(async () => ({ exitCode: 0 })), env: {}, platform: "linux" },
+      mcpClient: { callTool: vi.fn(), disconnect: vi.fn() }, lineage: { resolve: vi.fn() },
+      hooks: { onConnect: vi.fn(), onExecutionChange() {} },
+      makeSseListener: (opts) => { sse = opts; return { connect: vi.fn(), disconnect: vi.fn() }; },
+      swarmAttemptStore: { list: () => [], record: vi.fn(), remove: vi.fn() },
+      swarmRest, swarmWorktreeManager: { prepareWorktree: vi.fn(), cleanup },
+      resolveSwarmReadonlyLevel: async () => "harness_sandbox", getSwarmCliVersion: async () => null,
+    });
+    const started = daemon.start();
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(1)); // the startup (full) pass, still running
+    releases.shift()();
+    await started;
+    expect(typeof sse.onControl).toBe("function");
+    sse.onConnectionId("conn-1");
+    const event = (runUuid) => ({ type: "control", command: "swarm_cleanup", targetConnectionUuid: "conn-1", entityType: "swarm_run", entityUuid: runUuid });
+    sse.onControl(event("run-x"));
+    sse.onControl(event("run-y"));
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(3));
+    expect(cleanup.mock.calls.slice(1).map(([arg]) => arg.runUuid)).toEqual(["run-x", "run-y"]);
+    // A repeat for run-x while its pass runs queues exactly ONE follow-up pass.
+    sse.onControl(event("run-x"));
+    sse.onControl(event("run-x"));
+    releases.splice(0).forEach((release) => release());
+    await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(4));
+    expect(cleanup.mock.calls[3][0].runUuid).toBe("run-x");
+    releases.splice(0).forEach((release) => release());
   });
 
   it("the Waker triggers onRunCompletionWake after a swarm_run_completed wake, not after other wakes", async () => {

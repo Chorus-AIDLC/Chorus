@@ -5,6 +5,7 @@ import { fixture, auth, group, groupMember, project, localMember } from "@/servi
 // Swarm executor revocation (add-swarm-cross-agent-delegation §6): recorded, never touches the db.
 const swarmRevocation = vi.hoisted(() => ({ revokeForExecutor: vi.fn(), afterCommit: vi.fn() }));
 vi.mock("@/services/swarm-revocation.service", () => ({
+  enqueueStopRequests: vi.fn(async () => []),
   revokeForExecutor: async (...args: unknown[]) => {
     swarmRevocation.revokeForExecutor(...args);
     return { workerUuids: [], afterCommit: async () => { swarmRevocation.afterCommit(); } };

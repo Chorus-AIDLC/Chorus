@@ -142,6 +142,66 @@ export function assertTransition(kind: "run" | "worker", from: string, to: strin
   }
 }
 
+// ===== Dispatch wait (harden-swarm-dispatch-resilience D1 / D2) =====
+
+/**
+ * Why an undispatched (`pending` / `retrying`) worker of a running run waits, recorded on
+ * every dispatch pass. Only the counting reasons run the dispatch-wait clock.
+ */
+export const SWARM_WAIT_REASONS = ["queued", "executor_offline", "main_place_pending", "exit_confirm"] as const;
+export type SwarmWaitReason = (typeof SWARM_WAIT_REASONS)[number];
+export const COUNTING_WAIT_REASONS: readonly SwarmWaitReason[] = ["executor_offline", "main_place_pending", "exit_confirm"];
+export const isCountingWaitReason = (reason: string | null | undefined): reason is SwarmWaitReason =>
+  !!reason && (COUNTING_WAIT_REASONS as readonly string[]).includes(reason);
+
+/** D2: a delegated `retrying` worker whose executor is offline waits this long (from `offlineSince`). */
+export const DELEGATED_RETRY_GRACE_MS = 240_000;
+
+/**
+ * The one dispatch-wait timeout predicate (D1), shared by the sweeper's SQL selection and the
+ * locked `failWorker` guard: only a classified counting wait can expire, at the earlier of the
+ * total bound (`dispatchWaitStartedAt + dispatchWaitSec`) and — for a delegated retry offline —
+ * the grace bound (`offlineSince + DELEGATED_RETRY_GRACE_MS`), attributed to whichever absolute
+ * deadline came first. Null = not expired.
+ */
+export function dispatchWaitExpiry(
+  worker: {
+    status: string; waitReason: string | null; dispatchWaitStartedAt: Date | null; offlineSince: Date | null;
+    executorAgentUuid: string;
+  },
+  run: { mainAgentUuid: string; dispatchWaitSec: number },
+  now: Date,
+): { deadline: "grace" | "total" } | null {
+  if (worker.status !== "pending" && worker.status !== "retrying") return null;
+  if (!isCountingWaitReason(worker.waitReason) || !worker.dispatchWaitStartedAt) return null;
+  const t = now.getTime();
+  const total = worker.dispatchWaitStartedAt.getTime() + run.dispatchWaitSec * 1000;
+  const grace = worker.executorAgentUuid !== run.mainAgentUuid && worker.status === "retrying" &&
+    worker.waitReason === "executor_offline" && worker.offlineSince !== null
+    ? worker.offlineSince.getTime() + DELEGATED_RETRY_GRACE_MS
+    : null;
+  // Attribute the expiry to the EARLIER absolute deadline that has passed (a tie goes to the
+  // total bound); when both have passed, the one that fired first wins.
+  if (grace !== null && grace <= t && grace < total) return { deadline: "grace" };
+  if (total <= t) return { deadline: "total" };
+  return null;
+}
+
+// ===== Plan escalation (harden-swarm-dispatch-resilience D7 / I-4) =====
+
+export const PLAN_ESCALATION_KEYS = ["executor_changed", "delegate_added", "pool_added", "mode", "limits", "budget"] as const;
+export type PlanEscalationKey = (typeof PLAN_ESCALATION_KEYS)[number];
+
+/** One executor change of a `plan_updated` event, identified by the worker's persisted plan key. */
+export interface PlanExecutorChange {
+  workerKey: string;
+  /** Display fallbacks: the worker's index and goal at that plan version. */
+  workerIndex: number;
+  goal: string;
+  from: string;
+  to: string;
+}
+
 // ===== Plan =====
 
 export const SWARM_LIMITS = {
@@ -164,11 +224,29 @@ export type SwarmWorkerKind = (typeof SWARM_WORKER_KINDS)[number];
 export const SWARM_EXECUTOR_SOURCES = ["plan", "recommended", "default"] as const;
 export type SwarmExecutorSource = (typeof SWARM_EXECUTOR_SOURCES)[number];
 
-/** Max agents in a run's candidate pool (the main agent included). */
+/** Max agents in a run's candidate pool (the main agent included), checked after normalisation. */
 export const MAX_CANDIDATE_AGENTS = 50;
+/**
+ * harden-swarm-dispatch-resilience D6: a loose abuse bound on a RAW candidate list (before
+ * de-duplication and before the main agent is added). The real cap is {@link assertPoolSize}.
+ * Shared with the MCP tool schemas (src/mcp/tools/swarm.ts).
+ */
+export const MAX_CANDIDATE_INPUT = 200;
+
+/**
+ * The single candidate-pool cap (D6): runs once on every normalised pool (de-duplicated, main
+ * agent included) — propose, update, start, confirm, launch, request and the Team default pool.
+ * An oversized pool is rejected, never truncated.
+ */
+export function assertPoolSize(pool: readonly string[]): void {
+  if (pool.length > MAX_CANDIDATE_AGENTS) {
+    throw new SwarmError("invalid_plan", `At most ${MAX_CANDIDATE_AGENTS} candidate agents (the main agent included); got ${pool.length}`,
+      { max: MAX_CANDIDATE_AGENTS, size: pool.length });
+  }
+}
 
 const agentUuid = z.string().uuid().transform((value) => value.toLowerCase());
-const candidateAgentUuids = z.array(agentUuid).max(MAX_CANDIDATE_AGENTS);
+const candidateAgentUuids = z.array(agentUuid).max(MAX_CANDIDATE_INPUT);
 
 export const swarmWorkerPlanSchema = z.object({
   goal: text(4000),
@@ -204,6 +282,10 @@ export const swarmPlanSchema = z.object({
 }).superRefine((plan, ctx) => {
   if (plan.workers.length > plan.maxWorkers) {
     ctx.addIssue({ code: "custom", path: ["workers"], message: `Plan declares ${plan.workers.length} workers but maxWorkers is ${plan.maxWorkers}` });
+  }
+  if (plan.mode === "readonly" && plan.baseSha && !BASE_SHA_RE.test(plan.baseSha)) {
+    // harden-swarm-dispatch-resilience D8: optional for a read-only plan, but well-formed when set.
+    ctx.addIssue({ code: "custom", path: ["baseSha"], message: "baseSha must be a commit SHA (7-40 lowercase hex)" });
   }
   if (plan.mode === "writable") {
     if (!plan.baseSha || !BASE_SHA_RE.test(plan.baseSha)) {
@@ -457,6 +539,19 @@ export interface SwarmWorkerDTO {
   status: string;
   currentAttempt: number;
   dispatchWaitStartedAt: string | null;
+  /**
+   * harden-swarm-dispatch-resilience D1: why an undispatched worker waits (see
+   * {@link SWARM_WAIT_REASONS}); null once dispatched / ended and on rows from before the
+   * migration. Optional for DTOs from an older server.
+   */
+  waitReason?: string | null;
+  /** Start of the current `executor_offline` wait (the delegated retry grace window). */
+  offlineSince?: string | null;
+  /**
+   * D7: the worker's stable plan identity across edits (`plan_updated.executorChanges[].workerKey`).
+   * A legacy row without a stored key reads as `legacy:<uuid>` (never persisted or matched).
+   */
+  planKey?: string;
   failureReason: string | null;
   branch: string | null;
   worktreePath: string | null;
@@ -477,6 +572,13 @@ export interface SwarmWorkerDTO {
   executionCwd: string | null;
   revokedBranch: boolean;
   attempts: SwarmAttemptDTO[];
+  /**
+   * harden-swarm-dispatch-resilience D8 (run detail, read-only): the worker's latest attempt
+   * read a different commit than the run's `baseSha`. Absent when it matched or reported none.
+   */
+  headMismatch?: { expected: string; actual: string };
+  /** unify-swarm-ux: the executor has an effectively-online, swarm-capable connection (detail only; null = unknown). */
+  executorOnline?: boolean | null;
 }
 
 export interface SwarmDeliveryDTO {
@@ -551,7 +653,21 @@ export interface SwarmRunDTO {
   createdAt: string;
   updatedAt: string;
   workerCounts: Record<string, number>;
+  /**
+   * harden-swarm-dispatch-resilience I-3: undispatched workers per wait reason. Absent from an
+   * older server.
+   */
+  waitingCounts?: SwarmWaitingCounts;
+  /**
+   * I-3: workers whose derived state is attention (queued workers never count). List surfaces
+   * use it when workers are not loaded; absent from an older server (neutral fallback).
+   */
+  attentionCount?: number;
+  /** List rows (I-3): the reason of the first worker in attention, index order; null/absent from older servers. */
+  attentionReason?: string | null;
 }
+
+export type SwarmWaitingCounts = Record<SwarmWaitReason, number>;
 
 /** A drawer row: the run plus its target's title and the known-usage rollup. */
 export interface SwarmRunListItemDTO extends SwarmRunDTO {
@@ -561,6 +677,11 @@ export interface SwarmRunListItemDTO extends SwarmRunDTO {
 
 export interface SwarmRunDetailDTO extends SwarmRunDTO {
   workers: SwarmWorkerDTO[];
+  /**
+   * D8: a read-only run without `baseSha` whose attempts reported two or more distinct HEADs —
+   * each HEAD with its workers (null otherwise). Optional for an older server.
+   */
+  headDivergence?: Array<{ head: string; workerUuids: string[] }> | null;
   deliveries: SwarmDeliveryDTO[];
   usage: SwarmUsageDTO;
   /** Known usage per worker uuid (workers with no finished turn are absent). */

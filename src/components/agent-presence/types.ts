@@ -19,6 +19,7 @@ export interface ConnectionView {
   cwd: string | null; // working directory this connection serves; null for an old daemon
   startedAt: string | null;
   status: string;
+  swarmCapable?: boolean;
   effectiveStatus: "online" | "offline";
   connectedAt: string;
   lastSeenAt: string;

@@ -71,11 +71,15 @@ describe("confirmSwarmPlanFromPending", () => {
 describe("cancelSwarmPlanFromPending", () => {
   it("cancels a still-pending plan and is stale otherwise", async () => {
     expect(await cancelSwarmPlanFromPending("r1", "2")).toEqual({ success: true });
-    expect(swarm.cancelRun).toHaveBeenCalledWith(auth, "r1", { reason: "cancelled_from_pending" });
+    expect(swarm.cancelRun).toHaveBeenCalledWith(auth, "r1", { reason: "cancelled_from_pending", expectedStatus: "pending_confirmation", expectedPlanVersion: 2 });
     swarm.getRun.mockResolvedValue({ uuid: "r1", status: "cancelled", planVersion: 2 });
     expect(await cancelSwarmPlanFromPending("r1", "2")).toEqual({ success: false, code: "stale" });
     swarm.getRun.mockResolvedValue({ uuid: "r1", status: "pending_confirmation", planVersion: 2 });
     swarm.cancelRun.mockRejectedValueOnce(new swarm.SwarmError("invalid_transition"));
+    expect(await cancelSwarmPlanFromPending("r1", "2")).toEqual({ success: false, code: "stale" });
+    // Confirmed by another editor between the guard read and the locked cancel: the service's
+    // precondition refuses (stale_plan_version), surfaced as stale.
+    swarm.cancelRun.mockRejectedValueOnce(new swarm.SwarmError("stale_plan_version"));
     expect(await cancelSwarmPlanFromPending("r1", "2")).toEqual({ success: false, code: "stale" });
   });
 });

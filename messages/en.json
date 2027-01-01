@@ -966,7 +966,7 @@
           "description": "Assign and resolve ideas, delegate tasks, gate proposals and tasks, and write completion reports."
         },
         "worker": {
-          "name": "Worker",
+          "name": "Swarm executor",
           "description": "Run swarm workers for the main agent. Never routed for orchestration, product, review or handoff. Needs only the five read permissions."
         }
       }
@@ -2654,11 +2654,28 @@
     }
   },
   "swarm": {
-    "useSwarm": "Use swarm",
+    "execution": {
+      "plan": "Running code or tests is not guaranteed. Plan a separate verification step.",
+      "label": "Code execution",
+      "level": {
+        "none": "Cannot run code",
+        "restricted": "Limited (read-only sandbox)",
+        "unrestricted": "Not restricted",
+        "unconfirmed": "Unconfirmed"
+      },
+      "note": {
+        "none": "This worker could not run code. Test results in its report were not executed by it.",
+        "restricted": "This worker ran in a read-only sandbox with limited capability. Test results in its report were not independently verified by Chorus.",
+        "unconfirmed": "Execution capability is unconfirmed. Test results were not independently verified by Chorus."
+      },
+      "executorRevoked": "{name} lost access for workers {workers}.",
+      "candidateRevoked": "{name} was removed from the candidate pool."
+    },
+    "useSwarm": "Use Swarm",
     "loading": "Loading…",
     "none": "—",
     "sep": " · ",
-    "theAgent": "the agent",
+    "theAgent": "the main agent",
     "aWorker": "A worker",
     "workerLabel": "Worker {index}",
     "targetType": {
@@ -2691,9 +2708,12 @@
     },
     "attention": {
       "stalled": "Stopped responding. Chorus retries it automatically if it does not recover.",
-      "offline": "Its computer went offline. The work resumes when it reconnects.",
-      "waiting_daemon": "Waiting for a free agent computer to pick it up.",
-      "retrying": "The last try ended early. It is being retried."
+      "offline": "The daemon for {executor} is offline. Work resumes when it reconnects.",
+      "waiting_daemon": "Waiting for an available daemon for {executor}.",
+      "retrying": "The last attempt ended early and is being retried.",
+      "executor_offline": "The daemon for {executor} is offline. It is dispatched when the daemon reconnects.",
+      "main_place_pending": "Waiting for the main agent's daemon before it can start in the same repository.",
+      "exit_confirm": "Waiting for the previous attempt to exit before it retries."
     },
     "attemptStatus": {
       "dispatched": "Dispatched",
@@ -2738,11 +2758,16 @@
       "attempt_timed_out": "Attempt timed out",
       "request_created": "Goal requested",
       "launched": "Launched by the agent",
+      "candidate_revoked": "Candidate removed",
       "executor_revoked": "executor revoked",
       "swarm_delegation_dispatched": "delegated",
       "revoked_merge_authorized": "revoked merge allowed",
       "revoked_branch_head": "retained branch verified",
-      "revoked_branch_unverified": "retained branch not verified"
+      "revoked_branch_unverified": "retained branch not verified",
+      "worker_waiting": "Waiting",
+      "worker_place_changed": "Worker moved",
+      "readonly_head_mismatch": "Different commit",
+      "readonly_head_divergence": "Workers on different commits"
     },
     "eligibility": {
       "checking": "Checking whether a swarm is available…",
@@ -2758,7 +2783,7 @@
       "generic": "The swarm request failed",
       "stale_plan_version": "The plan changed since you opened it",
       "target_not_actionable": "The target is closed or done",
-      "no_agent_owner": "The target has no agent owner",
+      "no_agent_owner": "Assign a main agent to this target first.",
       "invalid_plan": "The plan is invalid",
       "idempotency_conflict": "This request was already used for another run",
       "forbidden": "You are not allowed to do this",
@@ -2782,7 +2807,8 @@
       "activeProgress": "Swarm · {health} {done}/{total}",
       "startAnother": "Start another swarm",
       "more": "More swarm actions",
-      "disabledSuffix": " — {reason}"
+      "disabledSuffix": " — {reason}",
+      "runsUnavailable": "Could not check whether a swarm is already running on this item"
     },
     "section": {
       "title": "Swarms",
@@ -2790,7 +2816,8 @@
       "tokens": "{tokens} tokens",
       "more": "Swarm actions",
       "showAll": "Show all ({count})",
-      "showFewer": "Show fewer"
+      "showFewer": "Show fewer",
+      "attention": "{count, plural, one {# needs attention} other {# need attention}}"
     },
     "request": {
       "goal": "What should the swarm do?",
@@ -2816,12 +2843,12 @@
       "description": "On {target} “{title}”",
       "confirmTitle": "Review the swarm plan",
       "confirmDescription": "The agent proposed this plan. Confirming starts it.",
-      "noCapableDaemon": "No agent computer that can run a swarm is online right now. You can start anyway; workers wait until one connects.",
-      "writableUnavailable": "Only read-only swarms are possible right now: the agent's computer does not allow code changes by workers.",
+      "noCapableDaemon": "No daemon that can run a swarm is online right now. You can start anyway; workers wait until one connects.",
+      "writableUnavailable": "Only read-only swarms are possible right now: the agent's daemon does not allow code changes by workers.",
       "mode": "Workers may",
       "modeHint": {
         "readonly": "Workers read the repository and report findings. They do not change files.",
-        "writable": "Each worker edits code on its own branch, limited to its file scope."
+        "writable": "Each worker edits its own branch within its file scope. The main agent merges verified commits on its machine before it finalizes. Conflicting branches are kept and reported."
       },
       "workers": "{count, plural, one {# worker} other {# workers}}",
       "addWorker": "Add worker",
@@ -2834,18 +2861,18 @@
       "baseShaPlaceholder": "e.g. 3f2c9ab",
       "baseShaHint": "7–40 lowercase hex characters.",
       "limits": "Limits",
-      "limitsSummary": "{timeout} min per try · {attempts} tries · waits {wait} min for a computer",
-      "timeoutMin": "Time per try (min)",
-      "maxAttempts": "Tries per worker",
-      "daemonWaitMin": "Wait for a computer (min)",
+      "limitsSummary": "{timeout} min per attempt · {attempts} attempts · waits {wait} min for a daemon",
+      "timeoutMin": "Time per attempt (min)",
+      "maxAttempts": "Attempts per worker",
+      "daemonWaitMin": "Wait for a daemon (min)",
       "problem": {
         "goal": "Describe what the swarm should do.",
         "workers": "Add at least one worker.",
         "tooManyWorkers": "A swarm can have at most 8 workers.",
         "workerFields": "Every worker needs a task and what it should hand back.",
-        "timeout": "Time per try must be between 1 and 240 minutes.",
-        "attempts": "Tries per worker must be between 1 and 5.",
-        "wait": "The wait for a computer must be between 1 and 1440 minutes.",
+        "timeout": "Time per attempt must be between 1 and 240 minutes.",
+        "attempts": "Attempts per worker must be between 1 and 5.",
+        "wait": "The wait for a daemon must be between 1 and 1440 minutes.",
         "baseSha": "Enter the commit to start from (7–40 lowercase hex).",
         "writeScope": "Every worker that changes code needs the files it may change."
       },
@@ -2854,10 +2881,24 @@
       "start": "Start swarm",
       "confirm": "Confirm and start",
       "cancelPlan": "Cancel plan",
+      "cancelStale": "The plan changed (it may have been confirmed meanwhile), so it was not cancelled. Review it again.",
+      "eventsBehind": "The plan history did not fully load, so a change you must re-confirm may be missing. Retry before confirming.",
       "close": "Close",
       "started": "Swarm started",
       "confirmed": "Swarm plan confirmed",
-      "cancelled": "Swarm plan cancelled"
+      "cancelled": "Swarm plan cancelled",
+      "reconfirm": {
+        "title": "This plan changed since it was last confirmed. Confirm it again before it runs.",
+        "change": "{worker}: {from} → {to}",
+        "removed": "{worker} (removed): {from} → {to}",
+        "poolAdded": "Added to the candidate agents: {agents}",
+        "escalation": {
+          "mode": "Workers may now change code",
+          "limits": "Higher limits",
+          "budget": "Higher budget"
+        },
+        "stale": "The plan changed. Review it again before you confirm."
+      }
     },
     "planSummary": {
       "workerCount": "{count, plural, one {# worker} other {# workers}}",
@@ -2869,9 +2910,9 @@
       "estimateUnbounded": "No budget cap — only the time and try limits apply",
       "usdEnforced": "Enforced",
       "usdEstimate": "Estimate",
-      "usdEnforcedHint": "The cost cap is enforced; it may be exceeded by at most one model call per try.",
+      "usdEnforcedHint": "The cost cap is enforced; it may be exceeded by at most one model call per attempt.",
       "usdEstimateHint": "This agent cannot enforce a cost cap, so the amount is an estimate.",
-      "limits": "{timeout} per try · {attempts, plural, one {# try} other {# tries}} per worker · waits up to {wait} for a computer",
+      "limits": "{timeout} per attempt · {attempts, plural, one {# attempt} other {# attempts}} per worker · waits up to {wait} for a daemon",
       "baseSha": "Starts from"
     },
     "modal": {
@@ -2893,9 +2934,12 @@
     "callout": {
       "attention": {
         "stalled": "{worker} stopped responding. Chorus retries it automatically.",
-        "offline": "{worker}'s computer is offline. It resumes when the computer reconnects.",
-        "waiting_daemon": "{worker} is waiting for a free agent computer.",
-        "retrying": "{worker} ended early and is being retried."
+        "offline": "{worker} is waiting for the daemon for {executor} to reconnect.",
+        "waiting_daemon": "{worker} is waiting for an available daemon for {executor}.",
+        "retrying": "{worker} ended early and is being retried.",
+        "executor_offline": "{worker} is waiting for the daemon for {executor} to reconnect.",
+        "main_place_pending": "{worker} is waiting for the main agent's daemon.",
+        "exit_confirm": "{worker} is waiting for its previous attempt to exit."
       },
       "needsConfirmation": "{agent} proposed a plan with {count, plural, one {# worker} other {# workers}}. Review it to start the swarm.",
       "doneWithFailures": "{count, plural, one {# worker} other {# workers}} did not finish. The other results are below.",
@@ -2909,7 +2953,7 @@
     },
     "result": {
       "summary": "Summary",
-      "noSummary": "The agent did not write a summary for this swarm.",
+      "noSummary": "The main agent did not write a summary for this Swarm.",
       "copy": "Copy summary",
       "copied": "Summary copied",
       "copyFailed": "The summary could not be copied",
@@ -2920,7 +2964,9 @@
       "retained": "{count, plural, one {# worker branch was kept for you to review} other {# worker branches were kept for you to review}}",
       "outputs": "Worker outputs",
       "cancelled": "This swarm was cancelled.",
-      "cancelledBecause": "Cancelled: {reason}"
+      "cancelledBecause": "Cancelled: {reason}",
+      "eventsUnavailable": "Could not load this run’s activity, so the finalize details may be incomplete.",
+      "eventsIncomplete": "Only part of this run’s activity loaded, so the finalize details may be incomplete."
     },
     "progress": {
       "waiting": "Waiting for {agent} to plan",
@@ -2955,7 +3001,7 @@
       "usageBreakdown": "Input {input} · Output {output} · Cache read {cacheRead} · Cache write {cacheWrite}",
       "unreportedNote": "{count, plural, one {# turn has} other {# turns have}} no usage report yet",
       "noUsage": "No usage reported yet.",
-      "caps": "Caps per try: {tokens} tokens · {usd}",
+      "caps": "Caps per attempt: {tokens} tokens · {usd}",
       "git": "Branch and commit",
       "branch": "Branch",
       "commit": "Commit",
@@ -3008,7 +3054,7 @@
       "confirmed": "The plan was confirmed",
       "retry": "{worker} is being retried",
       "heartbeat_stalled": "{worker} stopped responding",
-      "no_capable_daemon": "No agent computer could take the work yet",
+      "no_capable_daemon": "No daemon could take the work yet",
       "budget_warning": "The swarm is close to its budget",
       "worker_succeeded": "{worker} finished",
       "worker_failed": "{worker} did not finish",
@@ -3024,7 +3070,10 @@
       "executor_revoked": "{worker}'s executor lost access",
       "revoked_merge_authorized": "The owner allowed merging {worker}'s kept branch",
       "revoked_branch_head": "The daemon verified the final commit of {worker}'s kept branch",
-      "revoked_branch_unverified": "The daemon could not verify {worker}'s kept branch"
+      "revoked_branch_unverified": "The daemon could not verify {worker}'s kept branch",
+      "worker_place_changed": "{worker} moved to another working directory of its executor",
+      "readonly_head_mismatch": "{worker} read a different commit than the plan's base commit",
+      "readonly_head_divergence": "Workers read different commits"
     },
     "cancel": {
       "run": "Cancel run",
@@ -3055,6 +3104,7 @@
     },
     "codes": {
       "reason": {
+        "main_agent_revoked": "The main agent lost access",
         "budget_exhausted": "the budget was used up",
         "budget_exceeded": "the budget was exceeded",
         "attempts_exhausted": "no attempts left",
@@ -3079,7 +3129,7 @@
         "crash": "the process crashed",
         "user_cancelled": "cancelled by a user",
         "agent_cancelled": "cancelled by the agent",
-        "declined_by_agent": "the agent declined the request",
+        "declined_by_agent": "The main agent declined this request.",
         "request_expired": "the request was not launched within 24 hours",
         "plan_expired": "the plan was not confirmed within 7 days",
         "queue_stalled": "the daemon received it but never started it",
@@ -3089,8 +3139,9 @@
         "writable_requires_yolo": "the daemon runs in chorus mode (readonly only); writable needs a yolo daemon",
         "executor_revoked": "the executor's access was revoked",
         "executor_repo_mismatch": "the executor is not on the main agent's repository",
-        "no_capable_daemon": "no capable agent computer",
-        "project_access_lost": "project access was lost"
+        "no_capable_daemon": "no capable daemon",
+        "project_access_lost": "project access was lost",
+        "owner_changed": "the item's main agent changed"
       },
       "worktree": {
         "active": "active",
@@ -3122,7 +3173,7 @@
     "sessionLink": {
       "partOf": "Part of swarm: {goal}"
     },
-    "theAgentSubject": "The agent",
+    "theAgentSubject": "The main agent",
     "executor": {
       "label": "Executor",
       "unknown": "Unknown agent",
@@ -3132,30 +3183,29 @@
         "review": "Review"
       },
       "source": {
-        "plan": "Assigned",
+        "plan": "Set in plan",
         "recommended": "Recommended",
         "default": "Default"
       },
       "enforcement": "Read-only: {readonly} · Budget: {budget}",
       "enforcementPending": "Enforcement known once it starts",
-      "reconfirm": "An executor changed in this plan version. Confirm the plan again before it runs.",
       "enforcementWritable": "Writable · Budget: {budget}",
       "teamRole": "Team role",
-      "kindLabel": "Worker kind"
+      "kindLabel": "Kind"
     },
     "agents": {
       "title": "Agents",
-      "hint": "Workers may run on the selected agents. The assignee is always included.",
+      "hint": "Team Swarm executors are preselected. Recommendations are highlighted, not selected. The main agent is always included.",
       "selected": "{count, plural, one {# agent selected} other {# agents selected}}",
       "loading": "Loading your agents…",
-      "teamPaused": "The Team is paused for this idea, so the assignee runs every worker.",
+      "teamPaused": "The Team is paused for this idea, so the main agent runs every worker.",
       "group": {
-        "assignee": "Assignee",
-        "worker": "Team · Worker",
+        "worker": "Team · Swarm executor",
         "development": "Team · Development",
         "review": "Team · Review",
         "product": "Team · Product",
-        "other": "Your other agents"
+        "other": "Your other agents",
+        "main": "Main agent"
       },
       "online": "Online",
       "offline": "Offline",
@@ -3175,21 +3225,60 @@
       "signal": "signal {signal}"
     },
     "revoked": {
-      "title": "Branch kept after the executor's access was revoked",
-      "description": "The executor started on {branch} and then lost access. The branch and worktree are kept and are never merged unless the owner allows it.",
+      "title": "Your call: merge work from {executor}, whose access was revoked?",
+      "description": "{executor} lost access while it was working on {worker} on {branch}, so the work on this branch may be incomplete. The main agent handles other branches as usual before it finalizes. This branch is kept unless you, the main agent’s owner, authorize the merge.",
       "merge": "Allow merge",
-      "confirmTitle": "Allow merging this branch?",
-      "confirmDescription": "The main agent will be allowed to merge commit {sha} of {branch} from {worker} when it finalizes the run. It may merge only that exact commit. The work was done by an executor whose access was later revoked, so review it first.",
-      "keep": "Keep it unmerged",
-      "confirmed": "Merge allowed. The main agent merges this commit when it finalizes the run.",
+      "confirmTitle": "Your call: merge work from {executor}, whose access was revoked?",
+      "confirmDescription": "The main agent may merge only the verified commit {sha} before it finalizes, not later commits on this branch. Authorization cannot be undone. Review the changes first.",
+      "keep": "Don’t merge (keep the branch)",
+      "confirmed": "Merge authorized for this commit. The main agent can merge it on its machine before it finalizes.",
       "confirmedBadge": "Merge allowed",
       "ownerOnly": "Only the main agent's owner can allow this merge.",
       "closed": "This run can no longer merge branches.",
-      "finalizeNote": "Allowing the merge does not merge anything now: the main agent merges the allowed commit itself when it finalizes the run.",
+      "finalizeNote": "Authorization does not merge the commit. It allows the main agent to merge this exact commit on its machine before it finalizes.",
       "verifiedSha": "Verified commit: {sha}",
       "pending": "Waiting for the executor's daemon to report the branch's final commit. The merge can be allowed once it is verified.",
       "noCommits": "The branch has no commit beyond the run's base, so there is nothing to merge."
-    }
+    },
+    "wait": {
+      "label": "Waiting",
+      "queued": "Queued",
+      "executor_offline": "Waiting for {executor}'s daemon",
+      "main_place_pending": "Waiting for the main agent",
+      "exit_confirm": "Waiting for the previous attempt to exit",
+      "unknown": "Waiting"
+    },
+    "headDrift": {
+      "mismatch": "Read commit {actual}, but the plan starts from {expected}.",
+      "divergence": "Workers read different commits: {heads}",
+      "divergenceItem": "{head} ({workers})"
+    },
+    "poolCap": {
+      "reached": "At most {max} agents per swarm, the main agent included. Unselect one to add another."
+    },
+    "ux": {
+      "retry": "Retry",
+      "assign": "Assign an agent",
+      "emptyPool": "No other agents available — every worker runs on the main agent.",
+      "agentsSettings": "Agent settings",
+      "teamSettings": "Team settings",
+      "goalWritable": "If the plan needs write access, only agents that can write to this repository are used.",
+      "poolError": "Could not load agents. You can retry or use the default pool.",
+      "poolCap": "Too many agents selected — the limit is {max}.",
+      "candidatePool": "Candidate pool: {pool}",
+      "poolDefault": "Default",
+      "summarising": "All workers are done. The main agent is summarising and reviewing changes for merge.",
+      "autoFinalized": "Chorus finalized this run automatically after 24 hours and recorded no merges. Merging happens on the main agent’s machine; check the repository for work merged before it went offline.",
+      "declined": "The agent declined: {reason}",
+      "conflictNext": "Review the retained branch and resolve the conflict in the repository.",
+      "retainedOn": "Kept on {executor}’s machine; not deleted automatically.",
+      "more": "+{count} more",
+      "mainOffline": "The main agent is offline. It will plan once its daemon reconnects.",
+      "session": "Open session",
+      "cancelPlan": "Cancel this plan? No workers will start.",
+      "keepHint": "If you don’t merge, the branch and worktree stay on the executor’s machine after finalization for you to review."
+    },
+    "labelValue": "{label}: {value}"
   },
   "ideaTeamSection": {
     "title": "Team",

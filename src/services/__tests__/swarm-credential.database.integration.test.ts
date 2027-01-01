@@ -2,13 +2,8 @@
 // issue / validate / revoke, the stale-token audit, the `chw_` auth branch, target-bound
 // reads, and the deny-by-default guard end to end through real REST and MCP routes.
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
-import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import { openSwarmTestDatabase } from "./swarm-test-database";
 import { PrismaPg } from "@prisma/adapter-pg";
-import pg from "pg";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "../../generated/prisma/client";
@@ -36,10 +31,7 @@ const PLAN = {
 const MCP_HEADERS = { "content-type": "application/json", accept: "application/json, text/event-stream" };
 
 describe("swarm-credential.service on a real database", () => {
-  let database: PGlite;
-  let socket: PGLiteSocketServer;
-  let directory: string;
-  let pool: pg.Pool;
+  let fixture: Awaited<ReturnType<typeof openSwarmTestDatabase>>;
   let db: typeof import("@/lib/prisma").prisma;
   let svc: Svc;
   let cred: Cred;
@@ -67,15 +59,8 @@ describe("swarm-credential.service on a real database", () => {
   beforeAll(async () => {
     vi.stubEnv("REDIS_URL", "");
     vi.stubEnv("REDIS_HOST", "");
-    database = new PGlite();
-    for (const migration of (await readdir("prisma/migrations")).filter((name) => /^\d/.test(name)).sort()) {
-      await database.exec(await readFile(join("prisma/migrations", migration, "migration.sql"), "utf8"));
-    }
-    directory = await mkdtemp(join(tmpdir(), "chorus-swarm-cred-test-"));
-    socket = new PGLiteSocketServer({ db: database, path: join(directory, ".s.PGSQL.5432") });
-    await socket.start();
-    pool = new pg.Pool({ host: directory, port: 5432, database: "postgres", user: "postgres", max: 1 });
-    db = new PrismaClient({ adapter: new PrismaPg(pool) }) as unknown as typeof db;
+    fixture = await openSwarmTestDatabase();
+    db = new PrismaClient({ adapter: new PrismaPg(fixture.pool) }) as unknown as typeof db;
     state.db = db;
     svc = await import("../swarm-run.service");
     cred = await import("../swarm-credential.service");
@@ -87,11 +72,8 @@ describe("swarm-credential.service on a real database", () => {
   afterAll(async () => {
     try {
       await db?.$disconnect();
-      await pool?.end();
-      await socket?.stop();
-      await database?.close();
+      await fixture?.close();
     } finally {
-      if (directory) await rm(directory, { recursive: true, force: true });
       vi.unstubAllEnvs();
     }
   });

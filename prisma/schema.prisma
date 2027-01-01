@@ -1183,7 +1183,13 @@ model SwarmRun {
   nextEventSeq         Int       @default(1)
   startedAt            DateTime?
   endedAt              DateTime?
-  createdAt            DateTime  @default(now())
+  // DB-stamped (UTC clock_timestamp), the same clock as SwarmExecutorRevocation.cutoffAt, so the
+  // revocation cutoff comparison never depends on an app instance's clock.
+  createdAt            DateTime  @default(dbgenerated("timezone('UTC'::text, clock_timestamp())"))
+  // Always DB-stamped. Runs that predate migration 20270101080000 got the migration-time DB
+  // clock (an upper bound of their creation), while their createdAt may be a skewed app clock.
+  // A revocation matches a run when cutoffAt >= LEAST(createdAt, clockCreatedAt) (fail-closed).
+  clockCreatedAt       DateTime  @default(dbgenerated("timezone('UTC'::text, clock_timestamp())"))
   updatedAt            DateTime  @updatedAt
 
   workers     SwarmWorker[]
@@ -1234,6 +1240,16 @@ model SwarmWorker {
   executionHost         String?
   executionCwd          String?
   revokedBranch         Boolean   @default(false) // committed branch retained after executor_revoked
+  // harden-swarm-dispatch-resilience D1: why an undispatched worker waits on the latest
+  // dispatch pass (queued | executor_offline | main_place_pending | exit_confirm); null once
+  // dispatched or ended, and on rows from before the migration (never timed out until classified).
+  waitReason            String?
+  // Start of the current executor_offline wait (the delegated retry grace window).
+  offlineSince          DateTime?
+  // Per-(worker, attempt) wait-reason transition counter (worker_waiting dedupe key).
+  waitSeq               Int       @default(0)
+  // D7: stable plan identity of the worker across plan edits (rows are recreated per edit).
+  planKey               String?
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 
@@ -1266,6 +1282,7 @@ model SwarmAttempt {
   endedAt             DateTime?
   startHead           String? // writable: HEAD recorded under the worktree lock at start
   readonlyEnforcement String? // harness_sandbox | tool_denylist | credential_only
+  executionCapability String?
   budgetEnforcement   String? // harness_native | probe | advisory
   credentialIsolation String? // full | best_effort
   cliVersion          String? // worker backend CLI version reported at ack
@@ -1280,6 +1297,47 @@ model SwarmAttempt {
   @@index([companyUuid, status])
   @@index([connectionUuid, status])
   @@index([executorAgentUuid, status])
+}
+
+model SwarmExecutorRevocation {
+  uuid            String    @id @default(uuid())
+  companyUuid     String
+  scopeKind       String
+  agentName       String?
+  agentUuid       String?
+  ownerUuid       String?
+  projectUuids    String[]  @default([])
+  source          String
+  cutoffAt        DateTime  @default(dbgenerated("timezone('UTC'::text, clock_timestamp())"))
+  processedAt     DateTime?
+  processAttempts Int       @default(0)
+  lastAttemptAt   DateTime?
+  lastError       String?
+
+  @@index([companyUuid, scopeKind, agentUuid, cutoffAt], map: "swarm_revoked_agent_cutoff_idx")
+  @@index([companyUuid, scopeKind, ownerUuid, cutoffAt], map: "swarm_revoked_owner_cutoff_idx")
+  @@index([processedAt, lastAttemptAt])
+}
+
+model SwarmStopRequest {
+  uuid              String   @id @default(uuid())
+  companyUuid       String
+  executorAgentUuid String
+  connectionUuid    String
+  workerUuid        String
+  sessionId         String
+  daemonSessionUuid String?
+  attempt           Int
+  reason            String
+  createdAt         DateTime @default(now())
+  lastSentAt        DateTime?
+  sendCount         Int      @default(0)
+  ackedAt           DateTime?
+  expiresAt         DateTime
+
+  @@unique([workerUuid, attempt])
+  @@index([ackedAt, expiresAt])
+  @@index([connectionUuid, ackedAt])
 }
 
 model SwarmDelivery {
@@ -1342,6 +1400,10 @@ model SwarmWorkerCredential {
   workerUuid  String
   attempt     Int
   agentUuid   String
+  // Owners at issue: the executor's (`agentUuid`) and the run's main agent's. Owner-scoped
+  // revocations match these, so reassigning an agent to a new owner never escapes one.
+  agentOwnerUuid     String?
+  mainAgentOwnerUuid String?
   tokenHash   String    @unique
   tokenPrefix String
   expiresAt   DateTime

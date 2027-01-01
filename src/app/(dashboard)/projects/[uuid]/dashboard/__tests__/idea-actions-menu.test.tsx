@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import en from "../../../../../../../messages/en.json";
 import zh from "../../../../../../../messages/zh.json";
+import { SwarmModalProvider, useSwarmModalOptional } from "@/components/swarm/swarm-modal-context";
 import { IdeaActionsMenu } from "../panels/idea-actions-menu";
 
 const mocks = vi.hoisted(() => ({
@@ -459,5 +460,87 @@ describe("Tracker Actions — real Radix interactions", { timeout: 20_000 }, () 
     const user = userEvent.setup(); render(<Harness />); await open(user);
     fireEvent.keyDown(screen.getByRole("menuitem", { name: "Yolo" }), { key: "Enter", isComposing: true });
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+});
+
+function OpenedSwarm() {
+  const modal = useSwarmModalOptional();
+  return <output>{modal?.plan?.kind === "create" ? modal.plan.target.eligibility?.mainAgentUuid : modal?.runUuid}</output>;
+}
+
+describe("Swarm in Actions", { timeout: 20_000 }, () => {
+  it.each([false, true])("recovers eligibility in the menu or sheet (mobile: %s)", async (mobile) => {
+    mockViewport(mobile);
+    let checks = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("/eligibility")) {
+        checks++;
+        return { ok: checks > 1, status: checks > 1 ? 200 : 503, json: async () => ({ success: checks > 1, data: { eligible: true, mainAgentUuid: "fresh-agent" } }) };
+      }
+      return { ok: true, json: async () => ({ success: true, data: url.includes("/swarm-runs") ? [] : { outcome: "direct", onlineInstances: [] } }) };
+    }));
+    const user = userEvent.setup();
+    render(<SwarmModalProvider><Harness /><OpenedSwarm /></SwarmModalProvider>);
+    await open(user);
+    const role = mobile ? "button" : "menuitem";
+    const retry = await screen.findByRole(role, { name: en.swarm.ux.retry });
+    if (mobile) await user.click(retry); else { act(() => retry.focus()); await user.keyboard("{Enter}"); }
+    const entry = await waitFor(() => {
+      const current = screen.getByRole(role, { name: en.swarm.useSwarm });
+      expect(current.getAttribute("aria-disabled")).toBe("false");
+      return current;
+    });
+    if (mobile) await user.click(entry); else {
+      await waitFor(() => expect(document.activeElement).toBe(entry));
+      await user.keyboard("{Enter}");
+    }
+    expect(screen.getByText("fresh-agent")).toBeTruthy();
+    expect(checks).toBe(2);
+  });
+  it("keeps keyboard focus on the swarm entry while its progress text updates; the item shows an inset focus ring", async () => {
+    let done = 1;
+    const run = () => ({ uuid: "live", targetType: "idea", targetUuid: "idea-1", status: "running", attentionCount: 0, waitingCounts: { queued: 0, main_place_pending: 0, executor_offline: 0, exit_confirm: 0 }, workerCounts: { succeeded: done, running: 3 - done } });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, json: async () => ({ success: true, data: url.includes("?ideaUuid=") ? [run()] : { eligible: true, outcome: "direct", onlineInstances: [] } }) })));
+    const user = userEvent.setup();
+    render(<SwarmModalProvider><Harness /></SwarmModalProvider>);
+    await open(user);
+    const entry = await screen.findByRole("menuitem", { name: /Running 1\/3/ });
+    act(() => entry.focus());
+    expect(document.activeElement).toBe(entry);
+    expect(entry.className).toMatch(/focus-visible:ring-2/);
+    expect(entry.className).toMatch(/focus-visible:ring-inset/);
+    expect(entry.className).toMatch(/focus-visible:ring-muted-foreground/);
+    done = 2;
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await screen.findByRole("menuitem", { name: /Running 2\/3/ });
+    // Keyed by a stable action id, not its label: the same element stays mounted and focused.
+    expect(screen.getByRole("menuitem", { name: /Running 2\/3/ })).toBe(entry);
+    expect(document.activeElement).toBe(entry);
+  });
+  it("uses the aggregate for progress and keeps a running dot static on reopen", async () => {
+    const run = { uuid: "running-menu", targetType: "idea", targetUuid: "idea-1", status: "running", attentionCount: 0, waitingCounts: { queued: 1, main_place_pending: 0, executor_offline: 0, exit_confirm: 0 }, workerCounts: { succeeded: 2, retrying: 1, running: 1 } };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, json: async () => ({ success: true, data: url.includes("?ideaUuid=") ? [run] : { eligible: true, outcome: "direct", onlineInstances: [] } }) })));
+    const user = userEvent.setup();
+    render(<SwarmModalProvider><Harness overrides={{ busy: true }} /><OpenedSwarm /></SwarmModalProvider>);
+    await open(user);
+    const entry = await screen.findByRole("menuitem", { name: /Running 2\/4/ });
+    expect(entry.querySelector(".swarm-breathe")).not.toBeNull();
+    await user.keyboard("{Escape}");
+    await open(user);
+    const reopened = screen.getByRole("menuitem", { name: /Running 2\/4/ });
+    expect(reopened.querySelector(".swarm-breathe")).toBeNull();
+    await user.click(reopened);
+    expect(screen.getByText("running-menu")).toBeTruthy();
+    // Menu vs run-modal header agreement (unify-swarm-ux): the modal header derives health from
+    // the loaded workers; the same run with a running worker + a `queued` retry is `running` there
+    // too, and the menu dot carries exactly that state.
+    const { deriveSwarmHealth } = await import("@/components/swarm/swarm-health");
+    const detail = { status: "running", workers: [
+      { uuid: "w1", status: "running", currentAttempt: 1, dispatchWaitStartedAt: null, waitReason: null, attempts: [{ attempt: 1, status: "running", ackAt: new Date().toISOString(), lastHeartbeatAt: new Date().toISOString(), connectionUuid: null }] },
+      { uuid: "w2", status: "retrying", currentAttempt: 1, dispatchWaitStartedAt: null, waitReason: "queued", attempts: [] },
+    ] } as unknown as Parameters<typeof deriveSwarmHealth>[0];
+    const modalHeader = deriveSwarmHealth(detail, null).state;
+    expect(modalHeader).toBe("running");
+    expect(reopened.querySelector("[data-testid=swarm-health-dot]")?.getAttribute("data-health")).toBe(modalHeader);
   });
 });
