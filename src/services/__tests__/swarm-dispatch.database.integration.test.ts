@@ -1627,6 +1627,48 @@ describe("swarm dispatch + sweeper + routes on a real database", () => {
           expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", currentAttempt: 2 });
         }, 120_000);
 
+        /**
+         * B1-timeout-after-failed-classification: the candidate's run dispatch (and so its
+         * classification) throws this tick. Its stored `executor_offline` is stale (B is back) and
+         * past the grace, yet no timeout decision is made; the next tick dispatches it normally.
+         * `outsideWindow` puts the run beyond the 200-run window, so the wait pass's own dispatch throws.
+         */
+        it.each([
+          { name: "in the dispatch window", outsideWindow: false },
+          { name: "outside the dispatch window", outsideWindow: true },
+        ])("a candidate whose run classification throws ($name) is not timed out; the next tick dispatches it", async ({ outsideWindow }) => {
+          if (outsideWindow) await offlineFillers(205);
+          const run = await startRun(delegated({ ...PLAN, maxAttemptsPerWorker: 3 }));
+          const a2 = await attemptOf(run.uuid, 2);
+          await db.daemonConnection.update({ where: { uuid: bConnection }, data: { status: "offline" } });
+          await dsp.reportAttemptExit(asB(), a2.uuid, { connectionUuid: bConnection, exitReason: "crash", pidGone: true });
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "retrying", waitReason: "executor_offline" });
+          dsp.resetSweepDispatchCursor();
+          const now = at(245 * SEC);
+          await seen(now);
+          const findFirst = db.swarmRun.findFirst.bind(db.swarmRun);
+          let injected = 0;
+          const spy = vi.spyOn(db.swarmRun, "findFirst").mockImplementation(((args: { where?: { uuid?: unknown } }) => {
+            if (args?.where?.uuid === run.uuid) {
+              injected++;
+              return Promise.reject(new Error("injected classification failure"));
+            }
+            return findFirst(args as never);
+          }) as never);
+          try {
+            expect(await dsp.sweepSwarm({ now })).toMatchObject({ waitTimeouts: 0 });
+          } finally {
+            spy.mockRestore();
+          }
+          expect(injected).toBe(1);
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "retrying", waitReason: "executor_offline", currentAttempt: 1 });
+          // Recovery: the next tick classifies the run and dispatches the retry on B.
+          if (outsideWindow) dsp.resetSweepDispatchCursor();
+          expect(await dsp.sweepSwarm({ now })).toMatchObject({ waitTimeouts: 0 });
+          expect(await workerOf(run.uuid, 2)).toMatchObject({ status: "dispatched", currentAttempt: 2, waitReason: null });
+          expect((await attemptOf(run.uuid, 2, 2)).connectionUuid).toBe(bConnection);
+        }, 120_000);
+
         it("stable-offline runs cannot starve others: the rotating window reaches every live run", async () => {
           await offlineFillers(205);
           const [late] = await offlineFillers(1, { waitReason: null, prefix: "ffffffff" });
